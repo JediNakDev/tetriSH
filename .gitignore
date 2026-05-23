@@ -7,3 +7,7 @@ archive/
 cseshell
 tests/unit/bin
 tests/integration/bin
+lib/*.a
+var/
+*.o
+*.d
