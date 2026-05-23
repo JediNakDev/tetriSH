@@ -2,12 +2,8 @@
 __pycache__/
 .pytest*/
 bin/
-.DS_Store
-archive/
-cseshell
-tests/unit/bin
-tests/integration/bin
 lib/*.a
 var/
 *.o
 *.d
+.DS_Store
