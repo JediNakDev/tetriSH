@@ -19,33 +19,42 @@ dirs:
 	@mkdir -p $(BIN_DIR) $(LIB_DIR) var/log var/run
 
 # === Libraries ===
-$(LIB_DIR)/libtetrissh.a: src/libtetrissh/tetrissh.c
-	$(CC) $(CFLAGS) -c $< -o src/libtetrissh/tetrissh.o
-	ar rcs $@ src/libtetrissh/tetrissh.o
+LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
+LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
+LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
 
-$(LIB_DIR)/libhtttp.a: src/libhtttp/htttp.c
-	$(CC) $(CFLAGS) -c $< -o src/libhtttp/htttp.o
-	ar rcs $@ src/libhtttp/htttp.o
+LIBTETRISSH_OBJS    := $(LIBTETRISSH_SRCS:.c=.o)
+LIBHTTTP_OBJS       := $(LIBHTTTP_SRCS:.c=.o)
+LIBTETRISBRAIN_OBJS := $(LIBTETRISBRAIN_SRCS:.c=.o)
 
-$(LIB_DIR)/libtetrisbrain.a: src/libtetrisbrain/tetrisbrain.c
-	$(CC) $(CFLAGS) -c $< -o src/libtetrisbrain/tetrisbrain.o
-	ar rcs $@ src/libtetrisbrain/tetrisbrain.o
+# Pattern rule: compile .c -> .o
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(LIB_DIR)/libtetrissh.a: $(LIBTETRISSH_OBJS)
+	ar rcs $@ $^
+
+$(LIB_DIR)/libhtttp.a: $(LIBHTTTP_OBJS)
+	ar rcs $@ $^
+
+$(LIB_DIR)/libtetrisbrain.a: $(LIBTETRISBRAIN_OBJS)
+	ar rcs $@ $^
 
 # === Binaries ===
-$(BIN_DIR)/tetrish: src/tetrish/main.c $(LIBS)
-	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/tetrish: $(wildcard src/tetrish/*.c) $(LIBS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/tetrisd: src/tetrisd/main.c $(LIBS)
-	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/tetrisd: $(wildcard src/tetrisd/*.c) $(LIBS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/tetrislogd: src/tetrislogd/main.c $(LIBS)
-	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/tetrisctl: src/tetrisctl/main.c $(LIBS)
-	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/tetrisctl: $(wildcard src/tetrisctl/*.c) $(LIBS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/tetrisu: src/tetrisu/main.c $(LIBS)
-	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:
 	rm -rf $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o
