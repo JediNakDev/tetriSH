@@ -19,10 +19,26 @@
 #include <ctype.h>
 #include <string.h>
 
-rc_line_type_t classify_rc_line(const char *line, const char **value)
-{
-    /* TODO: implement this function per the contract in rc_parser.h. */
-    (void)line;
-    *value = NULL;
+rc_line_type_t classify_rc_line(const char *line, const char **value) {
+  *value = NULL;
+  if (line == NULL)
     return RC_LINE_EMPTY;
+
+  /* Skip leading whitespace. */
+  const char *p = line;
+  while (*p != '\0' && isspace((unsigned char)*p))
+    p++;
+
+  if (*p == '\0')
+    return RC_LINE_EMPTY;
+
+  /* A PATH directive must start with the literal "PATH=". A line like
+   * "PATHETIC" (PATH not immediately followed by '=') is a command. */
+  if (strncmp(p, "PATH=", 5) == 0) {
+    *value = p + 5; /* substring after "PATH=" (may be empty) */
+    return RC_LINE_PATH;
+  }
+
+  *value = p;
+  return RC_LINE_COMMAND;
 }

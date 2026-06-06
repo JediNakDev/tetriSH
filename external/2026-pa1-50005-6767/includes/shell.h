@@ -12,6 +12,10 @@
 #define MAX_ARGS 64
 #define BIN_PATH "./bin/"
 
+#define SHELL_EXIT 0
+#define SHELL_SUCCESS 1
+#define SHELL_INVALID_CMD -1
+
 void type_prompt();
 void read_command(char **cmd);
 

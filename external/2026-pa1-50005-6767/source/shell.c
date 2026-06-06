@@ -85,12 +85,12 @@ int shell_cd(char **args) {
     target = getenv("HOME");
     if (target == NULL) {
       fprintf(stderr, "cd: HOME not set\n");
-      return 1;
+      return SHELL_SUCCESS;
     }
   }
   if (chdir(target) != 0)
     perror("cd");
-  return 1;
+  return SHELL_SUCCESS;
 }
 
 int shell_help(char **args) {
@@ -99,12 +99,12 @@ int shell_help(char **args) {
   for (int i = 0; i < num_builtin_functions(); i++)
     printf("  %s\n", builtin_commands[i]);
   printf("Type 'usage <command>' for a brief description of a command.\n");
-  return 1;
+  return SHELL_SUCCESS;
 }
 
 int shell_exit(char **args) {
   (void)args;
-  return 0;
+  return SHELL_EXIT;
 }
 
 int shell_usage(char **args) {
@@ -120,19 +120,19 @@ int shell_usage(char **args) {
 
   if (args[1] == NULL) {
     printf("Command not given. Type usage <command>.\n");
-    return 1;
+    return SHELL_SUCCESS;
   }
 
   for (int i = 0; i < num_builtin_functions(); i++) {
     if (strcmp(args[1], builtin_commands[i]) == 0) {
       printf("  %s\n", descriptions[i]);
-      return 1;
+      return SHELL_SUCCESS;
     }
   }
 
   printf("The command '%s' is not part of Tetrish's builtin commands.\n",
          args[1]);
-  return 1;
+  return SHELL_SUCCESS;
 }
 
 int list_env(char **args) {
@@ -142,19 +142,19 @@ int list_env(char **args) {
     printf("%s\n", *env);
     env++;
   }
-  return 1;
+  return SHELL_SUCCESS;
 }
 
 int set_env_var(char **args) {
   if (args[1] == NULL) {
     fprintf(stderr, "setenv: usage: setenv KEY=VALUE\n");
-    return 1;
+    return SHELL_SUCCESS;
   }
 
   char *equals = strchr(args[1], '=');
   if (equals == NULL || equals == args[1]) {
     fprintf(stderr, "setenv: usage: setenv KEY=VALUE\n");
-    return 1;
+    return SHELL_SUCCESS;
   }
 
   *equals = '\0'; // KEY=VALUE to KEY\0VALUE
@@ -165,32 +165,21 @@ int set_env_var(char **args) {
     perror("setenv");
 
   *equals = '='; // Restore the token
-  return 1;
+  return SHELL_SUCCESS;
 }
 
 int unset_env_var(char **args) {
   if (args[1] == NULL) {
     fprintf(stderr, "unsetenv: usage: unsetenv KEY\n");
-    return 1;
+    return SHELL_SUCCESS;
   }
   if (unsetenv(args[1]) != 0)
     perror("unsetenv");
-  return 1;
+  return SHELL_SUCCESS;
 }
 
 // Function to display the shell prompt
 void type_prompt() {
-  // Use a static variable to check if this is the first call to the function
-  static int first_time = 1;
-  if (first_time) {
-    // Clear the screen on the first call
-#ifdef _WIN32
-    system("cls"); // Windows command to clear screen
-#else
-    system("clear"); // UNIX/Linux command to clear screen
-#endif
-    first_time = 0;
-  }
   fflush(stdout); // Flush the output buffer
   printf("$$ ");  // Print the shell prompt
 }
