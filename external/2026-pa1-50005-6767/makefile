@@ -92,8 +92,10 @@ ai-unit-tests:
 	@bash ./scripts/gen_unit_tests.sh $(MODULE)
 
 clean:
-clean:
 	rm -f $(SYSTEM_PROGRAM_BINS) $(MAIN_EXEC)
 	rm -rf $(UNIT_BIN_DIR)
 
-.PHONY: all clean unit integration test ai-unit-tests
+run: clean all
+	./$(MAIN_EXEC)
+
+.PHONY: all clean unit integration test ai-unit-tests run

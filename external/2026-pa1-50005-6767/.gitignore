@@ -4,6 +4,7 @@ __pycache__/
 bin/
 .DS_Store
 archive/
+dspawn.log
 cseshell
 tests/unit/bin
 tests/integration/bin
