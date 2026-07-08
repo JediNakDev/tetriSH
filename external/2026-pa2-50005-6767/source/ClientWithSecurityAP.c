@@ -50,8 +50,8 @@ int main(int argc, char *argv[])
     printf("Connected\n");
 
     // authentication
-    unsigned char *auth_message = "Client Request SecureStore ID";
-    printf("Client Request SecureStore ID\n");
+    unsigned char auth_message[32];
+    generate_session_key(auth_message);
     size_t msg_len = strlen(auth_message);
     send_int(sockfd, MSG_AUTH);
     send_int(sockfd, msg_len);
