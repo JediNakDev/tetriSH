@@ -1,5 +1,5 @@
 CC      := cc
-CFLAGS  := -Wall -Wextra -O2 -Iinclude -Iincludes
+CFLAGS  := -Wall -Wextra -O2 -Iinclude
 LDFLAGS := -Llib
 LDLIBS  := -ltetrissh -lhtttp -ltetrisbrain -lssl -lcrypto -lpthread
 OPENSSL := $(shell brew --prefix openssl)

@@ -1,5 +1,5 @@
-#include "libs/rc_parser.h"
-#include "shell.h"
+#include "tetrish/lib/rc_parser.h"
+#include "tetrish/shell.h"
 
 static int run_builtin(char **cmd) {
   for (int i = 0; i < num_builtin_functions(); i++) {
