@@ -52,7 +52,7 @@ int main(int argc, char *argv[])
     // authentication
     unsigned char auth_message[32];
     generate_session_key(auth_message);
-    size_t msg_len = strlen(auth_message);
+    size_t msg_len = sizeof(auth_message);
     send_int(sockfd, MSG_AUTH);
     send_int(sockfd, msg_len);
     send_all(sockfd, (unsigned char *)auth_message, msg_len);    
