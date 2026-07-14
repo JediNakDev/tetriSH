@@ -1,6 +1,69 @@
-#include <stdio.h>
-#include "libtetrisbrain/tetrisbrain.h"
+/*
+ * tetrisbrain.c - the game-rules facade: init, gravity tick, input dispatch.
+ *
+ * The conductor. It owns game start-up and the gravity timer, and dispatches
+ * player input to the action layer. The lock cycle itself (lock -> clear ->
+ * score -> spawn) lives with the action that triggers it (see action.c).
+ *
+ * Author: Phatsakorn Ukanchanakitti
+ */
 
-void tetrisbrain_init(void) {
-    printf("libtetrisbrain\n");
+#include "libtetrisbrain/tetrisbrain.h"
+#include "libtetrisbrain/action.h"    /* action_*, spawn_next */
+#include "libtetrisbrain/rng.h"       /* rng_piece            */
+
+/* Ticks between auto-falls. Constant for now (constant speed). */
+#define GRAVITY_TICKS 20
+
+void tetrisbrain_init(GameState *g, unsigned seed) {
+    /* Empty the board. */
+    for (int r = 0; r < BOARD_HEIGHT; r++)
+        for (int c = 0; c < BOARD_WIDTH; c++)
+            g->board[r][c] = PIECE_NONE;
+
+    /* Reset all game state. */
+    g->hold      = PIECE_NONE;
+    g->hold_used = false;
+    g->score     = 0;
+    g->lines     = 0;
+    g->level     = 0;
+    g->tick_count   = 0;
+    g->tick_trigger = GRAVITY_TICKS;
+    g->seed      = seed;
+    g->game_over = false;
+
+    /* Fill the queue with the first pieces of the deterministic stream. */
+    int len = (int)(sizeof g->next / sizeof g->next[0]);
+    for (int k = 0; k < len; k++)
+        g->next[k] = rng_piece(seed, (unsigned)k);
+    g->piece_generated_counter = (unsigned)len;
+
+    spawn_next(g);   /* pop the first piece as active; refills the queue tail */
+}
+
+void tetrisbrain_tick(GameState *g) {
+    if (g->game_over) return;
+
+    /* softdrop resets tick_count and runs the full lock cycle on landing. */
+    if (++g->tick_count >= g->tick_trigger)
+        action_softdrop(g);
+}
+
+void tetrisbrain_input(GameState *g, Move m) {
+    if (g->game_over) return;
+
+    switch (m) {
+        case MOVE_LEFT:      action_lmove(g);    break;
+        case MOVE_RIGHT:     action_rmove(g);    break;
+        case MOVE_ROT_RIGHT: action_rrot(g);     break;
+        case MOVE_ROT_LEFT:  action_lrot(g);     break;
+        case MOVE_SOFT_DROP: action_softdrop(g); break;
+        case MOVE_HARD_DROP: action_harddrop(g); break;
+        case HOLD:           action_hold(g);     break;
+        default: break;
+    }
+}
+
+bool tetrisbrain_game_over(const GameState *g) {
+    return g->game_over;
 }
