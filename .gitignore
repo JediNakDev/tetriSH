@@ -1,9 +1,12 @@
 .vscode/
-__pycache__/
-.pytest*/
 bin/
 lib/*.a
 var/
 *.o
 *.d
 .DS_Store
+/tetrish
+.tetrishrc
+*.log
+.cache
+compile_commands.json

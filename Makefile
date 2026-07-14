@@ -10,7 +10,13 @@ BIN_DIR := bin
 LIB_DIR := lib
 
 LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a
-BINS := $(BIN_DIR)/tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisu
+
+# tetrish system programs (sys, ...) compiled as standalone binaries, PA1-style.
+TETRISH_LIB_SRCS := $(wildcard src/tetrish/lib/*.c)
+SYSPROG_SRCS     := $(wildcard src/tetrish/system_programs/*.c)
+SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
+
+BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
 .PHONY: all clean dirs
 all: dirs $(LIBS) $(BINS)
@@ -41,8 +47,12 @@ $(LIB_DIR)/libtetrisbrain.a: $(LIBTETRISBRAIN_OBJS)
 	ar rcs $@ $^
 
 # === Binaries ===
-$(BIN_DIR)/tetrish: $(wildcard src/tetrish/*.c) $(LIBS)
+tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(LIBS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
+# Each system program is its own binary, linked with the shared lib sources.
+$(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
 $(BIN_DIR)/tetrisd: $(wildcard src/tetrisd/*.c) $(LIBS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
