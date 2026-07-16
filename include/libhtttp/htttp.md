@@ -45,8 +45,8 @@ type->1 hard drop
 Client ask to do hold() in the game
 
 #### 7. UPD_GAME(GameState state)
-Server ask client to update their game state(overwritten by a new one)
+Server ask client to update their whole game state(overwritten by a new one)
 
 #### 8. UPD_SESSION(SessionState state)
-Server ask client to update their session state(overwritten by a new one)
+Server ask client to update their whole session state(overwritten by a new one)
 
