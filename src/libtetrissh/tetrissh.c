@@ -2,6 +2,16 @@
 #include "libtetrissh/tetrissh.h"
 #include "common.h"
 
+_Static_assert(sizeof(((session_t *)0)->key) == SESSION_KEY_LEN,
+               "session_t.key must match SESSION_KEY_LEN in common.h");
+
+/* Silent by default: apps own stdout/stderr. -DTSSH_DEBUG for diagnostics. */
+#ifdef TSSH_DEBUG
+#define TSSH_LOG(...) fprintf(stderr, __VA_ARGS__)
+#else
+#define TSSH_LOG(...) ((void)0)
+#endif
+
 /* Sanity caps on attacker-controlled handshake length fields — anything
  * larger is a malformed/hostile peer, not a real message (S2). */
 #define TSSH_NONCE_LEN 32
@@ -9,14 +19,36 @@
 #define TSSH_MAX_SIG_LEN 512
 #define TSSH_MAX_CERT_LEN 8192
 
+/* Traffic frames use a 4-byte BE length prefix (spec format). The handshake
+ * keeps common.c's 8-byte send_int/INT_BYTES format — that exchange is
+ * lib-private and never seen by the application layer. */
+#define FRAME_PREFIX_BYTES 4
+
+static int send_u32(int fd, uint32_t value)
+{
+    unsigned char buf[FRAME_PREFIX_BYTES] = {
+        (unsigned char)(value >> 24), (unsigned char)(value >> 16),
+        (unsigned char)(value >> 8), (unsigned char)value
+    };
+    return send_all(fd, buf, FRAME_PREFIX_BYTES);
+}
+
+static int read_u32(int fd, uint32_t *value)
+{
+    unsigned char *buf = read_bytes(fd, FRAME_PREFIX_BYTES);
+    if (!buf)
+        return -1;
+    *value = ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) |
+             ((uint32_t)buf[2] << 8) | (uint32_t)buf[3];
+    free(buf);
+    return 0;
+}
+
 /* --- Handshake ----------------------------------------------------------- */
 
-/* Client side. fd = already-connected socket. ca_path = trusted CA cert used
- * to verify the server's X.509 cert. Runs: send nonce → verify RSA-PSS sig +
- * cert chain → generate session key → send it RSA-OAEP-wrapped.
- * SESSION_ERR_AUTH on forged/self-signed cert or bad signature.
- * All heap objects are freed through the single fail: exit path (free/
- * X509_free/EVP_PKEY_free are NULL-safe); s is only written on success. */
+/* Client side. See tetrissh.h. Single-exit cleanup: every failure sets rc
+ * and jumps to fail, which frees all heap objects (NULL-safe) and cleanses
+ * the stack copy of the session key. s is only written on success. */
 int session_connect(session_t *s, int fd, const char *ca_path)
 {
     int rc = SESSION_OK;
@@ -27,8 +59,11 @@ int session_connect(session_t *s, int fd, const char *ca_path)
     unsigned char *sym_key = NULL;
     X509 *server_cert = NULL;
     EVP_PKEY *server_pub = NULL;
-
+    unsigned char session_key[SESSION_KEY_LEN];
     unsigned char nonce[TSSH_NONCE_LEN];
+
+    memset(s, 0, sizeof(*s));
+
     if (RAND_bytes(nonce, sizeof(nonce)) != 1)
         return SESSION_ERR_CRYPTO;
     size_t nonce_len = sizeof(nonce);
@@ -80,19 +115,19 @@ int session_connect(session_t *s, int fd, const char *ca_path)
     server_cert = load_cert_bytes(server_cert_buf, server_cert_len);
     if (!server_cert || !verify_server_cert(server_cert, ca_path))
     {
-        fprintf(stderr, "server cert not verified\n");
+        TSSH_LOG("tetrissh: server cert not verified\n");
         rc = SESSION_ERR_AUTH;
         goto fail;
     }
-    printf("Verified Server Cert\n");
+    TSSH_LOG("tetrissh: verified server cert\n");
 
     if (!verify_message_pss(server_cert, signed_nonce, signed_nonce_len, nonce, nonce_len))
     {
-        fprintf(stderr, "signed message not verified\n");
+        TSSH_LOG("tetrissh: signed nonce not verified\n");
         rc = SESSION_ERR_AUTH;
         goto fail;
     }
-    printf("Verified Signed Nonce\n");
+    TSSH_LOG("tetrissh: verified signed nonce\n");
 
     server_pub = X509_get_pubkey(server_cert);
     if (!server_pub)
@@ -101,7 +136,6 @@ int session_connect(session_t *s, int fd, const char *ca_path)
         goto fail;
     }
 
-    unsigned char session_key[SESSION_KEY_LEN];
     if (generate_session_key(session_key) < 0)
     {
         rc = SESSION_ERR_CRYPTO;
@@ -123,9 +157,10 @@ int session_connect(session_t *s, int fd, const char *ca_path)
     s->fd = fd;
     memcpy(s->key, session_key, SESSION_KEY_LEN);
     s->established = 1;
-    printf("Finished Session Handshake!\n");
+    TSSH_LOG("tetrissh: session handshake complete\n");
 
 fail:
+    OPENSSL_cleanse(session_key, sizeof(session_key));
     free(signed_nonce_len_buf);
     free(signed_nonce);
     free(server_cert_len_buf);
@@ -136,10 +171,8 @@ fail:
     return rc;
 }
 
-/* Server side. priv = server RSA private key, cert_path = server's X.509
- * cert file. Runs: receive nonce → RSA-PSS-sign it, send sig + cert →
- * receive and unwrap the client's session key.
- * Same single-exit cleanup discipline as session_connect. */
+/* Server side. See tetrissh.h. Same single-exit cleanup discipline as
+ * session_connect; the decrypted key buffer is cleansed before free. */
 int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
 {
     int rc = SESSION_OK;
@@ -151,6 +184,9 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
     unsigned char *symkey_buf = NULL;
     unsigned char *key_buf = NULL;
     FILE *cert_fp = NULL;
+    size_t session_key_len = 0;
+
+    memset(s, 0, sizeof(*s));
 
     nonce_len_buf = read_bytes(fd, INT_BYTES);
     if (!nonce_len_buf)
@@ -191,9 +227,18 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
         rc = SESSION_ERR_IO;
         goto fail;
     }
-    fseek(cert_fp, 0, SEEK_END);
-    uint64_t cert_size = ftell(cert_fp);
-    fseek(cert_fp, 0, SEEK_SET);
+    if (fseek(cert_fp, 0, SEEK_END) != 0)
+    {
+        rc = SESSION_ERR_IO;
+        goto fail;
+    }
+    long cert_size_l = ftell(cert_fp);
+    if (cert_size_l <= 0 || fseek(cert_fp, 0, SEEK_SET) != 0)
+    {
+        rc = SESSION_ERR_IO;
+        goto fail;
+    }
+    size_t cert_size = (size_t)cert_size_l;
 
     cert_data = malloc(cert_size);
     if (!cert_data)
@@ -201,7 +246,11 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
         rc = SESSION_ERR_IO;
         goto fail;
     }
-    fread(cert_data, 1, cert_size, cert_fp);
+    if (fread(cert_data, 1, cert_size, cert_fp) != cert_size)
+    {
+        rc = SESSION_ERR_IO;
+        goto fail;
+    }
     fclose(cert_fp);
     cert_fp = NULL;
 
@@ -210,7 +259,7 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
         rc = SESSION_ERR_IO;
         goto fail;
     }
-    printf("Finished Authentication!\n");
+    TSSH_LOG("tetrissh: authentication phase done\n");
 
     symkey_len_buf = read_bytes(fd, INT_BYTES);
     if (!symkey_len_buf)
@@ -231,22 +280,23 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
         rc = SESSION_ERR_IO;
         goto fail;
     }
-    size_t session_key_len = 0;
     key_buf = rsa_decrypt_block(priv, symkey_buf, symkey_len, &session_key_len, 1);
     if (!key_buf || session_key_len != SESSION_KEY_LEN)
     {
-        fprintf(stderr, "Session Key handshake failed!\n");
+        TSSH_LOG("tetrissh: session key handshake failed\n");
         rc = SESSION_ERR_CRYPTO;
         goto fail;
     }
     memcpy(s->key, key_buf, SESSION_KEY_LEN);
     s->fd = fd;
     s->established = 1;
-    printf("Finished Session Key Handshake!\n");
+    TSSH_LOG("tetrissh: session handshake complete\n");
 
 fail:
     if (cert_fp)
         fclose(cert_fp);
+    if (key_buf)
+        OPENSSL_cleanse(key_buf, session_key_len);
     free(nonce_len_buf);
     free(nonce);
     free(signed_nonce);
@@ -259,51 +309,49 @@ fail:
 
 /* --- Traffic (only valid after handshake) -------------------------------- */
 
-/* Encrypt buf with the session key, prepend 4-byte BE length, write all.
- * len > SESSION_MAX_FRAME → SESSION_ERR_TOOBIG (nothing written).
- * Handles partial writes internally (loops until whole frame sent). */
 int session_send(session_t *s, const uint8_t *buf, uint32_t len)
 {
     if (!s->established)
     {
-        fprintf(stderr, "Server-Client Handshake has not been done!\n");
+        TSSH_LOG("tetrissh: send before handshake\n");
         return SESSION_ERR_PROTO;
     }
+    /* Ciphertext is never smaller than plaintext, so this can't fit. */
     if (len > SESSION_MAX_FRAME)
         return SESSION_ERR_TOOBIG;
     size_t enc_block;
     unsigned char *message = session_encrypt(s->key, buf, len, &enc_block);
     if (!message)
         return SESSION_ERR_CRYPTO;
-    if (send_int(s->fd, enc_block) < 0 || send_all(s->fd, message, enc_block) < 0)
+    /* Limit is defined on the wire frame — same quantity recv checks (A2). */
+    if (enc_block > SESSION_MAX_FRAME)
     {
         free(message);
-        return SESSION_ERR_IO;
+        return SESSION_ERR_TOOBIG;
     }
+    int rc = SESSION_OK;
+    if (send_u32(s->fd, (uint32_t)enc_block) < 0 || send_all(s->fd, message, enc_block) < 0)
+        rc = SESSION_ERR_IO;
     free(message);
-    return SESSION_OK;
+    return rc;
 }
 
-/* Read one frame: 4-byte BE length, then exactly that many ciphertext
- * bytes; decrypt into buf. On entry *len = capacity of buf; on success
- * *len = plaintext length. Advertised length > SESSION_MAX_FRAME →
- * SESSION_ERR_TOOBIG (connection must then be closed — stream is no
- * longer in sync). Handles short reads internally. */
 int session_recv(session_t *s, uint8_t *buf, uint32_t *len)
 {
     if (!s->established)
     {
-        fprintf(stderr, "Server-Client Handshake has not been done!\n");
+        TSSH_LOG("tetrissh: recv before handshake\n");
         return SESSION_ERR_PROTO;
     }
-    unsigned char *len_buf = read_bytes(s->fd, INT_BYTES);
-    if (!len_buf)
+    uint32_t token_len;
+    if (read_u32(s->fd, &token_len) < 0)
         return SESSION_ERR_IO;
-    uint64_t token_len = bytes_to_int(len_buf);
-    free(len_buf);
 
     if (token_len > SESSION_MAX_FRAME)
+    {
+        s->established = 0; /* stream out of sync — unrecoverable (A3) */
         return SESSION_ERR_TOOBIG;
+    }
 
     unsigned char *token = read_bytes(s->fd, token_len);
     if (!token)
@@ -317,7 +365,7 @@ int session_recv(session_t *s, uint8_t *buf, uint32_t *len)
     if (plain_len > *len)
     {
         free(plain);
-        return SESSION_ERR_TOOBIG;
+        return SESSION_ERR_NOSPACE; /* frame consumed; stream still in sync */
     }
     memcpy(buf, plain, plain_len);
     *len = (uint32_t)plain_len;
@@ -327,7 +375,6 @@ int session_recv(session_t *s, uint8_t *buf, uint32_t *len)
 
 /* --- Teardown ------------------------------------------------------------ */
 
-/* Zero key material, mark session dead. Does NOT close fd (caller owns it). */
 void session_close(session_t *s)
 {
     OPENSSL_cleanse(s->key, SESSION_KEY_LEN);
