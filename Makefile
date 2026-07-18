@@ -68,3 +68,10 @@ $(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS)
 
 clean:
 	rm -rf $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o
+# === Tests ===
+$(BIN_DIR)/test_session: tests/test_session.c $(LIB_DIR)/libtetrissh.a
+	$(CC) $(CFLAGS) tests/test_session.c -o $(BIN_DIR)/test_session $(LDFLAGS) -ltetrissh -lssl -lcrypto
+
+.PHONY: test
+test: dirs $(BIN_DIR)/test_session
+	./$(BIN_DIR)/test_session
