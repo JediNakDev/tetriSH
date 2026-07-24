@@ -32,46 +32,54 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define HTTTP_VERSION      "HTTTP/1.0"
-#define HTTTP_MAX_METHOD   16
-#define HTTTP_MAX_PATH     256
-#define HTTTP_MAX_HEADERS  32
-#define HTTTP_MAX_KEY      64
-#define HTTTP_MAX_VALUE    256
+#define HTTTP_VERSION "HTTTP/1.0"
+#define VERSION_LEN (sizeof(HTTTP_VERSION) - 1)
+#define HTTTP_MAX_METHOD 16
+#define HTTTP_MAX_PATH 256
+#define HTTTP_MAX_HEADERS 32
+#define HTTTP_MAX_KEY 64
+#define HTTTP_MAX_VALUE 256
 
 /* Whole serialized message must fit one libtetrissh frame (64 KiB wire
  * limit). Bound checked by the app when sizing its serialize buffer. */
-#define HTTTP_MAX_FRAME    65536
+#define HTTTP_MAX_FRAME 65536
 
 /* Parse/serialize results */
-typedef enum {
-    HTTTP_OK            = 0,
-    HTTTP_ERR_MALFORMED = -1,  /* bad request line / header syntax -> app sends 400 */
-    HTTTP_ERR_TOOLONG   = -2,  /* method/path/header exceeds bound  -> app sends 400 */
-    HTTTP_ERR_LENGTH    = -3,  /* body size != Content-Length       -> app sends 400 */
-    HTTTP_ERR_NOSPACE   = -4,  /* output buffer too small (serialize) */
+typedef enum
+{
+    HTTTP_OK = 0,
+    HTTTP_ERR_MALFORMED =
+        -1, /* bad request line / header syntax -> app sends 400 */
+    HTTTP_ERR_TOOLONG =
+        -2, /* method/path/header exceeds bound  -> app sends 400 */
+    HTTTP_ERR_LENGTH =
+        -3, /* body size != Content-Length       -> app sends 400 */
+    HTTTP_ERR_NOSPACE = -4, /* output buffer too small (serialize) */
 } htttp_err_t;
 
-typedef struct {
+typedef struct
+{
     char key[HTTTP_MAX_KEY];
     char value[HTTTP_MAX_VALUE];
 } htttp_header_t;
 
-typedef struct {
-    char           method[HTTTP_MAX_METHOD];  /* any token — validation is app's job */
-    char           path[HTTTP_MAX_PATH];
+typedef struct
+{
+    char method[HTTTP_MAX_METHOD]; /* any token — validation is app's job */
+    char path[HTTTP_MAX_PATH];
     htttp_header_t headers[HTTTP_MAX_HEADERS];
-    size_t         n_headers;
-    const uint8_t *body;       /* points INTO the input buffer — no copy, no free */
-    uint32_t       body_len;   /* = Content-Length */
+    size_t n_headers;
+    const uint8_t *body; /* points INTO the input buffer — no copy, no free */
+    uint32_t body_len;   /* = Content-Length */
 } htttp_request_t;
 
-typedef struct {
-    int            status;     /* 200, 201, 400, 401, 403, 404, 409, 413, 429, 500 */
+typedef struct
+{
+    int status; /* 200, 201, 400, 401, 403, 404, 409, 413, 429, 500 */
     htttp_header_t headers[HTTTP_MAX_HEADERS];
-    size_t         n_headers;
+    size_t n_headers;
     const uint8_t *body;
-    uint32_t       body_len;
+    uint32_t body_len;
 } htttp_response_t;
 
 /* --- Parsing -------------------------------------------------------------- */
@@ -82,19 +90,20 @@ typedef struct {
 int htttp_parse_request(const uint8_t *buf, uint32_t len, htttp_request_t *req);
 
 /* Mirror: parse one complete response. */
-int htttp_parse_response(const uint8_t *buf, uint32_t len, htttp_response_t *resp);
+int htttp_parse_response(const uint8_t *buf, uint32_t len,
+                         htttp_response_t *res);
 
 /* --- Serializing ---------------------------------------------------------- */
 
 /* Write request as wire bytes into out. On entry *out_len = capacity;
  * on success *out_len = bytes written. Adds Content-Length automatically
  * when body_len > 0. */
-int htttp_serialize_request(const htttp_request_t *req,
-                            uint8_t *out, uint32_t *out_len);
+int htttp_serialize_request(const htttp_request_t *req, uint8_t *out,
+                            uint32_t *out_len);
 
 /* Response mirror. Adds Content-Length and Date (RFC 1123) automatically. */
-int htttp_serialize_response(const htttp_response_t *resp,
-                             uint8_t *out, uint32_t *out_len);
+int htttp_serialize_response(const htttp_response_t *resp, uint8_t *out,
+                             uint32_t *out_len);
 
 /* --- Header helpers ------------------------------------------------------- */
 
@@ -103,8 +112,8 @@ const char *htttp_header_get(const htttp_header_t *headers, size_t n,
                              const char *key);
 
 /* Append key/value; HTTTP_ERR_TOOLONG if full or oversized. */
-int htttp_header_set(htttp_header_t *headers, size_t *n,
-                     const char *key, const char *value);
+int htttp_header_set(htttp_header_t *headers, size_t *n, const char *key,
+                     const char *value);
 
 /* --- Misc ----------------------------------------------------------------- */
 
