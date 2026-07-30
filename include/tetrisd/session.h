@@ -16,16 +16,17 @@
 
 /* Everything one session owns. */
 typedef struct {
-    SessionState session;    /* phase, room, owner  */
-    GameState    game;       /* this player's board */
-    int          client_fd;  /* htttp socket        */
-    /* TODO: admin channel, once the IPC mechanism is decided */
+    SessionState session;    /* phase, room, owner                        */
+    GameState    game;       /* this player's board                       */
+    int          client_fd;  /* htttp socket to the client                */
+    int          admin_fd;   /* socketpair end to the admin thread        */
 } Session;
 
 /*
- * Entry point for a forked session process: call this right after fork().
- * Runs until the client disconnects; does not return before then.
+ * Entry point for a session process. Both fds are inherited across fork/exec
+ * (passed as argv): client_fd is the client socket, admin_fd is this session's
+ * end of the socketpair to the admin thread. Runs until the client leaves.
  */
-void session_main(int client_fd);
+void session_main(int client_fd, int admin_fd);
 
 #endif /* TETRISD_SESSION_H */
