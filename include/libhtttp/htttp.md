@@ -4,7 +4,7 @@
 Client ask to join room by roomid
 
 roomid->0 ask for new room
-roomid->positive int ask to join that room/create new room with that id
+roomid->positive (do not exceed 255) int ask to join that room/create new room with that id
 
 possible result:
 1. Successfully create and join room

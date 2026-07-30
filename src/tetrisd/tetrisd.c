@@ -1,0 +1,246 @@
+/*
+ * tetrisd.c - entry point.
+ *
+ * Author: Phatsakorn Ukanchanakitti
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <sys/types.h>
+#include <netinet/in.h>
+
+#include "tetrisd/tetrisd.h"
+#include "tetrisd/adminmsg.h"
+#include "tetrisd/room.h"
+
+#define TETRISD_PORT   5555            /* TODO: read from .tetrishrc */
+#define LISTEN_BACKLOG 16
+#define SESSION_BIN    "bin/session"   /* exec'd per client; path is cwd-relative */
+/* MAX_SESSIONS / MAX_ROOMS / MAX_ROOM_MEMBERS come from tetrisd.h */
+
+/* One new session, announced by the listener thread to the admin thread. */
+typedef struct {
+    pid_t pid;   /* the session process           */
+    int   fd;    /* admin's end of its socketpair  */
+} NewSession;
+
+/* Listener -> admin notify pipe. The admin thread always polls g_notify[0];
+ * the listener writes a NewSession to g_notify[1] after each fork. This both
+ * wakes the admin's poll() and delivers the new fd. */
+static int g_notify[2];
+
+/* ------------------------------------------------------------------ */
+/* listener thread                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Create the listening socket: socket + reuse + bind + listen. Returns the
+ * fd, or -1 on failure. */
+static int make_listen_socket(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { perror("socket"); return -1; }
+
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family      = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port        = htons((unsigned short)port);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
+        perror("bind"); close(fd); return -1;
+    }
+    if (listen(fd, LISTEN_BACKLOG) < 0) {
+        perror("listen"); close(fd); return -1;
+    }
+    return fd;
+}
+
+/*
+ * Owns the listening socket: accepts clients and forks a session per client.
+ * This thread is a plain dispatcher - all game work happens in the child.
+ */
+static void *listener_thread(void *arg) {
+    (void)arg;
+
+    int lfd = make_listen_socket(TETRISD_PORT);
+    if (lfd < 0) return NULL;
+
+    while (true) {
+        int cfd = accept(lfd, NULL, NULL);
+
+        if (cfd < 0) {
+            if (errno == EINTR) continue;   /* interrupted by a signal */
+            perror("accept");
+            break;
+        }
+        
+        /* Admin <-> session IPC channel, created BEFORE fork so both the
+         * parent (admin end) and child (session end) inherit it. Pre-connected
+         * UNIX-domain pair; SOCK_DGRAM keeps message boundaries. */
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) < 0) {
+            perror("socketpair");
+            close(cfd);
+            continue;
+        }
+
+        pid_t pid = fork();
+        if (pid < 0) {
+            perror("fork");
+            close(cfd);
+            close(sv[0]);
+            close(sv[1]);
+            continue;
+        }
+
+        if (pid == 0) {
+            /* ---- child: replace this process with the session binary ----
+             * cfd and sv[1] stay open across exec (no CLOEXEC), so we hand the
+             * session both by passing their fd numbers as arguments. exec gives
+             * a clean image: none of the parent's threads/locks remain. */
+            close(lfd);            /* the child never accepts   */
+            close(sv[0]);          /* the parent's admin end     */
+
+            char client_buf[16], admin_buf[16];
+            snprintf(client_buf, sizeof client_buf, "%d", cfd);
+            snprintf(admin_buf, sizeof admin_buf, "%d", sv[1]);
+            execl(SESSION_BIN, "session", client_buf, admin_buf, (char *)NULL);
+
+            perror("execl session");   /* only reached if exec failed */
+            _exit(1);
+        }
+
+        /* ---- parent: keep listening ---- */
+        close(cfd);                /* the child owns the client socket now  */
+        close(sv[1]);              /* the child owns its admin end now       */
+
+        /* Register the new session with the admin thread. */
+        NewSession ns = { .pid = pid, .fd = sv[0] };
+        if (write(g_notify[1], &ns, sizeof ns) != (ssize_t)sizeof ns) {
+            perror("notify admin");
+            close(sv[0]);          /* admin will never learn of it -> drop  */
+        }
+    }
+
+    close(lfd);
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* admin thread                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Owns the room table: assigns room numbers and routes messages between the
+ * client sessions. Multiplexes every session's admin socket (plus the notify
+ * pipe) with one poll() - single thread, no locks on the room table.
+ */
+static void *admin_thread(void *arg) {
+    (void)arg;
+
+    struct pollfd fds[MAX_SESSIONS + 1];
+    pid_t         pids[MAX_SESSIONS + 1];   /* parallel to fds; [0] unused */
+    int n = 1;                              /* fds[0] = notify pipe        */
+
+    fds[0].fd     = g_notify[0];
+    fds[0].events = POLLIN;
+
+    for (;;) {
+        if (poll(fds, n, -1) < 0) {
+            if (errno == EINTR) continue;
+            perror("poll");
+            break;
+        }
+
+        /* (1) new session registrations from the listener */
+        if (fds[0].revents & POLLIN) {
+            NewSession ns;
+            while (read(g_notify[0], &ns, sizeof ns) == (ssize_t)sizeof ns) {
+                if (n <= MAX_SESSIONS) {
+                    fds[n].fd      = ns.fd;
+                    fds[n].events  = POLLIN;
+                    fds[n].revents = 0;
+                    pids[n]        = ns.pid;
+                    n++;
+                    client_add(ns.fd, ns.pid);   /* register with the room module */
+                } else {
+                    close(ns.fd);   /* table full: drop (TODO: reject client) */
+                }
+            }
+        }
+
+        /* (2) messages / hangups from sessions */
+        for (int i = 1; i < n; i++) {
+            if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
+                continue;
+
+            AdminMsg msg;
+            ssize_t r = read(fds[i].fd, &msg, sizeof msg);
+
+            if (r == (ssize_t)sizeof msg) {
+                client_handle(fds[i].fd, &msg);   /* route the room command */
+                continue;
+            }
+
+            /* r == 0 (session exited) or error -> drop this session */
+            client_close(fds[i].fd);     /* leave room, reassign owner, notify */
+            close(fds[i].fd);
+            waitpid(pids[i], NULL, 0);   /* reap the zombie */
+
+            fds[i]  = fds[n - 1];        /* compact the arrays */
+            pids[i] = pids[n - 1];
+            n--;
+            i--;                          /* re-check the slot we moved in */
+        }
+    }
+
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* entry point                                                         */
+/* ------------------------------------------------------------------ */
+
+int main(void) {
+    /* Writing to a socket whose peer already died must not kill us. */
+    signal(SIGPIPE, SIG_IGN);
+
+    if (pipe(g_notify) < 0) {
+        perror("pipe");
+        return 1;
+    }
+    /* Non-blocking read end so the admin can drain all pending registrations
+     * without the final read() blocking. */
+    fcntl(g_notify[0], F_SETFL, O_NONBLOCK);
+
+    pthread_t listener, admin;
+    int rc;
+
+    rc = pthread_create(&admin, NULL, admin_thread, NULL);
+    if (rc != 0) {
+        fprintf(stderr, "pthread_create admin: %s\n", strerror(rc));
+        return 1;
+    }
+
+    rc = pthread_create(&listener, NULL, listener_thread, NULL);
+    if (rc != 0) {
+        fprintf(stderr, "pthread_create listener: %s\n", strerror(rc));
+        return 1;
+    }
+
+    pthread_join(listener, NULL);
+    pthread_join(admin, NULL);
+    return 0;
+}
