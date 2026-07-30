@@ -1,7 +1,7 @@
 CC      := cc
 CFLAGS  := -Wall -Wextra -O2 -Iinclude
 LDFLAGS := -Llib
-LDLIBS  := -ltetrissh -lhtttp -ltetrisbrain -lssl -lcrypto -lpthread
+LDLIBS  := -ltetrissh -lhtttp -ltetrisbrain -lcommon -lssl -lcrypto -lpthread
 OPENSSL := $(shell brew --prefix openssl)
 CFLAGS  += -I$(OPENSSL)/include
 LDFLAGS += -L$(OPENSSL)/lib
@@ -9,7 +9,8 @@ LDFLAGS += -L$(OPENSSL)/lib
 BIN_DIR := bin
 LIB_DIR := lib
 
-LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a
+LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a \
+        $(LIB_DIR)/libcommon.a
 
 # tetrish system programs (sys, ...) compiled as standalone binaries, PA1-style.
 TETRISH_LIB_SRCS := $(wildcard src/tetrish/lib/*.c)
@@ -28,10 +29,12 @@ dirs:
 LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
 LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
+LIBCOMMON_SRCS      := $(wildcard src/libcommon/*.c)
 
 LIBTETRISSH_OBJS    := $(LIBTETRISSH_SRCS:.c=.o)
 LIBHTTTP_OBJS       := $(LIBHTTTP_SRCS:.c=.o)
 LIBTETRISBRAIN_OBJS := $(LIBTETRISBRAIN_SRCS:.c=.o)
+LIBCOMMON_OBJS      := $(LIBCOMMON_SRCS:.c=.o)
 
 # Pattern rule: compile .c -> .o
 %.o: %.c
@@ -44,6 +47,9 @@ $(LIB_DIR)/libhtttp.a: $(LIBHTTTP_OBJS)
 	ar rcs $@ $^
 
 $(LIB_DIR)/libtetrisbrain.a: $(LIBTETRISBRAIN_OBJS)
+	ar rcs $@ $^
+
+$(LIB_DIR)/libcommon.a: $(LIBCOMMON_OBJS)
 	ar rcs $@ $^
 
 # === Binaries ===
@@ -71,12 +77,18 @@ clean:
 # === Tests ===
 $(BIN_DIR)/test_session: tests/test_session.c $(LIB_DIR)/libtetrissh.a
 	$(CC) $(CFLAGS) tests/test_session.c -o $(BIN_DIR)/test_session $(LDFLAGS) -ltetrissh -lssl -lcrypto
-
+  
 # No OpenSSL: libhtttp is byte buffers only.
+# End-to-end: execs the real bin/tetrislogd, so it depends on that binary.
 $(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a
 	$(CC) $(CFLAGS) tests/test_htttp.c -o $(BIN_DIR)/test_htttp $(LDFLAGS) -lhtttp
 
+$(BIN_DIR)/test_logd: tests/test_logd.c $(LIB_DIR)/libcommon.a
+	$(CC) $(CFLAGS) tests/test_logd.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -lcommon
+  
 .PHONY: test
-test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp
+test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_session
 	./$(BIN_DIR)/test_htttp
+	./$(BIN_DIR)/test_logd
+
