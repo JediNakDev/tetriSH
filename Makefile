@@ -72,6 +72,11 @@ clean:
 $(BIN_DIR)/test_session: tests/test_session.c $(LIB_DIR)/libtetrissh.a
 	$(CC) $(CFLAGS) tests/test_session.c -o $(BIN_DIR)/test_session $(LDFLAGS) -ltetrissh -lssl -lcrypto
 
+# No OpenSSL: libhtttp is byte buffers only.
+$(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a
+	$(CC) $(CFLAGS) tests/test_htttp.c -o $(BIN_DIR)/test_htttp $(LDFLAGS) -lhtttp
+
 .PHONY: test
-test: dirs $(BIN_DIR)/test_session
+test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_session
+	./$(BIN_DIR)/test_htttp
