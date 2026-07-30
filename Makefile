@@ -60,9 +60,7 @@ tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(LIBS)
 $(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
-# tetrisd's config reuses the shell's pure rc key=value helper (see
-# include/tetrisd/config.h) rather than shipping a second parser.
-$(BIN_DIR)/tetrisd: $(wildcard src/tetrisd/*.c) src/tetrish/lib/rc_parser.c $(LIBS)
+$(BIN_DIR)/tetrisd: $(wildcard src/tetrisd/*.c) $(LIBS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS)

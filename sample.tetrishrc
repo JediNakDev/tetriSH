@@ -1,0 +1,9 @@
+PATH=PATH_TO_THIS_PROGRAM/bin:/usr/bin:/bin
+
+# log configuration (read by bin/tetrislogd, log_send/log_open)
+log_path  = var/log/tetrisd.log
+log_ipc   = var/run/tetrislogd.sock
+log_level = debug
+log_send_attempts = 2
+
+clear

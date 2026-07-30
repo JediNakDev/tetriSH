@@ -10,9 +10,12 @@
 
 #include "libcommon/logmsg.h"
 
+#include "libcommon/rc.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -23,6 +26,29 @@
 static int  g_fd = -1;
 static char g_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static unsigned long g_dropped;
+static int  g_max_attempts = 2; /* overridable via log_send_attempts in rc */
+
+static void apply_rc(const char *key, const char *value, void *ctx)
+{
+    (void)ctx;
+    if (strcmp(key, "log_send_attempts") != 0)
+        return;
+
+    char *end = NULL;
+    long n = strtol(value, &end, 10);
+    if (end == value || *end != '\0' || n < 1 || n > 1000) {
+        fprintf(stderr,
+                "libcommon: rc: invalid log_send_attempts '%s', keeping %d\n",
+                value, g_max_attempts);
+        return;
+    }
+    g_max_attempts = (int)n;
+}
+
+void log_load_rc(const char *rc_path)
+{
+    rc_load(rc_path, apply_rc, NULL);
+}
 
 const char *log_level_str(log_level_t level)
 {
@@ -119,6 +145,7 @@ int log_open(const char *socket_path)
 
     log_close();
     memcpy(g_path, socket_path, strlen(socket_path) + 1);
+    log_load_rc(RC_PATH);
     return sender_connect();
 }
 
@@ -159,7 +186,7 @@ int log_vsend(log_level_t level, const char *fmt, va_list ap)
         return -1;
     }
 
-    for (int attempt = 0; attempt < 2; attempt++) {
+    for (int attempt = 0; attempt < g_max_attempts; attempt++) {
         if (send(g_fd, &m, sizeof(m), 0) == (ssize_t)sizeof(m))
             return 0;
 
