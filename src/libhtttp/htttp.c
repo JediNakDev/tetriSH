@@ -1,6 +1,7 @@
 #include "libhtttp/htttp.h"
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 /* --- Static helpers -------------------------------------------------------
  *
@@ -298,13 +299,123 @@ int htttp_parse_response(const uint8_t *buf, uint32_t len,
 
 /* --- Serializing ---------------------------------------------------------- */
 
+/* All bytes must be visible ASCII (0x21..0x7e), plus ' ' when allow_space.
+ *
+ * The security check in the serializers: a space or CRLF in a method, path, or
+ * key forges an extra request line or header. Rejected, not escaped — this
+ * grammar has no escaping layer. */
 static int valid_field(const char *s, int allow_space)
 {
+    if (!s)
+        return HTTTP_ERR_MALFORMED;
+    for (size_t index = 0; s[index] != '\0'; index++)
+    {
+        /* unsigned char as in ci_eq: plain char may be signed, so a byte
+         * >= 0x80 would go negative. */
+        unsigned char c = (unsigned char)s[index];
+        if (c >= '!' && c <= '~')
+            continue;
+        if (allow_space && c == ' ')
+            continue;
+        return HTTTP_ERR_MALFORMED;
+    }
+    return HTTTP_OK;
 }
 
+/* Append n bytes at *off, advancing *off. NOSPACE if they do not fit, with
+ * nothing written — truncation is never silent. */
 static int buf_append(uint8_t *out, size_t cap, size_t *off, const void *src,
                       size_t n)
 {
+    /* A zero-length body arrives with src == NULL, and memcpy(dst, NULL, 0) is
+     * UB even though it works everywhere. */
+    if (n == 0)
+        return HTTTP_OK;
+    /* Never `*off + n > cap`: that can overflow and then pass. This form
+     * cannot, because *off <= cap is invariant. */
+    if (n > cap - *off)
+        return HTTTP_ERR_NOSPACE;
+    memcpy(out + *off, src, n);
+    *off += n;
+    return HTTTP_OK;
+}
+
+/* Append one "KEY: VALUE CRLF" line. */
+static int emit_header(uint8_t *out, size_t cap, size_t *off, const char *key,
+                       const char *value)
+{
+    int rc = buf_append(out, cap, off, key, strlen(key));
+    if (rc != HTTTP_OK)
+        return rc;
+    rc = buf_append(out, cap, off, ": ", 2);
+    if (rc != HTTTP_OK)
+        return rc;
+    rc = buf_append(out, cap, off, value, strlen(value));
+    if (rc != HTTTP_OK)
+        return rc;
+    return buf_append(out, cap, off, "\r\n", 2);
+}
+
+/* Emit the caller's headers, skipping what this library regenerates (D5): a
+ * parsed message still carries its Content-Length, so re-emitting it verbatim
+ * would duplicate the field on round-trip. skip_date is for responses only.
+ *
+ * Shared by both serializers so a fix lands on both — as with parse_tail.
+ *
+ * A bad key or value is rejected, not skipped: dropping it silently would
+ * leave the caller believing the header went out. */
+static int emit_headers(uint8_t *out, size_t cap, size_t *off,
+                        const htttp_header_t *headers, size_t n, int skip_date)
+{
+    /* Nothing forces the caller's n to match the fixed array behind it.
+     * Without this, n = 100 reads past the end. */
+    if (n > HTTTP_MAX_HEADERS)
+        return HTTTP_ERR_TOOLONG;
+    for (size_t i = 0; i < n; i++)
+    {
+        if (ci_eq(headers[i].key, "Content-Length"))
+            continue;
+        if (skip_date && ci_eq(headers[i].key, "Date"))
+            continue;
+        /* valid_field passes an empty string — the loop body never runs — so
+         * the empty key has to be caught separately, or it emits ": v\r\n". */
+        if (headers[i].key[0] == '\0')
+            return HTTTP_ERR_MALFORMED;
+        /* Keys take no space, values do — a space in a key splits it into two
+         * tokens on the wire. */
+        if (valid_field(headers[i].key, 0) != HTTTP_OK ||
+            valid_field(headers[i].value, 1) != HTTTP_OK)
+            return HTTTP_ERR_MALFORMED;
+        int rc = emit_header(out, cap, off, headers[i].key, headers[i].value);
+        if (rc != HTTTP_OK)
+            return rc;
+    }
+    return HTTTP_OK;
+}
+
+/* Generated Content-Length (only when there is a body), the blank line ending
+ * the header block, then the body. Shared by both serializers. */
+static int emit_body(uint8_t *out, size_t cap, size_t *off,
+                     const uint8_t *body, uint32_t body_len)
+{
+    int rc;
+    if (body_len > 0)
+    {
+        /* body_len must become ASCII digits to go on the wire. 16 bytes holds
+         * any uint32_t (10 digits), so the truncation branch is unreachable —
+         * kept as a hard stop rather than an assumption. */
+        char cl[16];
+        int m = snprintf(cl, sizeof cl, "%u", body_len);
+        if (m < 0 || (size_t)m >= sizeof cl)
+            return HTTTP_ERR_MALFORMED;
+        rc = emit_header(out, cap, off, "Content-Length", cl);
+        if (rc != HTTTP_OK)
+            return rc;
+    }
+    rc = buf_append(out, cap, off, "\r\n", 2);
+    if (rc != HTTTP_OK)
+        return rc;
+    return buf_append(out, cap, off, body, body_len);
 }
 
 /* Write request as wire bytes into out. On entry *out_len = capacity;
@@ -313,12 +424,112 @@ static int buf_append(uint8_t *out, size_t cap, size_t *off, const void *src,
 int htttp_serialize_request(const htttp_request_t *req, uint8_t *out,
                             uint32_t *out_len)
 {
+    if (!req || !out || !out_len)
+        return HTTTP_ERR_MALFORMED;
+    /* A length with no buffer behind it would be read as body bytes. */
+    if (req->body == NULL && req->body_len > 0)
+        return HTTTP_ERR_MALFORMED;
+    /* Empty method or path emits two adjacent spaces, which reparses as a
+     * different message. */
+    if (req->method[0] == '\0' || req->path[0] == '\0')
+        return HTTTP_ERR_MALFORMED;
+    /* No space in either: one would forge an extra request-line field. */
+    if (valid_field(req->method, 0) != HTTTP_OK ||
+        valid_field(req->path, 0) != HTTTP_OK)
+        return HTTTP_ERR_MALFORMED;
+
+    /* *out_len is capacity in, bytes written out. Read it before anything
+     * writes to it — the caller's buffer is this big and no bigger, whatever
+     * HTTTP_MAX_FRAME says. */
+    size_t cap = *out_len;
+    size_t off = 0;
+    int rc;
+
+    /* METHOD SP PATH SP VERSION CRLF. Chained on || so it short-circuits: the
+     * first failure leaves its code in rc. Keeps "every append is checked"
+     * visible in one place instead of across eighteen if statements. */
+    if ((rc = buf_append(out, cap, &off, req->method, strlen(req->method))) ||
+        (rc = buf_append(out, cap, &off, " ", 1)) ||
+        (rc = buf_append(out, cap, &off, req->path, strlen(req->path))) ||
+        (rc = buf_append(out, cap, &off, " ", 1)) ||
+        (rc = buf_append(out, cap, &off, HTTTP_VERSION, VERSION_LEN)) ||
+        (rc = buf_append(out, cap, &off, "\r\n", 2)))
+        return rc;
+
+    /* skip_date = 0: requests carry no generated Date. */
+    if ((rc = emit_headers(out, cap, &off, req->headers, req->n_headers, 0)) !=
+        HTTTP_OK)
+        return rc;
+    if ((rc = emit_body(out, cap, &off, req->body, req->body_len)) != HTTTP_OK)
+        return rc;
+
+    /* off, not strlen(out): out is raw bytes with no terminator, and a body may
+     * legitimately contain NULs. */
+    *out_len = (uint32_t)off;
+    return HTTTP_OK;
 }
 
 /* Response mirror. Adds Content-Length and Date (RFC 1123) automatically. */
-int htttp_serialize_response(const htttp_response_t *resp, uint8_t *out,
+int htttp_serialize_response(const htttp_response_t *res, uint8_t *out,
                              uint32_t *out_len)
 {
+    if (!res || !out || !out_len)
+        return HTTTP_ERR_MALFORMED;
+    if (res->body == NULL && res->body_len > 0)
+        return HTTTP_ERR_MALFORMED;
+
+    /* Unknown status has no canonical phrase, so nothing valid can go on the
+     * status line. htttp_reason returning NULL is the guard — this is why it
+     * must not return a placeholder. Checked before any bytes are written, so a
+     * rejected response leaves out untouched. */
+    const char *reason = htttp_reason(res->status);
+    if (reason == NULL)
+        return HTTTP_ERR_MALFORMED;
+
+    /* Status becomes ASCII digits here. No valid_field needed: %d of a value
+     * htttp_reason accepted emits digits only. */
+    char st[8];
+    int m = snprintf(st, sizeof st, "%d", res->status);
+    if (m < 0 || (size_t)m >= sizeof st)
+        return HTTTP_ERR_MALFORMED;
+
+    /* Built before the writes so a strftime failure cannot abort halfway
+     * through a partly written buffer. gmtime_r, not gmtime: tetrisd is
+     * threaded and gmtime returns a shared static struct. */
+    char date[48];
+    time_t now = time(NULL);
+    struct tm tm_gmt;
+    if (gmtime_r(&now, &tm_gmt) == NULL)
+        return HTTTP_ERR_MALFORMED;
+    if (strftime(date, sizeof date, "%a, %d %b %Y %H:%M:%S GMT", &tm_gmt) == 0)
+        return HTTTP_ERR_MALFORMED;
+
+    size_t cap = *out_len;
+    size_t off = 0;
+    int rc;
+
+    /* VERSION SP STATUS SP REASON CRLF. Reason comes from htttp_reason, not the
+     * wire, so no validation — and it may contain spaces ("Not Found"). */
+    if ((rc = buf_append(out, cap, &off, HTTTP_VERSION, VERSION_LEN)) ||
+        (rc = buf_append(out, cap, &off, " ", 1)) ||
+        (rc = buf_append(out, cap, &off, st, (size_t)m)) ||
+        (rc = buf_append(out, cap, &off, " ", 1)) ||
+        (rc = buf_append(out, cap, &off, reason, strlen(reason))) ||
+        (rc = buf_append(out, cap, &off, "\r\n", 2)))
+        return rc;
+
+    if ((rc = emit_header(out, cap, &off, "Date", date)) != HTTTP_OK)
+        return rc;
+    /* skip_date = 1: the Date just emitted is authoritative, so a caller's own
+     * — which a parsed response still carries — is dropped. */
+    if ((rc = emit_headers(out, cap, &off, res->headers, res->n_headers, 1)) !=
+        HTTTP_OK)
+        return rc;
+    if ((rc = emit_body(out, cap, &off, res->body, res->body_len)) != HTTTP_OK)
+        return rc;
+
+    *out_len = (uint32_t)off;
+    return HTTTP_OK;
 }
 
 /* --- Header helpers ------------------------------------------------------- */
@@ -343,6 +554,14 @@ int htttp_header_set(htttp_header_t *headers, size_t *n, const char *key,
 {
     if (!headers || !n || !key || !value)
         return HTTTP_ERR_MALFORMED;
+    /* An empty key serializes to ": value\r\n" — malformed wire. */
+    if (key[0] == '\0')
+        return HTTTP_ERR_MALFORMED;
+    /* Validated here as well as at serialize time: a key holding "\r\n" would
+     * otherwise sit in the struct until then. Failing at the setter names the
+     * caller that introduced it. */
+    if (valid_field(key, 0) != HTTTP_OK || valid_field(value, 1) != HTTTP_OK)
+        return HTTTP_ERR_MALFORMED;
     if (*n >= HTTTP_MAX_HEADERS)
         return HTTTP_ERR_TOOLONG;
     if (copy_token(headers[*n].key, HTTTP_MAX_KEY, (const uint8_t *)key,
@@ -351,8 +570,6 @@ int htttp_header_set(htttp_header_t *headers, size_t *n, const char *key,
     if (copy_token(headers[*n].value, HTTTP_MAX_VALUE, (const uint8_t *)value,
                    strlen(value)) != 0)
         return HTTTP_ERR_TOOLONG;
-    // strcpy(headers[*n].key, key);
-    // strcpy(headers[*n].value, value);
     (*n)++;
     return HTTTP_OK;
 }
