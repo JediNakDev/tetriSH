@@ -8,8 +8,8 @@
  * client registry, so the two must agree - define it once here.
  */
 
-#define MAX_SESSIONS     64   /* concurrent client sessions       */
-#define MAX_ROOMS        32   /* concurrent rooms                 */
-#define MAX_ROOM_MEMBERS 64   /* players per room (raise to scale) */
+#define MAX_SESSIONS     254   /* concurrent client sessions       */
+#define MAX_ROOMS        254   /* concurrent rooms                 */
+#define MAX_ROOM_MEMBERS 254   /* players per room (raise to scale) */
 
 #endif /* TETRISD_H */

@@ -67,6 +67,13 @@ static void session_start_game(Session *s, unsigned seed) {
     s->session.phase = SESSION_PLAYING;
 }
 
+/* Value of the request's first body byte as an int (0..255). Empty body -> 0.
+ * Serves every single-byte argument: MOVE/ROTATE/DROP flags and JOIN room id. */
+static int body_byte(const htttp_request_t *req) {
+    if (!req->body || req->body_len < 1) return 0;
+    return (unsigned char)req->body[0];
+}
+
 /*
  * Route one parsed request. Method names are from htttp.md; the argument
  * encoding (where dir/type/roomid live in the request) is left as TODO until
@@ -78,30 +85,30 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
     /* --- gameplay: only valid once a game is running --- */
     if (s->session.phase == SESSION_PLAYING) {
         if (strcmp(m, "MOVE") == 0) {
-            /* htttp.md: dir 0=left, 1=right. TODO decode dir, then:
-             *   tetrisbrain_input(&s->game, dir ? MOVE_RIGHT : MOVE_LEFT); */
+            int dir = body_byte(req);                  /* 0=left, 1=right */
+            tetrisbrain_input(&s->game, dir ? MOVE_RIGHT : MOVE_LEFT);
             return;
         }
         if (strcmp(m, "ROTATE") == 0) {
-            /* htttp.md: dir 0=left, 1=right. TODO decode dir, then:
-             *   tetrisbrain_input(&s->game, dir ? MOVE_ROT_RIGHT : MOVE_ROT_LEFT); */
+            int dir = body_byte(req);                  /* 0=left, 1=right */
+            tetrisbrain_input(&s->game, dir ? MOVE_ROT_RIGHT : MOVE_ROT_LEFT);
             return;
         }
         if (strcmp(m, "DROP") == 0) {
-            /* htttp.md: type 0=soft, 1=hard. TODO decode type, then:
-             *   tetrisbrain_input(&s->game, type ? MOVE_HARD_DROP : MOVE_SOFT_DROP); */
+            int type = body_byte(req);                 /* 0=soft, 1=hard */
+            tetrisbrain_input(&s->game, type ? MOVE_HARD_DROP : MOVE_SOFT_DROP);
             return;
         }
         if (strcmp(m, "HOLD") == 0) {
-            tetrisbrain_input(&s->game, HOLD);   /* HOLD() takes no argument */
+            tetrisbrain_input(&s->game, HOLD);         /* HOLD() takes no argument */
             return;
         }
     }
 
     /* --- room control: forwarded to the admin thread over the socketpair --- */
     if (strcmp(m, "JOIN") == 0) {
-        /* htttp.md: roomid 0=new, >0=that room. TODO decode roomid from req. */
-        AdminMsg out = { .type = ADMIN_JOIN, .room_id = 0 /* TODO */ };
+        /* htttp.md: roomid 0=new, >0=that room. One raw byte (0..255). */
+        AdminMsg out = { .type = ADMIN_JOIN, .room_id = body_byte(req) };
         admin_send(s->admin_fd, &out);
         /* admin replies with ADMIN_SESSION; handled in the main loop. */
         return;
@@ -192,7 +199,7 @@ void session_main(int client_fd, int admin_fd) {
     uint8_t buf[SESSION_MAX_FRAME];
     long next_tick = now_ms() + TICK_MS;
 
-    for (;;) {
+    while (true) {
         long timeout = next_tick - now_ms();
         if (timeout < 0) timeout = 0;
 

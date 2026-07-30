@@ -79,12 +79,13 @@ static void *listener_thread(void *arg) {
 
     while (true) {
         int cfd = accept(lfd, NULL, NULL);
+
         if (cfd < 0) {
             if (errno == EINTR) continue;   /* interrupted by a signal */
             perror("accept");
             break;
         }
-
+        
         /* Admin <-> session IPC channel, created BEFORE fork so both the
          * parent (admin end) and child (session end) inherit it. Pre-connected
          * UNIX-domain pair; SOCK_DGRAM keeps message boundaries. */
