@@ -39,41 +39,22 @@ enum {
 #define CP_PALE_OFFSET (CP_PALE_I - CP_I)
 
 /*
- * How pale blocks get drawn, decided once by init_colors:
- *   1 - the terminal has a 256-colour palette, so a pale block is a SOLID
- *       block of a genuine pastel. Best case: same shape as a real block,
- *       obviously lighter.
- *   0 - only 8 colours available. Falls back to stippling the piece colour,
- *       which still distinguishes pale from solid without needing a palette
- *       entry that does not exist.
+ * Pale uses the piece's EXACT colour - no second palette, no blending.
  *
- * The fallback matters: with 8 colours there is no lighter cyan to ask for, so
- * a "pastel" pair would resolve to plain cyan and the ghost would be
- * indistinguishable from a real piece - worse than having no ghost at all.
+ * A solid block is the colour as background, so every pixel of the cell is
+ * inked. A pale block is the same colour as foreground drawn with ACS_CKBOARD,
+ * the terminal's checkerboard glyph: roughly half the cell is the piece colour
+ * and half is the black background showing through. Same hue, half the
+ * coverage - which is what "not really there" should look like.
+ *
+ * Doing this by COVERAGE rather than by choosing a lighter or darker colour is
+ * deliberate. A blended colour has to know its background - a lighter tint
+ * reads as translucent over a white page, a darker one over a black page - so
+ * it can be wrong in a way that is easy to get backwards. Half coverage of the
+ * true colour reads correctly over either, needs no palette beyond the
+ * original eight, and uses a glyph from the ancient ACS set that works on any
+ * terminal without a UTF-8 locale or the wide-character ncurses build.
  */
-static int pale_is_solid = 0;
-
-/*
- * The same hue as the solid block, at lower opacity.
- *
- * The board background is black, so "less opaque" means blending TOWARDS
- * BLACK - a darker version of the colour, not a lighter one. A pastel (mixing
- * towards white) is what you would want over a white page; over this board it
- * reads as a different, brighter piece, which is the opposite of the intended
- * "this is not really there" cue.
- *
- * Each value is the piece's hue with every channel at ~53%, taken from the
- * xterm-256 colour cube (index = 16 + 36r + 6g + b, channel levels
- * 0/95/135/175/215/255). Full 255 channels drop to 135, zero channels stay 0,
- * so the hue is preserved exactly and only the brightness falls.
- */
-#define FADED_I  30    /* #008787  cyan    at ~53% */
-#define FADED_O 100    /* #878700  yellow  at ~53% */
-#define FADED_T  90    /* #870087  magenta at ~53% */
-#define FADED_S  28    /* #008700  green   at ~53% */
-#define FADED_Z  88    /* #870000  red     at ~53% */
-#define FADED_J  18    /* #000087  blue    at ~53% */
-#define FADED_L 102    /* #878787  white   at ~53% */
 
 /* Set up the colour pairs once (start_color must run after initscr). */
 static void init_colors(void) {
@@ -91,25 +72,16 @@ static void init_colors(void) {
     init_pair(CP_FRAME,  COLOR_WHITE, COLOR_BLACK);
     init_pair(CP_BUFFER, COLOR_WHITE, COLOR_BLACK);
 
-    if (COLORS >= 256) {
-        pale_is_solid = 1;
-        init_pair(CP_PALE_I, COLOR_BLACK, FADED_I);
-        init_pair(CP_PALE_O, COLOR_BLACK, FADED_O);
-        init_pair(CP_PALE_T, COLOR_BLACK, FADED_T);
-        init_pair(CP_PALE_S, COLOR_BLACK, FADED_S);
-        init_pair(CP_PALE_Z, COLOR_BLACK, FADED_Z);
-        init_pair(CP_PALE_J, COLOR_BLACK, FADED_J);
-        init_pair(CP_PALE_L, COLOR_BLACK, FADED_L);
-    } else {
-        pale_is_solid = 0;
-        init_pair(CP_PALE_I, COLOR_CYAN,    COLOR_BLACK);
-        init_pair(CP_PALE_O, COLOR_YELLOW,  COLOR_BLACK);
-        init_pair(CP_PALE_T, COLOR_MAGENTA, COLOR_BLACK);
-        init_pair(CP_PALE_S, COLOR_GREEN,   COLOR_BLACK);
-        init_pair(CP_PALE_Z, COLOR_RED,     COLOR_BLACK);
-        init_pair(CP_PALE_J, COLOR_BLUE,    COLOR_BLACK);
-        init_pair(CP_PALE_L, COLOR_WHITE,   COLOR_BLACK);
-    }
+    /* Pale twins: same colour, foreground instead of background. Note these
+     * mirror the solid pairs above exactly - swap the two arguments and you
+     * get one from the other. */
+    init_pair(CP_PALE_I, COLOR_CYAN,    COLOR_BLACK);
+    init_pair(CP_PALE_O, COLOR_YELLOW,  COLOR_BLACK);
+    init_pair(CP_PALE_T, COLOR_MAGENTA, COLOR_BLACK);
+    init_pair(CP_PALE_S, COLOR_GREEN,   COLOR_BLACK);
+    init_pair(CP_PALE_Z, COLOR_RED,     COLOR_BLACK);
+    init_pair(CP_PALE_J, COLOR_BLUE,    COLOR_BLACK);
+    init_pair(CP_PALE_L, COLOR_WHITE,   COLOR_BLACK);
 }
 
 static int piece_color(PieceKind k) {
@@ -140,7 +112,7 @@ static void draw_pale_cell(int y, int x, PieceKind k) {
     if (!cp) return;
     attron(COLOR_PAIR(cp + CP_PALE_OFFSET));
     for (int i = 0; i < CELL_W; i++)
-        mvaddch(y, x + i, pale_is_solid ? ' ' : ACS_CKBOARD);
+        mvaddch(y, x + i, ACS_CKBOARD);   /* half colour, half background */
     attroff(COLOR_PAIR(cp + CP_PALE_OFFSET));
 }
 

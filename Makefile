@@ -112,6 +112,11 @@ $(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/
 $(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
 	$(CC) $(CFLAGS) $^ -o $@ -lncurses
 
+# Admin-side IPC: drives room.c over socketpairs. No crypto, no htttp, no fork,
+# so it needs neither bin/session nor the OpenSSL libs - just room.c itself.
+$(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c
+	$(CC) $(CFLAGS) $^ -o $@
+
 .PHONY: gui
 gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
           $(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input

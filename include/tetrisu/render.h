@@ -5,8 +5,10 @@
  * render.h - ncurses board renderer for tetrisu.
  *
  * Pure rendering: given a GameState, draw it. No networking, so it can be
- * exercised on its own (see tests/tui_demo.c). Assumes ncurses is already
- * initialised (initscr) by the caller; colours are set up on first use.
+ * exercised on its own (see tests/test_render_fixtures.c). Assumes ncurses is
+ * already initialised (initscr) by the caller; colours are set up on first
+ * use. Plain -lncurses is enough - nothing here needs wide characters or a
+ * particular locale.
  *
  * Author: Phatsakorn Ukanchanakitti
  */
