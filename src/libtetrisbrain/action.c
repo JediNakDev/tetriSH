@@ -90,6 +90,27 @@ int action_harddrop(GameState *g) {
     return dropped;
 }
 
+/*
+ * Where action_harddrop would leave the active piece, without moving it.
+ *
+ * Kept right next to action_harddrop on purpose: these two must always agree.
+ * A landing preview that is off by even one row is worse than no preview at
+ * all, because the player trusts it. Keeping them adjacent means a change to
+ * one is made staring at the other.
+ *
+ * It cannot simply call action_harddrop: that runs action_softdrop, which
+ * LOCKS the piece on landing and starts the next spawn. This is a pure query -
+ * GameState is const and nothing here mutates it.
+ */
+Piece action_ghost(const GameState *g) {
+    Piece p = g->active;
+    if (p.kind == PIECE_NONE) return p;
+
+    while (!board_collides(g, action_move(p, 0, +1)))
+        p = action_move(p, 0, +1);
+    return p;
+}
+
 bool spawn_next(GameState *g) {
     int len = (int)(sizeof g->next / sizeof g->next[0]);
     PieceKind k = g->next[0];
@@ -103,19 +124,42 @@ bool spawn_next(GameState *g) {
     return board_spawn_piece(g, k);   /* false -> board topped out (game over) */
 }
 
+/*
+ * Swap the active piece with the hold slot.
+ *
+ * The return value answers one question only: was the hold allowed? `false`
+ * means it was refused because this piece has already used its hold. A top out
+ * is NOT reported that way - by the time a spawn can fail the hold has
+ * genuinely happened (on the empty-slot path spawn_next has already advanced
+ * the queue), so returning false would claim nothing changed. Topping out is
+ * reported like every other spawn failure, via g->game_over; see post_lock.
+ */
 bool action_hold(GameState *g)
 {
     if (g->hold_used)
         return false;                    /* only one hold per piece */
 
     PieceKind cur = g->active.kind;
+    g->hold_used = true;                 /* both paths below consume the hold */
+
     if (g->hold == PIECE_NONE) {
+        /* Nothing held yet: store this piece and pull the next one up. The
+         * queue advances inside spawn_next before it tries to spawn, so this
+         * branch cannot be made atomic - if the spawn fails, all we can do is
+         * report the top out. */
         g->hold = cur;
-        spawn_next(g);                   /* nothing held yet: pull next from queue */
+        if (!spawn_next(g))
+            g->game_over = true;
     } else {
+        /* Straight swap; the queue is untouched. board_spawn_piece only
+         * commits g->active when the piece actually fits, so test it BEFORE
+         * overwriting the hold slot - otherwise a failed spawn loses the held
+         * piece and duplicates the active one into the slot. */
         PieceKind held = g->hold;
-        g->hold = cur;
-        board_spawn_piece(g, held);      /* held piece becomes active */
+        if (!board_spawn_piece(g, held))
+            g->game_over = true;
+        else
+            g->hold = cur;
     }
     return true;
 }

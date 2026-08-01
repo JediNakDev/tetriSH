@@ -95,9 +95,19 @@ static const PieceDef PIECES[PIECE_COUNT] = {
     [PIECE_L] = { .size = 3, .grid = { L_N, L_E, L_S, L_W } },
 };
 
-/* Private lookup: the definition for `kind`, or NULL if none/invalid. */
+/*
+ * Private lookup: the definition for `kind`, or NULL if none/invalid.
+ *
+ * PIECE_NONE is a legal query, not an error - callers use it to ask "is there
+ * a piece here?" (an empty hold slot, an unfilled next queue, or a board with
+ * no active piece between a lock and the next spawn). It returns NULL, which
+ * piece_size/piece_grid/piece_filled turn into 0/NULL/false as piece.h
+ * promises. A kind outside the enum, on the other hand, means the GameState is
+ * corrupt and we are one step from indexing PIECES[] out of bounds - assert so
+ * that shows up at its source rather than as a wild read.
+ */
 static const PieceDef *piece_def(PieceKind kind) {
-    assert(kind > PIECE_NONE && kind < PIECE_COUNT);//checkme
+    assert((int)kind >= (int)PIECE_NONE && (int)kind < (int)PIECE_COUNT);
     if (kind <= PIECE_NONE || kind >= PIECE_COUNT) return NULL;
     return &PIECES[kind];
 }

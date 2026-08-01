@@ -134,7 +134,7 @@ static void session_handle_admin(Session *s, const AdminMsg *m) {
     switch (m->type) {
         case ADMIN_SESSION:
             s->session = m->session;   /* new phase / room / owner */
-            /* TODO: push UPD_SESSION to the client. */
+               
             break;
         case ADMIN_SEED:
             session_start_game(s, m->seed);
