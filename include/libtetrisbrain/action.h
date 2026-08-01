@@ -48,6 +48,10 @@ bool action_rrot(GameState *g);        /* rotate clockwise                   */
 bool action_lrot(GameState *g);        /* rotate counter-clockwise           */
 
 bool action_softdrop(GameState *g);    /* fall one row; locks on landing (cannot fall)     */
+/* Where action_harddrop would leave the active piece, without moving it.
+ * Pure query: g is not modified. PIECE_NONE in, PIECE_NONE out. */
+Piece action_ghost(const GameState *g);
+
 int  action_harddrop(GameState *g);    /* drop to landing (locks); returns
                                           cells dropped                       */
 

@@ -31,4 +31,12 @@ void tetrisbrain_input(GameState *g, Move m);
 /* True once the board has topped out. */
 bool tetrisbrain_game_over(const GameState *g);
 
+/*
+ * Where the active piece would land if hard-dropped right now, without moving
+ * it. Pure query - the state is not touched. Intended for drawing a landing
+ * preview ("ghost"), so the player can see the result of a hard drop before
+ * committing to it. Returns a PIECE_NONE piece when there is nothing falling.
+ */
+Piece tetrisbrain_ghost(const GameState *g);
+
 #endif /* TETRISBRAIN_H */

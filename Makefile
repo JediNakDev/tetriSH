@@ -85,6 +85,36 @@ $(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a
 
 $(BIN_DIR)/test_logd: tests/test_logd.c $(LIB_DIR)/libcommon.a
 	$(CC) $(CFLAGS) tests/test_logd.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -lcommon
+
+# GUI harnesses. Both are interactive (ncurses), so they are NOT part of `test`.
+# Deliberately linked against sources, not the .a libs: no tetrissh/htttp/OpenSSL
+# needed, so these build and run even when the rest of the tree does not.
+#   test_render_fixtures - hand-built GameStates, renderer in isolation
+#   test_gameui          - playable local game, renderer + brain together
+# Links the whole brain, not just piece.c: render.c calls tetrisbrain_ghost to
+# derive the hard-drop preview. The fixtures still hand-build every GameState -
+# the brain is only asked a pure question about one - but the isolation is no
+# longer at the link level.
+$(BIN_DIR)/test_render_fixtures: tests/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
+	$(CC) $(CFLAGS) $^ -o $@ -lncurses
+
+$(BIN_DIR)/test_gameui: tests/test_gameui.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
+	$(CC) $(CFLAGS) $^ -o $@ -lncurses
+
+# Scripted full game: real brain, real inputs, with assertions. Its --dump mode
+# is headless, so unlike the other two this one can also run unattended.
+$(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
+	$(CC) $(CFLAGS) $^ -o $@ -lncurses
+
+# Manual-gravity keyboard harness: 't' is the only thing that ticks, so the
+# game only moves when you press a key. Fixed seed by default, so a sequence
+# of keystrokes reproduces exactly.
+$(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
+	$(CC) $(CFLAGS) $^ -o $@ -lncurses
+
+.PHONY: gui
+gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
+          $(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input
   
 .PHONY: test
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd $(BIN_DIR)/tetrislogd

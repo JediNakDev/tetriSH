@@ -67,3 +67,9 @@ void tetrisbrain_input(GameState *g, Move m) {
 bool tetrisbrain_game_over(const GameState *g) {
     return g->game_over;
 }
+
+/* Forwarded rather than reimplemented: the landing rule lives beside
+ * action_harddrop so the two cannot drift apart. See action_ghost. */
+Piece tetrisbrain_ghost(const GameState *g) {
+    return action_ghost(g);
+}
