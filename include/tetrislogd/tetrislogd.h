@@ -16,6 +16,7 @@
 #include <limits.h>
 
 #include "libcommon/logmsg.h"
+#include "libtetrisdb/tetrisdb.h"
 
 /* What the daemon was asked to do. Owned by main, borrowed by the sink.
  * Fixed buffers (not const char *) so config.c can overwrite a field in
@@ -25,6 +26,14 @@ typedef struct {
     char        log_path[PATH_MAX];    /* log file, or "-" for stdout */
     log_level_t min_level;             /* records ranking below this are dropped */
     int         echo;                  /* also mirror each record to stderr */
+
+    /* Mirroring into SimpleDB. Off by default: the file sink is the source
+     * of truth and must keep working on a machine with no JVM, so the
+     * database is something an operator opts into. When on, tetrislogd is
+     * the sole owner of the "log" table (libtetrisdb/tetrisdb.h, invariant
+     * 2) - no other process may read or write it while the daemon runs. */
+    int         db_enable;
+    tdb_opts_t  db;
 } logd_opts_t;
 
 /*
@@ -35,7 +44,10 @@ typedef struct {
  * missing file is not an error: *opts is left untouched.
  *
  * Recognised directives: log_ipc (socket path), log_path (log file path),
- * log_level (minimum severity: debug|info|warn|error). Every other line -
+ * log_level (minimum severity: debug|info|warn|error), log_db (on|off),
+ * log_db_dir (directory holding catalog.txt and log.dat), log_db_jar
+ * (simpledb.jar), log_db_java (java binary), log_db_queue (pending
+ * statements before records are dropped). Every other line -
  * including PATH= and bare commands, which the same file may carry for the
  * shell - is silently ignored: this rc file is shared with tetrish's
  * .tetrishrc, and tetrislogd only picks out the keys it understands.
@@ -49,6 +61,8 @@ typedef struct {
     unsigned long filtered;  /* dropped by min_level */
     unsigned long malformed; /* wrong datagram size, or unknown level */
     unsigned long truncated; /* msg was not NUL-terminated by the sender */
+    unsigned long db_dropped;/* records the database queue could not take */
+    unsigned long db_errors; /* INSERTs SimpleDB rejected */
 } logd_stats_t;
 
 /*

@@ -62,16 +62,25 @@ static int install(int sig, void (*handler)(int)) {
 }
 
 static void usage(FILE *out, const char *argv0) {
+  /* Ask libtetrisdb for its own default rather than restating it here, so
+     the help text cannot drift from what the daemon actually does. */
+  tdb_opts_t db;
+  tdb_opts_default(&db);
+
   fprintf(out,
-          "usage: %s [-s socket] [-f logfile] [-l level] [-e]\n"
+          "usage: %s [-s socket] [-f logfile] [-l level] [-e]"
+          " [-d dbdir] [-D jar]\n"
           "  -s socket   Unix datagram socket to bind (default %s)\n"
           "  -f logfile  file to append records to, '-' for stdout"
           " (default %s)\n"
           "  -l level    minimum severity: debug|info|warn|error"
           " (default debug)\n"
           "  -e          also mirror every record to stderr\n"
+          "  -d dbdir    also mirror every record into SimpleDB, storing\n"
+          "              catalog.txt and log.dat in dbdir (default off)\n"
+          "  -D jar      simpledb.jar to run (default %s); implies -d\n"
           "  -h          show this help\n",
-          argv0, DEFAULT_SOCKET_PATH, DEFAULT_LOG_PATH);
+          argv0, DEFAULT_SOCKET_PATH, DEFAULT_LOG_PATH, db.jar);
 }
 
 int main(int argc, char **argv) {
@@ -81,11 +90,15 @@ int main(int argc, char **argv) {
   snprintf(opts.log_path, sizeof(opts.log_path), "%s", DEFAULT_LOG_PATH);
   opts.min_level = LOG_DEBUG; /* lowest rank: keep everything */
   opts.echo = 0;
+  /* Mirroring is opt-in: it needs a JVM and the SimpleDB jar, neither of
+     which the file sink depends on. */
+  opts.db_enable = 0;
+  tdb_opts_default(&opts.db);
 
   logd_load_rc(RC_PATH, &opts);
 
   int opt;
-  while ((opt = getopt(argc, argv, "s:f:l:eh")) != -1) {
+  while ((opt = getopt(argc, argv, "s:f:l:ed:D:h")) != -1) {
     switch (opt) {
     case 's':
       snprintf(opts.socket_path, sizeof(opts.socket_path), "%s", optarg);
@@ -101,6 +114,16 @@ int main(int argc, char **argv) {
       break;
     case 'e':
       opts.echo = 1;
+      break;
+    case 'd':
+      /* -d turns mirroring on and names the data directory in one go: the
+         two are never useful apart. */
+      opts.db_enable = 1;
+      snprintf(opts.db.dir, sizeof(opts.db.dir), "%s", optarg);
+      break;
+    case 'D':
+      opts.db_enable = 1;
+      snprintf(opts.db.jar, sizeof(opts.db.jar), "%s", optarg);
       break;
     case 'h':
       usage(stdout, argv[0]);

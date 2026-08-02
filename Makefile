@@ -1,7 +1,7 @@
 CC      := cc
 CFLAGS  := -Wall -Wextra -O2 -Iinclude
 LDFLAGS := -Llib
-LDLIBS  := -ltetrissh -lhtttp -ltetrisbrain -lcommon -lssl -lcrypto -lpthread
+LDLIBS  := -ltetrissh -lhtttp -ltetrisbrain -ltetrisdb -lcommon -lssl -lcrypto -lpthread
 OPENSSL := $(shell brew --prefix openssl)
 CFLAGS  += -I$(OPENSSL)/include
 LDFLAGS += -L$(OPENSSL)/lib
@@ -10,7 +10,7 @@ BIN_DIR := bin
 LIB_DIR := lib
 
 LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a \
-        $(LIB_DIR)/libcommon.a $(LIB_DIR)/libtui.a
+        $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(LIB_DIR)/libtui.a
 
 # tetrish system programs (sys, ...) compiled as standalone binaries, PA1-style.
 TETRISH_LIB_SRCS := $(wildcard src/tetrish/lib/*.c)
@@ -29,12 +29,14 @@ dirs:
 LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
 LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
+LIBTETRISDB_SRCS    := $(wildcard src/libtetrisdb/*.c)
 LIBCOMMON_SRCS      := $(wildcard src/libcommon/*.c)
 LIBTUI_SRCS         := $(wildcard src/libtui/*.c)
 
 LIBTETRISSH_OBJS    := $(LIBTETRISSH_SRCS:.c=.o)
 LIBHTTTP_OBJS       := $(LIBHTTTP_SRCS:.c=.o)
 LIBTETRISBRAIN_OBJS := $(LIBTETRISBRAIN_SRCS:.c=.o)
+LIBTETRISDB_OBJS    := $(LIBTETRISDB_SRCS:.c=.o)
 LIBCOMMON_OBJS      := $(LIBCOMMON_SRCS:.c=.o)
 LIBTUI_OBJS         := $(LIBTUI_SRCS:.c=.o)
 
@@ -49,6 +51,9 @@ $(LIB_DIR)/libhtttp.a: $(LIBHTTTP_OBJS)
 	ar rcs $@ $^
 
 $(LIB_DIR)/libtetrisbrain.a: $(LIBTETRISBRAIN_OBJS)
+	ar rcs $@ $^
+
+$(LIB_DIR)/libtetrisdb.a: $(LIBTETRISDB_OBJS)
 	ar rcs $@ $^
 
 $(LIB_DIR)/libcommon.a: $(LIBCOMMON_OBJS)
@@ -100,6 +105,11 @@ $(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a
 $(BIN_DIR)/test_logd: tests/test_logd.c $(LIB_DIR)/libcommon.a
 	$(CC) $(CFLAGS) tests/test_logd.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -lcommon
 
+# Spawns a real PipeRunner child; skips those cases when java or the jar is
+# missing, so this stays runnable on a machine without a JVM.
+$(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a
+	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -lpthread
+
 # Grid rules, garbage included. Pure logic - linked against the brain sources
 # rather than the .a, so it builds and runs even when the rest of the tree does
 # not (no OpenSSL, no htttp, no ncurses).
@@ -141,9 +151,10 @@ $(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 .PHONY: test
-test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd $(BIN_DIR)/test_board $(BIN_DIR)/tetrislogd
+test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
+      $(BIN_DIR)/test_board $(BIN_DIR)/test_db $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_session
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd
-
+	./$(BIN_DIR)/test_db

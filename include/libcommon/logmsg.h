@@ -23,8 +23,6 @@
  * Neither is enforceable across a datagram boundary, so tetrislogd treats
  * both as untrusted input: it re-terminates msg, sanitises control
  * characters, and prints pid as a claim rather than a fact.
- *
- * Author: Phatsakorn Ukanchanakitti
  */
 
 #include <stdarg.h>
