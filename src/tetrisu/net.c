@@ -150,6 +150,17 @@ int client_leave(Client *c)
     c->phase = CLI_CONNECTED;
     c->room_req = 0;
     c->assume_owner = false;
+    /*
+     * Optimistically drop our room membership, the same way phase is set
+     * optimistically above - there is no ack to wait for.
+     *
+     * This is what lets client_service discard the UPD_GAME frames the server
+     * had already queued for us before it saw the LEAVE. Without it those
+     * frames are still "ours" as far as the receive path can tell, and the
+     * next wait screen gets shoved into a game we walked out of.
+     */
+    c->session.room_id = ROOM_NONE;
+    c->have_game = false;
     return rc;
 }
 
@@ -227,6 +238,25 @@ ClientEvent client_service(Client *c)
          * one would be a straight overrun. Equality, not >=.
          */
         if (req.body == NULL || req.body_len != sizeof c->game)
+            return CLI_EV_NONE;
+
+        /*
+         * Drop frames from a room we are no longer in.
+         *
+         * The server pushes UPD_GAME at 20 Hz, so leaving mid-round leaves a
+         * backlog queued on the socket - and the lobby menu blocks on input
+         * without servicing it, so the backlog is still there when we next
+         * open a screen. Accepting one flips us to CLI_PLAYING below, which
+         * sends the wait screen straight into a game that ended for us, and
+         * the client then bounces to the lobby while the server still has us
+         * in the new room. Every JOIN after that is refused with 409 and there
+         * is no way back.
+         *
+         * client_leave clears room_id immediately, so this catches the backlog
+         * even though the server's own LEAVE acknowledgement is queued behind
+         * it.
+         */
+        if (c->session.room_id == ROOM_NONE)
             return CLI_EV_NONE;
 
         memcpy(&c->game, req.body, sizeof c->game);

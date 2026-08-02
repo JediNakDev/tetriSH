@@ -325,18 +325,40 @@ ScreenResult screen_wait_start(Client *c)
             }
             if (ev == CLI_EV_REJECT)
             {
-                /* The server refused something - most likely our JOIN (room
-                 * full, already in a room, or a round already in progress) or
-                 * a START we were not entitled to send. Either way the wait is
-                 * pointless, so surface it instead of spinning forever. */
-                reject = c->last_reject;
+                int why = c->last_reject;
                 c->last_reject = 0;
-                if (reject != REJECT_NOT_OWNER)
+
+                if (why != REJECT_NOT_OWNER)
                 {
+                    /* The room is unusable to us - full, already playing, or
+                     * we are already in one. The wait is pointless, so leave
+                     * and let the exit path report it. */
+                    reject = why;
                     result = SCR_BACK;
                     goto done;
                 }
-                /* 403 only means we may not START; someone else still can. */
+
+                /*
+                 * 403 only means WE may not start; the owner still can, so the
+                 * wait continues.
+                 *
+                 * Reported HERE rather than at done:, because done: is reached
+                 * when the round starts - so deferring it meant the player
+                 * pressed 's', saw nothing at all, and then got "Not the
+                 * owner" popped in their face at the exact moment the game
+                 * began. The refusal has to answer the keypress that caused
+                 * it, while it still makes sense.
+                 *
+                 * say() is modal and needs blocking input, so nodelay is
+                 * lifted for its duration and the wait screen redrawn after.
+                 * Frames arriving meanwhile just queue on the socket and are
+                 * picked up on the next pass.
+                 */
+                nodelay(stdscr, FALSE);
+                say("Not the owner",
+                    "Only the player who created the room can start it.");
+                nodelay(stdscr, TRUE);
+                draw_wait(c, spin);
             }
             if (c->phase == CLI_PLAYING)
             {
@@ -357,15 +379,39 @@ ScreenResult screen_wait_start(Client *c)
 done:
     nodelay(stdscr, FALSE); /* restore blocking input for the modal screens */
 
-    /* Reported after nodelay is cleared, because tui_message blocks. */
+    /*
+     * Going back to the lobby means we are no longer in a room - so make sure
+     * the SERVER agrees, whatever brought us here.
+     *
+     * Only the explicit 'q' path used to send LEAVE. Every other route out
+     * (a refusal, or anything that ends the wait without starting a game) left
+     * the server still holding us as a member while the client showed the
+     * lobby. From then on the lobby's only command is JOIN, which the server
+     * correctly refuses with 409 "already in a room" - permanently, because
+     * the client never sends the LEAVE that would fix it. That is the
+     * "first attempt drops me to the lobby, every one after says already in a
+     * room" behaviour.
+     *
+     * Idempotent: the 'q' path has already sent one, and a LEAVE while in no
+     * room is a no-op the server answers with an IDLE session update. Sending
+     * a redundant one is far cheaper than the stuck state it prevents.
+     */
+    if (result == SCR_BACK)
+        client_leave(c);
+
+    /*
+     * Reported after nodelay is cleared, because tui_message blocks.
+     *
+     * Only refusals that END the wait land here. REJECT_NOT_OWNER is handled
+     * inline above and never reaches this point - it must not, because this
+     * path also runs on a successful start, which is the worst possible time
+     * to announce that an earlier keypress was refused.
+     */
     if (reject == REJECT_CONFLICT)
         say("Cannot join",
             "Room is already playing, or you are already in one.");
     else if (reject == REJECT_FULL)
         say("Cannot join", "That room is full, or the server is out of slots.");
-    else if (reject == REJECT_NOT_OWNER)
-        say("Not the owner",
-            "Only the player who created the room can start it.");
 
     return result;
 }
