@@ -59,13 +59,14 @@ static long now_ms(void) {
     return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 
-/* One AdminMsg to/from the admin thread over the socketpair. SOCK_DGRAM keeps
- * message boundaries: one write == one read. Return 0 on success, -1 else. */
+/* One AdminMsg to/from the admin thread over the socketpair. The pair is a
+ * stream, so both directions go through the framing helpers in adminmsg.h.
+ * Return 0 on success, -1 on error or a closed peer. */
 static int admin_send(int admin_fd, const AdminMsg *m) {
-    return write(admin_fd, m, sizeof *m) == (ssize_t)sizeof *m ? 0 : -1;
+    return adminmsg_write(admin_fd, m);
 }
 static int admin_recv(int admin_fd, AdminMsg *m) {
-    return read(admin_fd, m, sizeof *m) == (ssize_t)sizeof *m ? 0 : -1;
+    return adminmsg_read(admin_fd, m) == 1 ? 0 : -1;
 }
 
 /* Fresh session: connected, but not in a room and not playing yet. */

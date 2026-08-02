@@ -88,9 +88,14 @@ static void *listener_thread(void *arg) {
         
         /* Admin <-> session IPC channel, created BEFORE fork so both the
          * parent (admin end) and child (session end) inherit it. Pre-connected
-         * UNIX-domain pair; SOCK_DGRAM keeps message boundaries. */
+         * UNIX-domain pair.
+         *
+         * SOCK_STREAM, not SOCK_DGRAM: the admin thread learns that a session
+         * died only from this fd, and on macOS a datagram socketpair never
+         * wakes a blocked poll() when its peer closes. Message boundaries come
+         * from adminmsg_read/adminmsg_write instead. See adminmsg.h. */
         int sv[2];
-        if (socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) < 0) {
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
             perror("socketpair");
             close(cfd);
             continue;
@@ -187,9 +192,9 @@ static void *admin_thread(void *arg) {
                 continue;
 
             AdminMsg msg;
-            ssize_t r = read(fds[i].fd, &msg, sizeof msg);
+            int r = adminmsg_read(fds[i].fd, &msg);
 
-            if (r == (ssize_t)sizeof msg) {
+            if (r == 1) {
                 client_handle(fds[i].fd, &msg);   /* route the room command */
                 continue;
             }

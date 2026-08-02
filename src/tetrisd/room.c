@@ -132,8 +132,9 @@ static void room_del_member(Room *r, int fd) {
 /* ---- sending ------------------------------------------------------------ */
 
 static void send_msg(int fd, const AdminMsg *m) {
-    /* Best-effort: a dead peer is cleaned up via room_remove on POLLHUP. */
-    (void)write(fd, m, sizeof *m);
+    /* Best-effort: a dead peer is cleaned up via client_close when the admin
+     * thread sees its socketpair hang up. */
+    (void)adminmsg_write(fd, m);
 }
 
 /* Push a session its current SessionState (phase / room / owner). */
@@ -167,6 +168,10 @@ static void room_broadcast(const Room *r, const AdminMsg *m) {
 }
 
 /* ---- operation handlers ------------------------------------------------- */
+
+/* Defined below with the game-over logic it belongs to; declared here because
+ * the leave paths above the definition have to run it too. */
+static void room_check_round_end(Room *r);
 
 /* JOIN(room_id): 0 = create a new room, >0 = join that room (creating it if it
  * does not exist yet). First member of a room becomes its owner. */
@@ -227,9 +232,14 @@ static void handle_leave(Client *c) {
     if (r) {
         if (r->count == 0) {
             r->id = 0;                           /* free the empty room */
-        } else if (was_owner) {                  /* promote a new owner */
-            Client *o = client_find(r->members[0]);
-            if (o) { o->state.is_owner = true; send_session(o); }
+        } else {
+            if (was_owner) {                     /* promote a new owner */
+                Client *o = client_find(r->members[0]);
+                if (o) { o->state.is_owner = true; send_session(o); }
+            }
+            /* Walking out mid-round can be what ends it: everyone left behind
+             * may already have topped out. */
+            room_check_round_end(r);
         }
     }
 }
@@ -285,17 +295,24 @@ static void handle_garbage(Client *c, const AdminMsg *msg) {
             send_msg(r->members[i], &out);
 }
 
-/* GAMEOVER: a player topped out and reported its final score. The room is only
- * "over" once EVERY member has finished; the highest score then wins (this is a
- * score race, not last-survivor). */
-static void handle_gameover(Client *c, const AdminMsg *msg) {
-    if (c->state.room_id == ROOM_NONE) return;
-
-    c->state.phase = SESSION_GAME_OVER;
-    c->score       = msg->score;          /* remember the reported score */
-
-    Room *r = room_find(c->state.room_id);
-    if (!r) return;
+/*
+ * Has this round finished? If so, announce the result and reset the room.
+ *
+ * "Finished" means every REMAINING member has topped out - so this must be
+ * re-checked whenever the membership shrinks, not only when a player reports a
+ * game over. A player who leaves or drops mid-round is the last one still
+ * playing as far as this test is concerned; without the re-check the members
+ * who already topped out sat in SESSION_GAME_OVER forever, waiting for a result
+ * that could no longer arrive. That is the "a round can stop ending" bug: the
+ * board stops updating (the session only pushes UPD_GAME while PLAYING) and no
+ * UPD_RESULT ever follows.
+ *
+ * The room phase guard keeps it honest: a room in WAITING has no round to end,
+ * so a departure from the lobby announces nothing.
+ */
+static void room_check_round_end(Room *r) {
+    if (!r || r->phase != SESSION_PLAYING) return;
+    if (r->count == 0)                     return;   /* nobody left to tell */
 
     /* still someone playing? then the room is not over yet. */
     for (int i = 0; i < r->count; i++) {
@@ -340,6 +357,18 @@ static void handle_gameover(Client *c, const AdminMsg *msg) {
     }
 }
 
+/* GAMEOVER: a player topped out and reported its final score. The room is only
+ * "over" once EVERY member has finished; the highest score then wins (this is a
+ * score race, not last-survivor). */
+static void handle_gameover(Client *c, const AdminMsg *msg) {
+    if (c->state.room_id == ROOM_NONE) return;
+
+    c->state.phase = SESSION_GAME_OVER;
+    c->score       = msg->score;          /* remember the reported score */
+
+    room_check_round_end(room_find(c->state.room_id));
+}
+
 /* ---- public API --------------------------------------------------------- */
 
 void client_add(int fd, pid_t pid) {
@@ -374,9 +403,15 @@ void client_close(int fd) {
             room_del_member(r, fd);
             if (r->count == 0) {
                 r->id = 0;                       /* free the empty room */
-            } else if (was_owner) {              /* promote a new owner */
-                Client *o = client_find(r->members[0]);
-                if (o) { o->state.is_owner = true; send_session(o); }
+            } else {
+                if (was_owner) {                 /* promote a new owner */
+                    Client *o = client_find(r->members[0]);
+                    if (o) { o->state.is_owner = true; send_session(o); }
+                }
+                /* A player who drops mid-round is gone for good: it has just
+                 * been taken out of r->members, so if everyone still in the
+                 * room has topped out, this is what ends the round. */
+                room_check_round_end(r);
             }
         }
     }

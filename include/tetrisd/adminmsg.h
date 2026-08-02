@@ -5,14 +5,31 @@
  * adminmsg.h - messages over the session <-> admin socketpair.
  *
  * Server-internal only (NOT libcommon - the client never sees these). Same
- * host, same build, so a raw struct on the wire is fine; with SOCK_DGRAM one
- * write() == one read().
+ * host, same build, so a raw struct on the wire is fine.
+ *
+ * The socketpair is SOCK_STREAM, not SOCK_DGRAM. Datagram mode gave one
+ * write() == one read() for free, but on macOS a datagram socketpair never
+ * reports its peer closing to a poll() that is already blocked - so when a
+ * session process exited, the admin thread never woke for it and never reaped
+ * it: a leaked fd, a zombie, and a phantom member left in its room forever, so
+ * any round that room was playing could no longer end. A stream socketpair
+ * delivers POLLIN|POLLHUP and a read() of 0, which is exactly what the admin
+ * loop already expects ("r == 0 -> session exited").
+ *
+ * A stream has no message boundaries, so every AdminMsg goes through the
+ * adminmsg_write/adminmsg_read helpers below, which loop until the whole
+ * fixed-size struct has moved. They live in this header because tetrisd and
+ * the session binary are separate programs with no shared server-side object
+ * file, and both ends must frame messages identically.
  *
  * NOTE: this message set is a design starting point - adjust it to match the
  * room rules you settle on.
  *
  * Author: Phatsakorn Ukanchanakitti
  */
+
+#include <errno.h>
+#include <unistd.h>
 
 #include "libcommon/sessionstate.h"
 
@@ -58,5 +75,63 @@ typedef struct
     int reason;           /* ADMIN_REJECT: one of REJECT_* above  */
     SessionState session; /* ADMIN_SESSION                       */
 } AdminMsg;
+
+/*
+ * Write one whole AdminMsg. Returns 0 on success, -1 if the peer is gone.
+ *
+ * A stream socket may accept a partial struct when its buffer is nearly full,
+ * so a bare write() could tear a message in half and desynchronise the reader
+ * for the rest of the session's life. Loop until all of it is out.
+ */
+static inline int adminmsg_write(int fd, const AdminMsg *m)
+{
+    const unsigned char *p = (const unsigned char *)m;
+    size_t left = sizeof *m;
+
+    while (left > 0)
+    {
+        ssize_t n = write(fd, p, left);
+        if (n > 0)
+        {
+            p += n;
+            left -= (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        return -1; /* peer closed, or an error we cannot resume from */
+    }
+    return 0;
+}
+
+/*
+ * Read one whole AdminMsg.
+ *
+ * Returns 1 on success, 0 when the peer closed cleanly (the session exited),
+ * and -1 on error. The caller must treat both 0 and -1 as "this session is
+ * gone" - that is the signal a datagram socketpair could not deliver.
+ */
+static inline int adminmsg_read(int fd, AdminMsg *m)
+{
+    unsigned char *p = (unsigned char *)m;
+    size_t left = sizeof *m;
+
+    while (left > 0)
+    {
+        ssize_t n = read(fd, p, left);
+        if (n > 0)
+        {
+            p += n;
+            left -= (size_t)n;
+            continue;
+        }
+        if (n == 0)
+            return left == sizeof *m ? 0 : -1; /* clean EOF vs torn message */
+        if (errno == EINTR)
+            continue;
+        return -1;
+    }
+    return 1;
+}
 
 #endif /* TETRISD_ADMINMSG_H */
