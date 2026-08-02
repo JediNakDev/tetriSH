@@ -1,0 +1,166 @@
+/*
+ * mock.c - fake backend so the UI can be built and demoed without a server.
+ *
+ * Runs the real rules engine on a real clock. mock_service() advances
+ * libtetrisbrain one tick per 50 ms, exactly as tetrisd's session.c does, and
+ * reports CLI_EV_GAME - so every screen sees the same event stream and the same
+ * GameState layout it will see in production. A mock that returned canned
+ * numbers would let the UI compile against a shape the server never sends.
+ *
+ * Author: Phatsakorn Ukanchanakitti
+ */
+
+#include <string.h>
+#include <time.h>
+
+#include "tetrisu/mock.h"
+#include "libtetrisbrain/tetrisbrain.h"
+
+/* Same cadence as the server (session.c TICK_HZ), so the mock exercises the UI
+ * at the real frame rate rather than a comfortable one. */
+#define MOCK_TICK_MS 50
+
+#define SLOW_START_MS 3000
+#define NOT_OWNER_MS 5000
+#define DISCONNECT_MS 4000
+
+static MockScenario g_scenario = MOCK_NORMAL;
+
+/* Wall clock in ms. CLOCK_MONOTONIC so that changing the system time mid-demo
+ * cannot make the game appear to freeze or fast-forward. */
+static long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
+
+static long g_next_tick;  /* when to advance the brain    */
+static long g_auto_start; /* when to start on our own, 0 = never */
+static long g_die_at;     /* when to fake a disconnect, 0 = never */
+
+void mock_set_scenario(MockScenario s)
+{
+    g_scenario = s;
+}
+
+void client_mock_init(Client *c)
+{
+    memset(c, 0, sizeof *c);
+    c->mock = true;
+    c->fd = -1; /* poll() ignores negative fds - see client.h */
+    c->phase = CLI_CONNECTED;
+    c->last_winner = -1;
+    g_next_tick = g_auto_start = g_die_at = 0;
+}
+
+int mock_join(Client *c, uint8_t room_id)
+{
+    c->room_req = room_id;
+    c->assume_owner = (room_id == 0);
+    c->phase = CLI_WAITING;
+
+    long now = now_ms();
+    switch (g_scenario)
+    {
+    case MOCK_SLOW_START:
+        g_auto_start = now + SLOW_START_MS;
+        break;
+    case MOCK_NOT_OWNER:
+        /* Pretend somebody else owns the room: our START is ignored and
+         * the game begins by itself. This is the case the real client
+         * genuinely cannot distinguish, so it is worth being able to see. */
+        c->assume_owner = false;
+        g_auto_start = now + NOT_OWNER_MS;
+        break;
+    case MOCK_DISCONNECT:
+        g_die_at = now + DISCONNECT_MS;
+        break;
+    case MOCK_NORMAL:
+        break;
+    }
+    return 0;
+}
+
+int mock_leave(Client *c)
+{
+    c->phase = CLI_CONNECTED;
+    c->room_req = 0;
+    c->assume_owner = false;
+    c->have_game = false;
+    g_auto_start = 0;
+    return 0;
+}
+
+/* Begin a game: seed the brain and start the tick clock. */
+static void mock_begin_game(Client *c)
+{
+    tetrisbrain_init(&c->game, (unsigned)now_ms());
+    c->have_game = true;
+    c->frames_seen = 0;
+    c->phase = CLI_PLAYING;
+    g_next_tick = now_ms() + MOCK_TICK_MS;
+    g_auto_start = 0;
+}
+
+int mock_start(Client *c)
+{
+    if (c->phase != CLI_WAITING)
+        return -1;
+    /* MOCK_NOT_OWNER models a non-owner pressing START: the real server's
+     * handle_start() returns early on !is_owner, so nothing happens and the
+     * player gets no feedback. Reproduce that silence rather than hiding it. */
+    if (g_scenario == MOCK_NOT_OWNER)
+        return 0;
+    mock_begin_game(c);
+    return 0;
+}
+
+ClientEvent mock_service(Client *c)
+{
+    long now = now_ms();
+
+    if (g_die_at != 0 && now >= g_die_at)
+    {
+        g_die_at = 0;
+        c->phase = CLI_DISCONNECTED;
+        return CLI_EV_DISCONNECT;
+    }
+
+    /* Somebody else started the room. */
+    if (g_auto_start != 0 && now >= g_auto_start && c->phase == CLI_WAITING)
+    {
+        mock_begin_game(c);
+        return CLI_EV_GAME;
+    }
+
+    if (c->phase == CLI_PLAYING && now >= g_next_tick)
+    {
+        g_next_tick += MOCK_TICK_MS;
+        tetrisbrain_tick(&c->game);
+        c->frames_seen++;
+        if (tetrisbrain_game_over(&c->game))
+            c->phase = CLI_GAME_OVER;
+        return CLI_EV_GAME;
+    }
+
+    return CLI_EV_NONE;
+}
+
+int mock_next_timeout_ms(const Client *c)
+{
+    long now = now_ms();
+    long next = 0;
+
+    if (c->phase == CLI_PLAYING)
+        next = g_next_tick;
+    else if (g_auto_start != 0)
+        next = g_auto_start;
+    if (g_die_at != 0 && (next == 0 || g_die_at < next))
+        next = g_die_at;
+
+    if (next == 0)
+        return -1; /* nothing pending: block until a key */
+    long d = next - now;
+    return d < 0 ? 0 : (int)d;
+}

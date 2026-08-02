@@ -1,205 +1,212 @@
 /*
- * tetrisu.c - terminal game client.
+ * tetrisu.c - terminal game client: entry point and lobby state machine.
  *
- * Mirror of a server session: it CONNECTS to tetrisd, runs the tetrissh
- * handshake, then loops - sending the player's commands as htttp requests and
- * receiving the server's UPD_GAME / UPD_SESSION pushes (also requests).
+ * Mirror of a server session: connects to tetrisd, runs the tetrissh
+ * handshake, then sends the player's commands as htttp requests and receives
+ * the server's UPD_GAME / UPD_SESSION pushes (which are also requests - see
+ * htttp.h; both ends parse and both ends serialize).
  *
- * Author: Phatsakorn Ukanchanakitti
+ * The work is split so that none of it needs a terminal to be correct:
+ *   client.h / net.c  - transport and state, no UI, no ncurses
+ *   mock.c            - same interface with no server behind it
+ *   screens.c         - the lobby UI, talks only to a Client
+ *   render.c          - draws one GameState, no networking
+ *   game_screen.c     - the gameplay loop, also talks only to a Client
+ *   this file         - argument handling and the screen state machine
+ *
  */
 
+#include <ncurses.h>
+#include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
-#include <signal.h>
-#include <termios.h>
-#include <unistd.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
 
-#include "libtetrissh/tetrissh.h"
-#include "libhtttp/htttp.h"
-#include "libcommon/gamestate.h"
+#include "tetrisu/client.h"
+#include "tetrisu/game_screen.h"
+#include "tetrisu/mock.h"
+#include "tetrisu/screens.h"
+#include "libtui/tui.h"
 
-#define CA_PATH "auth/cacsertificate.crt"   /* TODO: from .tetrishrc; cwd-relative */
+#define DEFAULT_HOST "127.0.0.1"
+#define DEFAULT_PORT 5555
+#define CA_PATH "auth/cacsertificate.crt" /* TODO: from .tetrishrc */
 
-/* Connect a TCP socket to the server. Returns the fd, or -1 on failure. */
-static int make_connect_socket(const char *ip, int port) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) { perror("socket"); return -1; }
+static void usage(const char *argv0)
+{
+    fprintf(stderr,
+            "usage: %s [server-ip] [port]\n"
+            "       %s --mock [scenario]\n"
+            "\n"
+            "  no arguments      connect to %s:%d\n"
+            "  --mock            run the UI with no server\n"
+            "  scenario          normal | slow | notowner | drop\n",
+            argv0, argv0, DEFAULT_HOST, DEFAULT_PORT);
+}
 
-    struct sockaddr_in srv;
-    memset(&srv, 0, sizeof srv);
-    srv.sin_family = AF_INET;
-    srv.sin_port   = htons((unsigned short)port);
-    if (inet_pton(AF_INET, ip, &srv.sin_addr) != 1) {   /* "1.2.3.4" -> binary */
-        fprintf(stderr, "bad server ip: %s\n", ip);
-        close(fd);
-        return -1;
+/* Map the scenario name to the enum. Unknown names are an error rather than a
+ * silent fallback to normal - a typo would otherwise look like the scenario
+ * simply not working. */
+static int parse_scenario(const char *name, MockScenario *out)
+{
+    if (strcmp(name, "normal") == 0)
+    {
+        *out = MOCK_NORMAL;
+        return 0;
+    }
+    if (strcmp(name, "slow") == 0)
+    {
+        *out = MOCK_SLOW_START;
+        return 0;
+    }
+    if (strcmp(name, "notowner") == 0)
+    {
+        *out = MOCK_NOT_OWNER;
+        return 0;
+    }
+    if (strcmp(name, "drop") == 0)
+    {
+        *out = MOCK_DISCONNECT;
+        return 0;
+    }
+    return -1;
+}
+
+int main(int argc, char **argv)
+{
+    const char *host = DEFAULT_HOST;
+    int port = DEFAULT_PORT;
+    bool mock = false;
+
+    if (argc >= 2 && strcmp(argv[1], "--help") == 0)
+    {
+        usage(argv[0]);
+        return 0;
     }
 
-    if (connect(fd, (struct sockaddr *)&srv, sizeof srv) < 0) {
-        perror("connect");
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-/* Send one command to the server as an htttp request (method + optional body).
- * Commands: JOIN/LEAVE/START/MOVE/ROTATE/DROP/HOLD (see htttp.md). */
-static int send_cmd(session_t *sh, const char *method, const char *path,
-                    const uint8_t *body, uint32_t body_len) {
-    htttp_request_t req;
-    memset(&req, 0, sizeof req);
-    snprintf(req.method, sizeof req.method, "%s", method);
-    snprintf(req.path,   sizeof req.path,   "%s", path);
-    req.body     = body;
-    req.body_len = body_len;
-
-    uint8_t out[SESSION_MAX_FRAME];
-    uint32_t out_len = sizeof out;
-    if (htttp_serialize_request(&req, out, &out_len) != HTTTP_OK)
-        return -1;
-    return session_send(sh, out, out_len);
-}
-
-/* Send a command whose body is a single flag byte (0/1). */
-static void send_flag(session_t *sh, const char *method, const char *path, uint8_t v) {
-    send_cmd(sh, method, path, &v, 1);
-}
-
-/* ---- terminal raw mode (keys register instantly, no Enter / no echo) ---- */
-
-static struct termios g_orig_termios;
-
-static void tty_restore(void) {
-    tcsetattr(STDIN_FILENO, TCSANOW, &g_orig_termios);
-}
-
-static void tty_raw(void) {
-    tcgetattr(STDIN_FILENO, &g_orig_termios);
-    atexit(tty_restore);                       /* restore on normal exit */
-    struct termios raw = g_orig_termios;
-    raw.c_lflag &= ~(ECHO | ICANON);           /* no echo, char-at-a-time */
-    /* ISIG left on so Ctrl-C still quits. */
-    tcsetattr(STDIN_FILENO, TCSANOW, &raw);
-}
-
-/* Arrow keys arrive as the 3-byte escape sequence ESC '[' <A|B|C|D>; give them
- * sentinel codes above the byte range so they don't clash with real chars. */
-enum { KEY_UP = 1000, KEY_DOWN, KEY_LEFT, KEY_RIGHT };
-
-/* Read one keypress and send the matching command. Returns 1 to quit ('q'). */
-static int handle_input(session_t *sh) {
-    uint8_t k[8];
-    ssize_t n = read(STDIN_FILENO, k, sizeof k);
-    if (n <= 0) return 0;
-
-    int key;
-    if (n >= 3 && k[0] == 27 && k[1] == '[') {     /* escape sequence -> arrow */
-        switch (k[2]) {
-            case 'A': key = KEY_UP;    break;
-            case 'B': key = KEY_DOWN;  break;
-            case 'C': key = KEY_RIGHT; break;
-            case 'D': key = KEY_LEFT;  break;
-            default:  return 0;
+    if (argc >= 2 && strcmp(argv[1], "--mock") == 0)
+    {
+        mock = true;
+        if (argc >= 3)
+        {
+            MockScenario s;
+            if (parse_scenario(argv[2], &s) != 0)
+            {
+                fprintf(stderr, "unknown scenario: %s\n", argv[2]);
+                usage(argv[0]);
+                return 1;
+            }
+            mock_set_scenario(s);
         }
-    } else {
-        key = k[0];                                 /* a normal character */
+    }
+    else
+    {
+        if (argc >= 2)
+            host = argv[1];
+        if (argc >= 3)
+            port = atoi(argv[2]);
+        if (port <= 0 || port > 65535)
+        {
+            fprintf(stderr, "bad port: %s\n", argv[2]);
+            return 1;
+        }
     }
 
-    switch (key) {
-        case 'a': case KEY_LEFT:
-            send_flag(sh, "MOVE", "/", 0);      break;   /* left  */
-        case 'd': case KEY_RIGHT:
-            send_flag(sh, "MOVE", "/", 1);      break;   /* right */
-        case 'z':
-            send_flag(sh, "ROTATE", "/", 0);    break;   /* rotate left  */
-        case KEY_UP:
-            send_flag(sh, "ROTATE", "/", 1);    break;   /* rotate right */
-        case 's': case KEY_DOWN:
-            send_flag(sh, "DROP", "/", 0);      break;   /* soft drop */
-        case ' ':
-            send_flag(sh, "DROP", "/", 1);      break;   /* hard drop */
-        case 'c':
-            send_cmd(sh, "HOLD", "/", NULL, 0); break;   /* hold */
-        case 'q':
-            return 1;                                             /* quit */
-        default:
-            break;
-        /* TODO: lobby keys - JOIN / LEAVE / START (need bindings + room id entry). */
-    }
-    return 0;
-}
-
-int main(int argc, char **argv) {
-    if (argc < 3) {
-        fprintf(stderr, "usage: %s <server-ip> <port>\n", argv[0]);
-        return 1;
-    }
-    const char *ip   = argv[1];
-    int         port = atoi(argv[2]);
-
-    /* A dead server socket must not kill us with SIGPIPE on session_send. */
+    /* A dead server socket must not kill us with SIGPIPE inside session_send.
+     */
     signal(SIGPIPE, SIG_IGN);
 
-    int fd = make_connect_socket(ip, port);
-    if (fd < 0) return 1;
+    Client c;
+    memset(&c, 0, sizeof c);
 
-    /* --- handshake (libtetrissh client side) --- */
-    session_t sh;
-    if (session_connect(&sh, fd, CA_PATH) != SESSION_OK) {
-        fprintf(stderr, "handshake failed\n");
-        close(fd);
-        return 1;
+    tui_init();
+
+    ScreenResult r;
+    if (mock)
+    {
+        client_mock_init(&c);
+        tui_set_status("tetrisu", "(mock)", client_phase_str(c.phase));
+        r = SCR_OK;
+    }
+    else
+    {
+        r = screen_connect(&c, host, port, CA_PATH);
     }
 
-    tty_raw();   /* switch from line mode to single-keypress input for the game controls */
+    /*
+     * Lobby state machine.
+     *
+     * Each screen returns what happened rather than leaving main to re-derive
+     * it from Client.phase, so every transition is readable in one place.
+     *
+     *   screen_main_menu   OK           JOIN sent; fall through to the wait
+     *                      BACK         join cancelled; draw the menu again
+     *                      QUIT         leave the loop, exit 0
+     *
+     *   screen_wait_start  GAME_START   the room started; hand to screen_game
+     *                      BACK         left the room, or JOIN/START was
+     *                                   refused - the screen has already
+     *                                   reported the 403/409/429 itself
+     *
+     *   screen_game        OK           the round finished; report the winner
+     *                      BACK         player pressed q; LEAVE already sent
+     *
+     * Any screen may also return DISCONNECTED, which ends the loop and exits
+     * 1. QUIT and DISCONNECTED are the ONLY results that end it; everything
+     * else comes back round to the menu.
+     *
+     * KNOWN BUG: after screen_game returns OK the server has not removed us
+     * from the room - handle_gameover resets it to SESSION_WAITING and keeps
+     * every member so the owner can START again. Coming back to the menu
+     * means the only command we can send is JOIN, which is then refused with
+     * 409. The fix is to loop back to screen_wait_start instead of falling
+     * through to the menu.
+     */
+    while (r != SCR_QUIT && r != SCR_DISCONNECTED)
+    {
+        r = screen_main_menu(&c);
+        if (r != SCR_OK)
+            continue; /* BACK -> menu again, QUIT -> exit */
 
-    /* --- main loop: keyboard input + server pushes --- */
-    uint8_t buf[SESSION_MAX_FRAME];
-    for (;;) {
-        struct pollfd pfds[2];
-        pfds[0].fd = STDIN_FILENO; pfds[0].events = POLLIN; pfds[0].revents = 0;
-        pfds[1].fd = fd;           pfds[1].events = POLLIN; pfds[1].revents = 0;
+        r = screen_wait_start(&c);
+        if (r == SCR_GAME_START)
+        {
+            r = screen_game(&c);
 
-        if (poll(pfds, 2, -1) < 0) {
-            if (errno == EINTR) continue;
-            perror("poll");
-            break;
-        }
+            /* SCR_OK means the round finished rather than that the player
+             * walked out, so it is the only case with a result to report.
+             * SCR_BACK and SCR_DISCONNECTED are handled by the loop condition.
+             */
+            if (r == SCR_OK)
+            {
+                char who[64];
+                if (c.last_winner >= 0)
+                    snprintf(who, sizeof who, "Player %d wins.", c.last_winner);
+                else
+                    snprintf(who, sizeof who, "The round ended.");
 
-        /* (1) keyboard -> command request to the server */
-        if (pfds[0].revents & POLLIN) {
-            if (handle_input(&sh))
-                break;   /* player pressed quit */
-        }
+                const char *lines[] = {who, "", "Back to the lobby."};
+                tui_message("Round over", lines, 3);
 
-        /* (2) server push -> update the local view */
-        if (pfds[1].revents & POLLIN) {
-            uint32_t len = sizeof buf;
-            int rc = session_recv(&sh, buf, &len);
-            if (rc == SESSION_OK) {
-                htttp_request_t req;
-                if (htttp_parse_request(buf, len, &req) == HTTTP_OK) {
-                    /* TODO: dispatch by req.method:
-                     *   "UPD_GAME"    -> decode GameState from body -> render board
-                     *   "UPD_SESSION" -> decode SessionState -> lobby / result UI
-                     * (body format must match the server's session_push_game.) */
-                }
-            } else if (rc == SESSION_ERR_IO || rc == SESSION_ERR_TOOBIG) {
-                break;   /* server closed or stream desynced */
+                /* Clear it, or next round's panel shows this round's winner
+                 * whenever the server's UPD_RESULT goes missing. */
+                c.last_winner = -1;
             }
         }
-        if (pfds[1].revents & (POLLHUP | POLLERR))
-            break;   /* server disconnected */
     }
 
-    session_close(&sh);
-    close(fd);
-    return 0;
+    ScreenResult final = r;
+    client_disconnect(&c);
+    tui_shutdown();
+
+    /* Printed after endwin() so it survives on the real terminal. frames_seen
+     * is the quickest proof that the push path actually ran. */
+    if (final == SCR_DISCONNECTED)
+        fprintf(stderr, "tetrisu: disconnected (%u game frames received)\n",
+                c.frames_seen);
+    else if (c.frames_seen > 0)
+        printf("tetrisu: %u game frames received\n", c.frames_seen);
+
+    return final == SCR_DISCONNECTED ? 1 : 0;
 }

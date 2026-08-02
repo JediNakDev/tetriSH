@@ -17,16 +17,36 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <time.h>
 #include <poll.h>
 #include <unistd.h>
+
+#include <openssl/pem.h>
 
 #include "tetrisd/session.h"
 #include "tetrisd/adminmsg.h"
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libtetrissh/tetrissh.h"
 #include "libhtttp/htttp.h"
+
+/*
+ * Load the server's RSA private key.
+ *
+ * Plain OpenSSL rather than libtetrissh's load_private_key(): that lives in
+ * src/libtetrissh/common.h, which is deliberately NOT in include/ so the
+ * OpenSSL helper surface stays private to that library. session_accept() takes
+ * an EVP_PKEY* precisely so the application owns key loading.
+ */
+static EVP_PKEY *load_server_key(const char *path) {
+    FILE *fp = fopen(path, "r");
+    if (fp == NULL)
+        return NULL;
+    EVP_PKEY *key = PEM_read_PrivateKey(fp, NULL, NULL, NULL);
+    fclose(fp);
+    return key;
+}
 
 /* Gravity clock: the brain advances one tick per TICK_MS of real time. */
 #define TICK_HZ 20
@@ -66,6 +86,7 @@ static void session_start_game(Session *s, unsigned seed) {
     tetrisbrain_init(&s->game, seed);
     s->session.phase = SESSION_PLAYING;
 }
+
 
 /* Value of the request's first body byte as an int (0..255). Empty body -> 0.
  * Serves every single-byte argument: MOVE/ROTATE/DROP flags and JOIN room id. */
@@ -129,24 +150,89 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
      * Error responses are out of scope per htttp.md, so ignore for now. */
 }
 
+/* Serialize and send one request to the client. Shared by every push. */
+static void push_request(session_t *sh, const char *method, const char *path,
+                         const void *body, uint32_t body_len) {
+    htttp_request_t req;
+    memset(&req, 0, sizeof req);
+    snprintf(req.method, sizeof req.method, "%s", method);
+    snprintf(req.path,   sizeof req.path,   "%s", path);
+    req.body     = (const uint8_t *)body;
+    req.body_len = body_len;
+
+    uint8_t out[SESSION_MAX_FRAME];
+    uint32_t out_len = sizeof out;
+    if (htttp_serialize_request(&req, out, &out_len) == HTTTP_OK)
+        session_send(sh, out, out_len);
+}
+
+/*
+ * Push the session state (phase, room, player id, owner flag) to the client.
+ *
+ * This is the client's ONLY source of truth about the lobby: JOIN, LEAVE and
+ * START have no responses of their own, so this push IS their acknowledgement.
+ * Without it a client cannot tell a successful join from a refused one, and a
+ * non-owner is never told the game began.
+ */
+static void session_push_session(Session *s, session_t *sh) {
+    push_request(sh, "UPD_SESSION", "/session/state",
+                 &s->session, (uint32_t)sizeof s->session);
+}
+
+/*
+ * Tell the client a request was refused, as an htttp RESPONSE.
+ *
+ * Refusals are the one server->client message that is a response rather than a
+ * pushed request: it answers a specific command the client just sent, and
+ * htttp already defines the status codes for it (403 not the owner, 409 already
+ * in a room, 503 server full). Previously every one of these paths just
+ * returned silently, which is why a refused JOIN looked exactly like a
+ * successful one.
+ */
+static void session_push_reject(session_t *sh, int status) {
+    htttp_response_t res;
+    memset(&res, 0, sizeof res);
+    res.status = status;
+
+    uint8_t out[SESSION_MAX_FRAME];
+    uint32_t out_len = sizeof out;
+    if (htttp_serialize_response(&res, out, &out_len) == HTTTP_OK)
+        session_send(sh, out, out_len);
+}
+
 /* Apply one message from the admin thread. */
-static void session_handle_admin(Session *s, const AdminMsg *m) {
+static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
     switch (m->type) {
         case ADMIN_SESSION:
             s->session = m->session;   /* new phase / room / owner */
-               
+            session_push_session(s, sh);
             break;
         case ADMIN_SEED:
             session_start_game(s, m->seed);
+            /* Phase is now PLAYING; tell the client before the first UPD_GAME
+             * so it can switch screens rather than infer from frame arrival. */
+            session_push_session(s, sh);
             break;
         case ADMIN_RECV_GARBAGE:
             /* TODO: add m->lines garbage rows to s->game. Needs a garbage
              * function in libtetrisbrain (not implemented yet). */
             break;
         case ADMIN_RESULT:
-            /* Room finished; m->winner = winning player_id. Back to the lobby. */
+            /* Room finished; m->winner = winning player_id. Back to the lobby.
+             * The winner id rides in the body so the client can say who won
+             * rather than only that the round ended. */
             s->session.phase = SESSION_WAITING;
-            /* TODO: tell the client who won (winner id) + final standings. */
+            {
+                int32_t winner = (int32_t)m->winner;
+                push_request(sh, "UPD_RESULT", "/game/result",
+                             &winner, (uint32_t)sizeof winner);
+            }
+            session_push_session(s, sh);
+            break;
+        case ADMIN_REJECT:
+            /* A command the admin thread refused. reason carries the htttp
+             * status so the wire code and the log agree. */
+            session_push_reject(sh, m->reason);
             break;
         default:
             /* session->admin types shouldn't arrive here; ignore. */
@@ -163,32 +249,45 @@ static void session_handle_admin(Session *s, const AdminMsg *m) {
  * it. See htttp.md UPD_GAME.
  */
 static void session_push_game(Session *s, session_t *sh) {
-    htttp_request_t req;
-    memset(&req, 0, sizeof req);
-    snprintf(req.method, sizeof req.method, "UPD_GAME");
-    snprintf(req.path,   sizeof req.path,   "/game/state");
-    req.body     = (const uint8_t *)&s->game;
-    req.body_len = (uint32_t)sizeof s->game;
-
-    uint8_t out[SESSION_MAX_FRAME];
-    uint32_t out_len = sizeof out;
-    if (htttp_serialize_request(&req, out, &out_len) == HTTTP_OK)
-        session_send(sh, out, out_len);
+    push_request(sh, "UPD_GAME", "/game/state",
+                 &s->game, (uint32_t)sizeof s->game);
 }
 
 void session_main(int client_fd, int admin_fd) {
     Session s;
     session_reset(&s, client_fd, admin_fd);
 
-    /* --- handshake (libtetrissh) --- */
-    session_t sh;
-    /* TODO: load the server's RSA private key (EVP_PKEY*) and cert path.
-     * Paths come from .tetrishrc; load once with OpenSSL. */
-    EVP_PKEY   *priv      = NULL;
-    const char *cert_path = NULL;
+    /* --- handshake (libtetrissh) ---
+     *
+     * Paths are taken from TETRISD_ROOT when tetrisd exports it, falling back
+     * to the cwd. They must not be plain relative strings: a daemonised parent
+     * (bin/dspawn) chdir()s to / before exec, and we inherit that cwd. */
+    const char *root = getenv("TETRISD_ROOT");
+    if (root == NULL)
+        root = ".";
 
-    if (session_accept(&sh, client_fd, priv, cert_path) != SESSION_OK) {
+    char key_path[PATH_MAX], cert_path_buf[PATH_MAX];
+    snprintf(key_path,      sizeof key_path,      "%s/auth/private_key.pem",   root);
+    snprintf(cert_path_buf, sizeof cert_path_buf, "%s/auth/server_signed.crt", root);
+
+    EVP_PKEY *priv = load_server_key(key_path);
+    if (priv == NULL) {
+        fprintf(stderr, "session: cannot load private key %s\n", key_path);
         close(client_fd);
+        close(admin_fd);
+        return;
+    }
+
+    session_t sh;
+    int hs = session_accept(&sh, client_fd, priv, cert_path_buf);
+    /* The key is only needed to sign the handshake nonce. Free it immediately
+     * so a long-lived session is not sitting on private key material it can no
+     * longer use. */
+    EVP_PKEY_free(priv);
+
+    if (hs != SESSION_OK) {
+        close(client_fd);
+        close(admin_fd);
         return;
     }
 
@@ -238,7 +337,7 @@ void session_main(int client_fd, int admin_fd) {
         if (pfds[1].revents & POLLIN) {
             AdminMsg m;
             if (admin_recv(admin_fd, &m) == 0)
-                session_handle_admin(&s, &m);
+                session_handle_admin(&s, &sh, &m);
             else
                 break;   /* admin gone -> tetrisd is shutting down */
         }

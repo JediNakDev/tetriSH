@@ -8,7 +8,7 @@
 
 #include "tetrisu/render.h"
 #include "libtetrisbrain/piece.h"
-#include "libtetrisbrain/tetrisbrain.h"   /* tetrisbrain_ghost (pure query) */
+#include "libtetrisbrain/tetrisbrain.h" /* tetrisbrain_ghost (pure query) */
 
 /* Cell width lives in render.h - callers size their terminal check off it. */
 #define CELL_W RENDER_CELL_W
@@ -29,10 +29,24 @@
  * Switching to a foreground glyph makes the difference structural, not a
  * shading hint the terminal is free to drop.
  */
-enum {
-    CP_I = 1, CP_O, CP_T, CP_S, CP_Z, CP_J, CP_L,
-    CP_FRAME, CP_BUFFER,
-    CP_PALE_I, CP_PALE_O, CP_PALE_T, CP_PALE_S, CP_PALE_Z, CP_PALE_J, CP_PALE_L
+enum
+{
+    CP_I = 1,
+    CP_O,
+    CP_T,
+    CP_S,
+    CP_Z,
+    CP_J,
+    CP_L,
+    CP_FRAME,
+    CP_BUFFER,
+    CP_PALE_I,
+    CP_PALE_O,
+    CP_PALE_T,
+    CP_PALE_S,
+    CP_PALE_Z,
+    CP_PALE_J,
+    CP_PALE_L
 };
 
 /* Distance from a solid pair to its pale twin, so one lookup serves both. */
@@ -56,12 +70,27 @@ enum {
  * terminal without a UTF-8 locale or the wide-character ncurses build.
  */
 
-/* Set up the colour pairs once (start_color must run after initscr). */
-static void init_colors(void) {
+/*
+ * Set up the colour pairs once (start_color must run after initscr).
+ *
+ * tui_init() already does this for the real client; it is repeated here so the
+ * standalone harnesses (tests/test_render_*.c, test_gameui.c), which call
+ * initscr() themselves and never touch libtui, still get a palette.
+ *
+ * use_default_colors() has to be re-asserted after start_color(), because
+ * start_color() resets pair 0 to an explicit white-on-black - and pair 0 is
+ * what every unstyled character on screen is drawn in.
+ */
+static void init_colors(void)
+{
     static int done = 0;
-    if (done) return;
+    if (done)
+        return;
     done = 1;
+    if (!has_colors())
+        return;
     start_color();
+    use_default_colors();
     init_pair(CP_I, COLOR_BLACK, COLOR_CYAN);
     init_pair(CP_O, COLOR_BLACK, COLOR_YELLOW);
     init_pair(CP_T, COLOR_BLACK, COLOR_MAGENTA);
@@ -69,31 +98,49 @@ static void init_colors(void) {
     init_pair(CP_Z, COLOR_BLACK, COLOR_RED);
     init_pair(CP_J, COLOR_BLACK, COLOR_BLUE);
     init_pair(CP_L, COLOR_BLACK, COLOR_WHITE);
-    init_pair(CP_FRAME,  COLOR_WHITE, COLOR_BLACK);
-    init_pair(CP_BUFFER, COLOR_WHITE, COLOR_BLACK);
+    /*
+     * -1 is "the terminal's own background", not black.
+     *
+     * Empty cells are drawn in pair 0, which use_default_colors() keeps on the
+     * terminal default. Hard-coding COLOR_BLACK here would make the walls and
+     * the buffer zone disagree with the board they enclose on any terminal
+     * whose background is not pure black.
+     */
+    init_pair(CP_FRAME, COLOR_WHITE, -1);
+    init_pair(CP_BUFFER, COLOR_WHITE, -1);
 
     /* Pale twins: same colour, foreground instead of background. Note these
      * mirror the solid pairs above exactly - swap the two arguments and you
      * get one from the other. */
-    init_pair(CP_PALE_I, COLOR_CYAN,    COLOR_BLACK);
-    init_pair(CP_PALE_O, COLOR_YELLOW,  COLOR_BLACK);
-    init_pair(CP_PALE_T, COLOR_MAGENTA, COLOR_BLACK);
-    init_pair(CP_PALE_S, COLOR_GREEN,   COLOR_BLACK);
-    init_pair(CP_PALE_Z, COLOR_RED,     COLOR_BLACK);
-    init_pair(CP_PALE_J, COLOR_BLUE,    COLOR_BLACK);
-    init_pair(CP_PALE_L, COLOR_WHITE,   COLOR_BLACK);
+    init_pair(CP_PALE_I, COLOR_CYAN, -1);
+    init_pair(CP_PALE_O, COLOR_YELLOW, -1);
+    init_pair(CP_PALE_T, COLOR_MAGENTA, -1);
+    init_pair(CP_PALE_S, COLOR_GREEN, -1);
+    init_pair(CP_PALE_Z, COLOR_RED, -1);
+    init_pair(CP_PALE_J, COLOR_BLUE, -1);
+    init_pair(CP_PALE_L, COLOR_WHITE, -1);
 }
 
-static int piece_color(PieceKind k) {
-    switch (k) {
-        case PIECE_I: return CP_I;
-        case PIECE_O: return CP_O;
-        case PIECE_T: return CP_T;
-        case PIECE_S: return CP_S;
-        case PIECE_Z: return CP_Z;
-        case PIECE_J: return CP_J;
-        case PIECE_L: return CP_L;
-        default:      return 0;
+static int piece_color(PieceKind k)
+{
+    switch (k)
+    {
+    case PIECE_I:
+        return CP_I;
+    case PIECE_O:
+        return CP_O;
+    case PIECE_T:
+        return CP_T;
+    case PIECE_S:
+        return CP_S;
+    case PIECE_Z:
+        return CP_Z;
+    case PIECE_J:
+        return CP_J;
+    case PIECE_L:
+        return CP_L;
+    default:
+        return 0;
     }
 }
 
@@ -107,12 +154,14 @@ static int piece_color(PieceKind k) {
  * throw away the one thing the player needs from a pale block - which piece
  * it is. Paleness comes from coverage, not from draining the hue.
  */
-static void draw_pale_cell(int y, int x, PieceKind k) {
+static void draw_pale_cell(int y, int x, PieceKind k)
+{
     int cp = piece_color(k);
-    if (!cp) return;
+    if (!cp)
+        return;
     attron(COLOR_PAIR(cp + CP_PALE_OFFSET));
     for (int i = 0; i < CELL_W; i++)
-        mvaddch(y, x + i, ACS_CKBOARD);   /* half colour, half background */
+        mvaddch(y, x + i, ACS_CKBOARD); /* half colour, half background */
     attroff(COLOR_PAIR(cp + CP_PALE_OFFSET));
 }
 
@@ -120,14 +169,18 @@ static void draw_pale_cell(int y, int x, PieceKind k) {
  * spawn buffer so the player can tell it apart: only the empty-cell grid is
  * dimmed, never a piece - a block sitting in the buffer still has to be
  * clearly readable, that is the whole point of showing the buffer at all. */
-static void draw_cell(int y, int x, PieceKind k, int dim) {
+static void draw_cell(int y, int x, PieceKind k, int dim)
+{
     int cp = piece_color(k);
-    if (cp) {
+    if (cp)
+    {
         attron(COLOR_PAIR(cp));
         for (int i = 0; i < CELL_W; i++)
-            mvaddch(y, x + i, ' ');      /* coloured spaces = a solid block */
+            mvaddch(y, x + i, ' '); /* coloured spaces = a solid block */
         attroff(COLOR_PAIR(cp));
-    } else {
+    }
+    else
+    {
         /* Empty cell: blanks with one dot. ACS_BULLET rather than '.' because
          * a period sits on the baseline, at the BOTTOM of its character cell,
          * whereas the bullet is centred vertically - so it reads as marking
@@ -137,18 +190,21 @@ static void draw_cell(int y, int x, PieceKind k, int dim) {
          * the cell's midpoint falls on the seam between its two characters and
          * no single glyph can occupy it. Left column chosen over right; both
          * are equally off-centre, just mirrored. */
-        if (dim) attron(A_DIM);
+        if (dim)
+            attron(A_DIM);
         for (int i = 0; i < CELL_W; i++)
             mvaddch(y, x + i, ' ');
         mvaddch(y, x, ACS_BULLET);
-        if (dim) attroff(A_DIM);
+        if (dim)
+            attroff(A_DIM);
     }
 }
 
 /* What to draw in one board cell: which piece, and whether it is real. */
-typedef struct {
+typedef struct
+{
     PieceKind kind;
-    int       pale;      /* 1 = landing preview, not an actual block */
+    int pale; /* 1 = landing preview, not an actual block */
 } CellView;
 
 /*
@@ -167,19 +223,20 @@ typedef struct {
  *
  * `ghost` is NULL when there is nothing to preview.
  */
-static CellView cell_at(const GameState *g, const Piece *ghost, int r, int c) {
+static CellView cell_at(const GameState *g, const Piece *ghost, int r, int c)
+{
     /* piece_filled takes box-local coordinates and safely returns false for
      * anything outside the piece's box. */
     if (piece_filled(g->active, r - g->active.y, c - g->active.x))
-        return (CellView){ g->active.kind, 0 };
+        return (CellView){g->active.kind, 0};
 
     if (g->board[r][c] != PIECE_NONE)
-        return (CellView){ (PieceKind)g->board[r][c], 0 };
+        return (CellView){(PieceKind)g->board[r][c], 0};
 
     if (ghost && piece_filled(*ghost, r - ghost->y, c - ghost->x))
-        return (CellView){ ghost->kind, 1 };
+        return (CellView){ghost->kind, 1};
 
-    return (CellView){ PIECE_NONE, 0 };
+    return (CellView){PIECE_NONE, 0};
 }
 
 /* Draw a small preview of a piece's spawn shape at screen (y, x).
@@ -187,25 +244,33 @@ static CellView cell_at(const GameState *g, const Piece *ghost, int r, int c) {
  * `disabled` draws the piece pale - in its own colour, just not solid - which
  * is the "you already used hold this turn" state. Keeping the piece's colour
  * matters: the player still has to read at a glance WHICH piece is parked. */
-static void draw_preview(int y, int x, PieceKind k, int disabled) {
-    if (k == PIECE_NONE) return;
-    Piece p = { .kind = k, .rot = 0, .x = 0, .y = 0 };
+static void draw_preview(int y, int x, PieceKind k, int disabled)
+{
+    if (k == PIECE_NONE)
+        return;
+    Piece p = {.kind = k, .rot = 0, .x = 0, .y = 0};
     int n = piece_size(p);
-    for (int r = 0; r < n; r++) {
-        for (int c = 0; c < n; c++) {
-            if (!piece_filled(p, r, c)) continue;
+    for (int r = 0; r < n; r++)
+    {
+        for (int c = 0; c < n; c++)
+        {
+            if (!piece_filled(p, r, c))
+                continue;
             int sy = y + r, sx = x + c * CELL_W;
-            if (disabled) draw_pale_cell(sy, sx, k);
-            else          draw_cell(sy, sx, k, 0);
+            if (disabled)
+                draw_pale_cell(sy, sx, k);
+            else
+                draw_cell(sy, sx, k, 0);
         }
     }
 }
 
-void render_game(const GameState *g) {
-    init_colors();                    /* idempotent */
+void render_game(const GameState *g)
+{
+    init_colors(); /* idempotent */
     erase();
 
-    const int oy = 1;                 /* board origin on screen */
+    const int oy = 1; /* board origin on screen */
     const int ox = 2;
 
     /*
@@ -216,17 +281,20 @@ void render_game(const GameState *g) {
      * that point the ghost sits exactly under the piece and adds nothing.
      */
     Piece ghost = tetrisbrain_ghost(g);
-    int show_ghost = g->active.kind != PIECE_NONE
-                  && !g->game_over
-                  && ghost.y != g->active.y;
+    int show_ghost =
+        g->active.kind != PIECE_NONE && !g->game_over && ghost.y != g->active.y;
 
     /* board: every row, buffer zone dimmed */
-    for (int r = 0; r < BOARD_HEIGHT; r++) {
+    for (int r = 0; r < BOARD_HEIGHT; r++)
+    {
         int dim = (r < BOARD_BUFFER_HEIGHT);
-        for (int c = 0; c < BOARD_WIDTH; c++) {
+        for (int c = 0; c < BOARD_WIDTH; c++)
+        {
             CellView v = cell_at(g, show_ghost ? &ghost : NULL, r, c);
-            if (v.pale) draw_pale_cell(oy + r, ox + c * CELL_W, v.kind);
-            else        draw_cell(oy + r, ox + c * CELL_W, v.kind, dim);
+            if (v.pale)
+                draw_pale_cell(oy + r, ox + c * CELL_W, v.kind);
+            else
+                draw_cell(oy + r, ox + c * CELL_W, v.kind, dim);
         }
     }
 
@@ -239,7 +307,8 @@ void render_game(const GameState *g) {
      * the only horizontal rule is the floor.
      */
     attron(COLOR_PAIR(CP_FRAME));
-    for (int r = BOARD_BUFFER_HEIGHT; r < BOARD_HEIGHT; r++) {
+    for (int r = BOARD_BUFFER_HEIGHT; r < BOARD_HEIGHT; r++)
+    {
         mvaddstr(oy + r, ox - 1, "|");
         mvaddstr(oy + r, ox + BOARD_WIDTH * CELL_W, "|");
     }
@@ -259,9 +328,10 @@ void render_game(const GameState *g) {
 
     mvprintw(oy + 10, px, "NEXT");
     int ny = oy + 11;
-    for (int i = 0; i < (int)(sizeof g->next / sizeof g->next[0]); i++) {
+    for (int i = 0; i < (int)(sizeof g->next / sizeof g->next[0]); i++)
+    {
         draw_preview(ny, px, g->next[i], 0);
-        ny += 3;                       /* space each preview vertically */
+        ny += 3; /* space each preview vertically */
     }
 
     if (g->game_over)
