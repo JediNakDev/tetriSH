@@ -156,12 +156,12 @@ int main(int argc, char **argv)
      * 1. QUIT and DISCONNECTED are the ONLY results that end it; everything
      * else comes back round to the menu.
      *
-     * KNOWN BUG: after screen_game returns OK the server has not removed us
-     * from the room - handle_gameover resets it to SESSION_WAITING and keeps
-     * every member so the owner can START again. Coming back to the menu
-     * means the only command we can send is JOIN, which is then refused with
-     * 409. The fix is to loop back to screen_wait_start instead of falling
-     * through to the menu.
+     * Rounds loop INSIDE the room (the inner while below), because a finished
+     * round does not take us out of it: the server's handle_gameover resets
+     * the room to SESSION_WAITING and keeps every member, so the owner can
+     * START again. Falling back to the menu instead would offer only JOIN,
+     * which the server then refuses with 409 - we are already in a room. The
+     * way out of a room is 'q' in the wait screen, which sends LEAVE.
      */
     while (r != SCR_QUIT && r != SCR_DISCONNECTED)
     {
@@ -170,29 +170,33 @@ int main(int argc, char **argv)
             continue; /* BACK -> menu again, QUIT -> exit */
 
         r = screen_wait_start(&c);
-        if (r == SCR_GAME_START)
+        while (r == SCR_GAME_START)
         {
             r = screen_game(&c);
 
             /* SCR_OK means the round finished rather than that the player
              * walked out, so it is the only case with a result to report.
-             * SCR_BACK and SCR_DISCONNECTED are handled by the loop condition.
-             */
-            if (r == SCR_OK)
-            {
-                char who[64];
-                if (c.last_winner >= 0)
-                    snprintf(who, sizeof who, "Player %d wins.", c.last_winner);
-                else
-                    snprintf(who, sizeof who, "The round ended.");
+             * SCR_BACK and SCR_DISCONNECTED belong to the outer loop, which
+             * sends us to the menu or exits. */
+            if (r != SCR_OK)
+                break;
 
-                const char *lines[] = {who, "", "Back to the lobby."};
-                tui_message("Round over", lines, 3);
+            char who[64];
+            if (c.last_winner >= 0)
+                snprintf(who, sizeof who, "Player %d wins.", c.last_winner);
+            else
+                snprintf(who, sizeof who, "The round ended.");
 
-                /* Clear it, or next round's panel shows this round's winner
-                 * whenever the server's UPD_RESULT goes missing. */
-                c.last_winner = -1;
-            }
+            const char *lines[] = {who, "", "Back to the room."};
+            tui_message("Round over", lines, 3);
+
+            /* Clear it, or next round's panel shows this round's winner
+             * whenever the server's UPD_RESULT goes missing. */
+            c.last_winner = -1;
+
+            /* Still in the room: wait for the next START rather than for a
+             * JOIN the server would refuse. */
+            r = screen_wait_start(&c);
         }
     }
 
