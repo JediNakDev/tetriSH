@@ -145,6 +145,22 @@ static void send_session(const Client *c) {
     send_msg(c->fd, &m);
 }
 
+/*
+ * Tell one client its command was refused.
+ *
+ * Every rejection path below used to be a bare `return`. Combined with the
+ * (then missing) UPD_SESSION push, that made a refused JOIN look exactly like a
+ * successful one from the client's side - it sent a command and heard nothing
+ * either way. `reason` is an htttp status; the session forwards it verbatim.
+ */
+static void send_reject(const Client *c, int reason) {
+    AdminMsg m;
+    memset(&m, 0, sizeof m);
+    m.type   = ADMIN_REJECT;
+    m.reason = reason;
+    send_msg(c->fd, &m);
+}
+
 static void room_broadcast(const Room *r, const AdminMsg *m) {
     for (int i = 0; i < r->count; i++)
         send_msg(r->members[i], m);
@@ -155,13 +171,36 @@ static void room_broadcast(const Room *r, const AdminMsg *m) {
 /* JOIN(room_id): 0 = create a new room, >0 = join that room (creating it if it
  * does not exist yet). First member of a room becomes its owner. */
 static void handle_join(Client *c, const AdminMsg *msg) {
-    if (c->state.room_id != ROOM_NONE) return;   /* already in a room */
+    if (c->state.room_id != ROOM_NONE) {         /* already in a room */
+        send_reject(c, REJECT_CONFLICT);
+        return;
+    }
 
     int want = msg->room_id;
     Room *r = (want == 0) ? NULL : room_find(want);
+
+    /*
+     * Refuse to join a round already in progress.
+     *
+     * ADMIN_SEED was broadcast when that round started, so a late joiner never
+     * receives it: it would sit in SESSION_WAITING with no board while the
+     * others played, unable to do anything until the round ended. Rejecting is
+     * honest; silently admitting them was not.
+     */
+    if (r && r->phase == SESSION_PLAYING) {
+        send_reject(c, REJECT_CONFLICT);
+        return;
+    }
+
     if (!r) r = room_create(want);
-    if (!r) return;                              /* room table full - TODO reject */
-    if (!room_add_member(r, c->fd)) return;      /* room full - TODO reject       */
+    if (!r) {                                    /* room table full */
+        send_reject(c, REJECT_FULL);
+        return;
+    }
+    if (!room_add_member(r, c->fd)) {             /* room full */
+        send_reject(c, REJECT_FULL);
+        return;
+    }
 
     c->state.room_id   = r->id;
     c->state.player_id = r->next_player_id++;
@@ -198,11 +237,20 @@ static void handle_leave(Client *c) {
 /* START: owner only. Roll a fresh seed and hand the SAME seed to every member
  * so all boards generate the identical piece stream. */
 static void handle_start(Client *c) {
-    if (c->state.room_id == ROOM_NONE) return;   /* not in a room */
-    if (!c->state.is_owner)            return;   /* only the owner may start */
+    if (c->state.room_id == ROOM_NONE) {         /* not in a room */
+        send_reject(c, REJECT_CONFLICT);
+        return;
+    }
+    if (!c->state.is_owner) {                    /* only the owner may start */
+        send_reject(c, REJECT_NOT_OWNER);
+        return;
+    }
 
     Room *r = room_find(c->state.room_id);
-    if (!r || r->phase == SESSION_PLAYING) return;
+    if (!r || r->phase == SESSION_PLAYING) {     /* already running */
+        send_reject(c, REJECT_CONFLICT);
+        return;
+    }
 
     r->seed  = gen_seed();
     r->phase = SESSION_PLAYING;
@@ -260,13 +308,20 @@ static void handle_gameover(Client *c, const AdminMsg *msg) {
     int winner = -1, best = -1;
     for (int i = 0; i < r->count; i++) {
         Client *m = client_find(r->members[i]);
-        if (m && m->score > best) {
+        if (m && (m->score > best ||
+                  (m->score == best && m->state.player_id < winner))) {
             best   = m->score;
             winner = m->state.player_id;
         }
     }
-    /* TODO: tie-breaking - `>` picks the first player at the top score on a
-     * tie; decide the real rule (e.g. earlier finisher, or shared win). */
+    /*
+     * Tie-break on the lowest player_id, which is join order.
+     *
+     * `>` alone made the winner depend on the order members happen to sit in
+     * r->members[], which room_del_member reshuffles - so two identical games
+     * could name different winners. Join order is arbitrary but stable and
+     * explainable ("first to join wins a tie").
+     */
 
     AdminMsg res;                          /* announce the result */
     memset(&res, 0, sizeof res);

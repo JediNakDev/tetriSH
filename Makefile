@@ -10,14 +10,14 @@ BIN_DIR := bin
 LIB_DIR := lib
 
 LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a \
-        $(LIB_DIR)/libcommon.a
+        $(LIB_DIR)/libcommon.a $(LIB_DIR)/libtui.a
 
 # tetrish system programs (sys, ...) compiled as standalone binaries, PA1-style.
 TETRISH_LIB_SRCS := $(wildcard src/tetrish/lib/*.c)
 SYSPROG_SRCS     := $(wildcard src/tetrish/system_programs/*.c)
 SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 
-BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
+BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
 .PHONY: all clean dirs
 all: dirs $(LIBS) $(BINS)
@@ -30,11 +30,13 @@ LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
 LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
 LIBCOMMON_SRCS      := $(wildcard src/libcommon/*.c)
+LIBTUI_SRCS         := $(wildcard src/libtui/*.c)
 
 LIBTETRISSH_OBJS    := $(LIBTETRISSH_SRCS:.c=.o)
 LIBHTTTP_OBJS       := $(LIBHTTTP_SRCS:.c=.o)
 LIBTETRISBRAIN_OBJS := $(LIBTETRISBRAIN_SRCS:.c=.o)
 LIBCOMMON_OBJS      := $(LIBCOMMON_SRCS:.c=.o)
+LIBTUI_OBJS         := $(LIBTUI_SRCS:.c=.o)
 
 # Pattern rule: compile .c -> .o
 %.o: %.c
@@ -52,6 +54,9 @@ $(LIB_DIR)/libtetrisbrain.a: $(LIBTETRISBRAIN_OBJS)
 $(LIB_DIR)/libcommon.a: $(LIBCOMMON_OBJS)
 	ar rcs $@ $^
 
+$(LIB_DIR)/libtui.a: $(LIBTUI_OBJS)
+	ar rcs $@ $^
+
 # === Binaries ===
 tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(LIBS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
@@ -60,7 +65,13 @@ tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(LIBS)
 $(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
-$(BIN_DIR)/tetrisd: $(wildcard src/tetrisd/*.c) $(LIBS)
+# tetrisd and the session binary are two separate programs: tetrisd forks and
+# execs bin/session per client (SESSION_BIN in tetrisd.c), so session.c has its
+# own main() and must not be linked into tetrisd.
+$(BIN_DIR)/tetrisd: src/tetrisd/tetrisd.c src/tetrisd/room.c $(LIBS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
+$(BIN_DIR)/session: src/tetrisd/session.c $(LIBS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS)
@@ -69,6 +80,9 @@ $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS)
 $(BIN_DIR)/tetrisctl: $(wildcard src/tetrisctl/*.c) $(LIBS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
+# tetrisu is the only binary that draws, so -ltui/-lncurses are scoped here
+# rather than added to the global LDLIBS.
+$(BIN_DIR)/tetrisu: LDLIBS += -ltui -lncurses
 $(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
@@ -85,6 +99,12 @@ $(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a
 
 $(BIN_DIR)/test_logd: tests/test_logd.c $(LIB_DIR)/libcommon.a
 	$(CC) $(CFLAGS) tests/test_logd.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -lcommon
+
+# Grid rules, garbage included. Pure logic - linked against the brain sources
+# rather than the .a, so it builds and runs even when the rest of the tree does
+# not (no OpenSSL, no htttp, no ncurses).
+$(BIN_DIR)/test_board: tests/test_board.c $(LIBTETRISBRAIN_SRCS)
+	$(CC) $(CFLAGS) $^ -o $@
 
 # GUI harnesses. Both are interactive (ncurses), so they are NOT part of `test`.
 # Deliberately linked against sources, not the .a libs: no tetrissh/htttp/OpenSSL
@@ -112,17 +132,17 @@ $(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/
 $(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
 	$(CC) $(CFLAGS) $^ -o $@ -lncurses
 
-# Admin-side IPC: drives room.c over socketpairs. No crypto, no htttp, no fork,
-# so it needs neither bin/session nor the OpenSSL libs - just room.c itself.
-$(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c
-	$(CC) $(CFLAGS) $^ -o $@
-
 .PHONY: gui
 gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
           $(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input
   
+# Needs a running bin/tetrisd and real certs, so it is NOT part of `make test`.
+$(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c $(LIBS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
 .PHONY: test
-test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd $(BIN_DIR)/tetrislogd
+test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd $(BIN_DIR)/test_board $(BIN_DIR)/tetrislogd
+	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_session
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd
