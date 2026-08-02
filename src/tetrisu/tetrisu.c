@@ -181,21 +181,44 @@ int main(int argc, char **argv)
             if (r != SCR_OK)
                 break;
 
-            char who[64];
+            /*
+             * Only announce a round we actually have a RESULT for.
+             *
+             * last_winner < 0 means no UPD_RESULT arrived, and the server only
+             * withholds one when the round did not end for us - most obviously
+             * when we left the room, which takes us out of the membership
+             * before room_check_round_end runs. Announcing "the round ended"
+             * there is a lie: it ended for the players who stayed, not for us,
+             * and it stacks a meaningless popup in front of whatever the next
+             * screen has to say (e.g. the 409 from trying to rejoin a room
+             * that is still playing).
+             *
+             * No result, nothing to report - fall through to the wait screen.
+             */
             if (c.last_winner >= 0)
+            {
+                char who[64];
                 snprintf(who, sizeof who, "Player %d wins.", c.last_winner);
-            else
-                snprintf(who, sizeof who, "The round ended.");
+                const char *lines[] = {who, "", "Back to the room."};
+                tui_message("Round over", lines, 3);
+                /* Clear it, or the next round shows this round's winner if
+                 * that round's UPD_RESULT goes missing. */
+                c.last_winner = -1;
+            }
 
-            const char *lines[] = {who, "", "Back to the room."};
-            tui_message("Round over", lines, 3);
+            /*
+             * Wait for the next START rather than for a JOIN the server would
+             * refuse - but only while we are actually still a member.
+             *
+             * A round can also end for us by our leaving it, and the server
+             * then reports room_id = ROOM_NONE. Waiting on a room we are no
+             * longer in would sit there forever: no START will ever be
+             * broadcast to us. Back to the menu instead, which is the only
+             * place that can put us in a room again.
+             */
+            if (c.have_session && c.session.room_id == ROOM_NONE)
+                break;
 
-            /* Clear it, or next round's panel shows this round's winner
-             * whenever the server's UPD_RESULT goes missing. */
-            c.last_winner = -1;
-
-            /* Still in the room: wait for the next START rather than for a
-             * JOIN the server would refuse. */
             r = screen_wait_start(&c);
         }
     }

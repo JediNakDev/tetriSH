@@ -15,6 +15,7 @@
 
 #include "tetrisu/mock.h"
 #include "libtetrisbrain/tetrisbrain.h"
+#include "tetrisd/adminmsg.h"   /* REJECT_* - the same status codes the wire uses */
 
 /* Same cadence as the server (session.c TICK_HZ), so the mock exercises the UI
  * at the real frame rate rather than a comfortable one. */
@@ -25,6 +26,11 @@
 #define DISCONNECT_MS 4000
 
 static MockScenario g_scenario = MOCK_NORMAL;
+
+/* A refusal the backend owes the caller, delivered on the next mock_service()
+ * so it arrives as an event rather than as a return value from the send call -
+ * which is how the real client receives it from the wire. */
+static int g_pending_reject = 0;
 
 /* Wall clock in ms. CLOCK_MONOTONIC so that changing the system time mid-demo
  * cannot make the game appear to freeze or fast-forward. */
@@ -107,11 +113,21 @@ int mock_start(Client *c)
 {
     if (c->phase != CLI_WAITING)
         return -1;
-    /* MOCK_NOT_OWNER models a non-owner pressing START: the real server's
-     * handle_start() returns early on !is_owner, so nothing happens and the
-     * player gets no feedback. Reproduce that silence rather than hiding it. */
+    /*
+     * MOCK_NOT_OWNER models a non-owner pressing START. The server's
+     * handle_start() refuses it with REJECT_NOT_OWNER (403), so queue that
+     * refusal for the next mock_service() to deliver as CLI_EV_REJECT.
+     *
+     * This used to reproduce SILENCE, back when handle_start just returned
+     * early and told the player nothing. It does not any more, and a mock that
+     * models the old behaviour is worse than no mock: it makes a fixed bug
+     * look unfixed and hides the real path from every --mock run.
+     */
     if (g_scenario == MOCK_NOT_OWNER)
+    {
+        g_pending_reject = REJECT_NOT_OWNER;
         return 0;
+    }
     mock_begin_game(c);
     return 0;
 }
@@ -119,6 +135,15 @@ int mock_start(Client *c)
 ClientEvent mock_service(Client *c)
 {
     long now = now_ms();
+
+    /* Refusals first: they answer a command the player just sent, so making
+     * them wait behind a gravity tick would misrepresent the ordering. */
+    if (g_pending_reject != 0)
+    {
+        c->last_reject = g_pending_reject;
+        g_pending_reject = 0;
+        return CLI_EV_REJECT;
+    }
 
     if (g_die_at != 0 && now >= g_die_at)
     {
@@ -151,6 +176,11 @@ int mock_next_timeout_ms(const Client *c)
 {
     long now = now_ms();
     long next = 0;
+
+    /* A queued refusal answers a keypress the player just made, so ask to be
+     * serviced at once rather than after the next tick or timer. */
+    if (g_pending_reject != 0)
+        return 0;
 
     if (c->phase == CLI_PLAYING)
         next = g_next_tick;

@@ -79,6 +79,10 @@ static Client *client_alloc(int fd, pid_t pid) {
             c->state.room_id   = ROOM_NONE;
             c->state.player_id = 0;
             c->state.is_owner  = false;
+            /* Slots are recycled, so a fresh client would otherwise inherit
+             * the previous occupant's final score and could win a round it
+             * never played. */
+            c->score           = 0;
             return c;
         }
     }
@@ -227,6 +231,7 @@ static void handle_leave(Client *c) {
     c->state.player_id = 0;
     c->state.is_owner  = false;
     c->state.phase     = SESSION_IDLE;
+    c->score           = 0;         /* not this room's business any more */
     send_session(c);                             /* now idle */
 
     if (r) {
@@ -353,7 +358,10 @@ static void room_check_round_end(Room *r) {
     r->phase = SESSION_WAITING;
     for (int i = 0; i < r->count; i++) {
         Client *m = client_find(r->members[i]);
-        if (m) m->state.phase = SESSION_WAITING;
+        if (m) {
+            m->state.phase = SESSION_WAITING;
+            m->score       = 0;   /* stale scores must not decide the next round */
+        }
     }
 }
 
@@ -373,7 +381,25 @@ static void handle_gameover(Client *c, const AdminMsg *msg) {
 
 void client_add(int fd, pid_t pid) {
     ensure_init();
-    client_alloc(fd, pid);   /* starts IDLE; the session already knows that */
+    if (client_alloc(fd, pid) != NULL)   /* starts IDLE; the session knows */
+        return;
+
+    /*
+     * Session table full.
+     *
+     * This used to be a bare drop, and it was the worst kind: the session had
+     * completed its handshake and looked connected, but was invisible to
+     * client_handle, so every command it ever sent was silently ignored. The
+     * player saw a lobby that never responded.
+     *
+     * Written straight to the fd rather than through send_reject(), which
+     * needs a Client we could not allocate - that is the whole problem here.
+     */
+    AdminMsg m;
+    memset(&m, 0, sizeof m);
+    m.type   = ADMIN_REJECT;
+    m.reason = REJECT_FULL;
+    send_msg(fd, &m);
 }
 
 void client_handle(int fd, const AdminMsg *msg) {
