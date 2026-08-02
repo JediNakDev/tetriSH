@@ -116,6 +116,11 @@ $(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a
 $(BIN_DIR)/test_board: tests/test_board.c $(LIBTETRISBRAIN_SRCS)
 	$(CC) $(CFLAGS) $^ -o $@
 
+# Admin-side IPC: drives room.c over socketpairs. No crypto, no htttp, no fork,
+# so it needs neither bin/session nor OpenSSL - just room.c itself.
+$(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c
+	$(CC) $(CFLAGS) $^ -o $@
+
 # GUI harnesses. Both are interactive (ncurses), so they are NOT part of `test`.
 # Deliberately linked against sources, not the .a libs: no tetrissh/htttp/OpenSSL
 # needed, so these build and run even when the rest of the tree does not.
