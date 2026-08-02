@@ -101,7 +101,7 @@ stderr, `-h` help. `SIGHUP` rotates.
 
 Senders never block: `log_send` is a non-blocking `sendto`, and a wedged
 collector costs dropped records — counted by `log_dropped()` — not a stalled
-game loop.
+game loop. To report from a new process, see [INTEGRATION.md](INTEGRATION.md).
 
 ---
 
@@ -250,7 +250,7 @@ from `/` looks for all of them under `/` and finds nothing:
 | `.tetrishrc`               | `<project>/.tetrishrc`    | `/.tetrishrc`, so no config    |
 | `var/run/tetrislogd.sock`  | `<project>/var/run/...`   | `/var/run/...`, permission denied |
 | `var/log/tetrisd.log`      | `<project>/var/log/...`   | `/var/log/...`                 |
-| `var/db/catalog.txt`       | `<project>/var/db/...`    | `/var/db/...`                  |
+| `var/db_log/catalog.txt`   | `<project>/var/db_log/...`| `/var/db_log/...`              |
 | `db/dist/simpledb.jar`     | `<project>/db/dist/...`   | `/db/dist/...`, JVM cannot start |
 
 The failure is silent, which is what makes it expensive.
@@ -288,7 +288,7 @@ why any daemon using `libtetrisdb` should be started through `dspawn2`.
 The command line is `dspawn`'s, unchanged:
 
 ```sh
-./bin/dspawn2 bin/tetrislogd -d var/db     # run in the background
+./bin/dspawn2 bin/tetrislogd -d var/db_log # run in the background
 kill $(cat var/run/tetrislogd.pid)         # stop it
 ```
 
@@ -318,6 +318,11 @@ wedged changes nothing about it.
 
 Mirroring is opt-in, via `-d <dbdir>` or `log_db = on` in `.tetrishrc`, because
 it needs a JVM and `db/dist/simpledb.jar` while the file sink needs neither.
+The table lives in `var/db_log/`, named after its owner: a directory belongs to
+exactly one daemon, and a second daemon wanting a database picks its own.
+
+Adding logging or a database to another process is documented separately, in
+[INTEGRATION.md](INTEGRATION.md).
 
 Table `log`, created on first run:
 
@@ -332,7 +337,7 @@ Table `log`, created on first run:
 ### Flow 1: startup
 
 ```
-bin/dspawn2 bin/tetrislogd -d var/db            src/tetrish/system_programs/dspawn2.c
+bin/dspawn2 bin/tetrislogd -d var/db_log        src/tetrish/system_programs/dspawn2.c
   spawn_daemon()                                fork, setsid, fork; no chdir("/")
     fd 0 -> /dev/null, fd 1,2 -> var/log/tetrislogd.err
     write var/run/tetrislogd.pid                getpid() survives the exec below
@@ -419,7 +424,7 @@ worker_main()                                   src/libtetrisdb/db.c   the only 
     dead    -> tdb_proc_kill + tdb_proc_spawn   up to 3 restarts, then give up and drop
        |
 [child] simpledb.PipeRunner                     db/src/java/simpledb/PipeRunner.java
-  parser.processNextStatement(line)             auto-commit, FORCE flush to var/db/log.dat
+  parser.processNextStatement(line)             auto-commit, FORCE flush to var/db_log/log.dat
   prints "<<END ok>>"
 ```
 
