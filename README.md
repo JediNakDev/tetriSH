@@ -11,25 +11,26 @@ sent; they never simulate the board.
 
 ## Components
 
-| Binary | Role |
-|---|---|
-| `bin/tetrisd` | Game server. Accepts TCP, forks and execs one `bin/session` per client, and runs a single admin thread that owns rooms. |
-| `bin/session` | One process per connected player. Runs the tetrissh handshake, drives that player's board at 20 Hz, talks to the admin thread over a `socketpair`. |
-| `bin/tetrisu` | Player client. ncurses lobby and board renderer. |
-| `bin/tetrislogd` | Log collector. Reads `AF_UNIX SOCK_DGRAM` datagrams and appends timestamped lines. |
-| `bin/tetrisctl` | Admin client. |
-| `./tetrish` | Interactive shell. Built to the repo root, not `bin/`. |
-| `bin/{ld,ldr,find,sys,dcheck,dspawn,backup}` | Standalone system programs, run from the shell via `PATH`. |
+| Binary                                       | Role                                                                                                                                               |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bin/tetrisd`                                | Game server. Accepts TCP, forks and execs one `bin/session` per client, and runs a single admin thread that owns rooms.                            |
+| `bin/session`                                | One process per connected player. Runs the tetrissh handshake, drives that player's board at 20 Hz, talks to the admin thread over a `socketpair`. |
+| `bin/tetrisu`                                | Player client. ncurses lobby and board renderer.                                                                                                   |
+| `bin/tetrislogd`                             | Log collector. Reads `AF_UNIX SOCK_DGRAM` datagrams and appends timestamped lines.                                                                 |
+| `bin/tetrisctl`                              | Admin client.                                                                                                                                      |
+| `./tetrish`                                  | Interactive shell. Built to the repo root, not `bin/`.                                                                                             |
+| `bin/{ld,ldr,find,sys,dcheck,dspawn,dspawn2,backup}` | Standalone system programs, run from the shell via `PATH`. `dspawn2` is `dspawn` for daemons that need the project root or a pidfile.  |
 
 ### Libraries
 
-| Library | Contents | Links against |
-|---|---|---|
-| `libcommon` | `GameState` (the shared data model), the log wire format, the rc reader | libc |
-| `libtetrisbrain` | Rules engine: collision, locking, line clears, scoring, deterministic piece stream. No I/O, no clock. | libcommon |
-| `libhtttp` | HTTTP grammar — parse and serialize, both directions | **libc only** |
-| `libtetrissh` | Encrypted session: RSA-PSS + X.509 handshake, AES/HMAC framing | OpenSSL |
-| `libtui` | ncurses widgets — menus, forms, modals, progress | ncurses |
+| Library          | Contents                                                                                              | Links against |
+| ---------------- | ----------------------------------------------------------------------------------------------------- | ------------- |
+| `libcommon`      | `GameState` (the shared data model), the log wire format, the rc reader                               | libc          |
+| `libtetrisbrain` | Rules engine: collision, locking, line clears, scoring, deterministic piece stream. No I/O, no clock. | libcommon     |
+| `libhtttp`       | HTTTP grammar — parse and serialize, both directions                                                  | **libc only** |
+| `libtetrissh`    | Encrypted session: RSA-PSS + X.509 handshake, AES/HMAC framing                                        | OpenSSL       |
+| `libtui`         | ncurses widgets — menus, forms, modals, progress                                                      | ncurses       |
+| `libtetrisdb`    | SimpleDB access: a `PipeRunner` child, a bounded queue, one worker thread                             | pthreads      |
 
 `libhtttp` and `libtetrissh` have no compile-time or link-time dependency on
 each other. They meet only in the application, which pipes plaintext out of
@@ -44,7 +45,7 @@ expects OpenSSL from Homebrew at `/opt/homebrew/opt/openssl@3`.
 
 ```sh
 make all      # libraries, daemons, clients, shell, system programs
-make test     # 46 tests: htttp 22, session 7, logd 7, board 10
+make test     # 54 tests: htttp 22, board 10, session 7, logd 7, db 8
 make clean
 ```
 
@@ -75,11 +76,11 @@ be exercised with no server present.
 
 ### Keys
 
-| Screen | Keys |
-|---|---|
-| Lobby | `↑`/`↓` move, `Enter` select, `q` quit |
-| Room | `S` start (owner only), `Q` leave |
-| Game | `a`/`←` `d`/`→` move · `z` rotate CCW · `↑` rotate CW · `s`/`↓` soft drop · `Space` hard drop · `c` hold · `q` leave |
+| Screen | Keys                                                                                                                 |
+| ------ | -------------------------------------------------------------------------------------------------------------------- |
+| Lobby  | `↑`/`↓` move, `Enter` select, `q` quit                                                                               |
+| Room   | `S` start (owner only), `Q` leave                                                                                    |
+| Game   | `a`/`←` `d`/`→` move · `z` rotate CCW · `↑` rotate CW · `s`/`↓` soft drop · `Space` hard drop · `c` hold · `q` leave |
 
 ### Shell
 
@@ -140,33 +141,33 @@ before wrapping a session key for it.
 Two layers. `libtetrissh` provides an encrypted, length-prefixed session;
 `libhtttp` provides the message grammar carried inside it.
 
-**Client → server.** Every command is an htttp *request*. The server dispatches
+**Client → server.** Every command is an htttp _request_. The server dispatches
 on the method alone and ignores the path, so the client sends `/` for all of
 them.
 
-| Method | Body |
-|---|---|
-| `JOIN` | one raw byte — room id, `0` creates a new room |
-| `LEAVE` | — |
-| `START` | — (room owner only) |
-| `MOVE` | one raw byte — `0` left, `1` right |
-| `ROTATE` | one raw byte — `0` CCW, `1` CW |
-| `DROP` | one raw byte — `0` soft, `1` hard |
-| `HOLD` | — |
+| Method   | Body                                           |
+| -------- | ---------------------------------------------- |
+| `JOIN`   | one raw byte — room id, `0` creates a new room |
+| `LEAVE`  | —                                              |
+| `START`  | — (room owner only)                            |
+| `MOVE`   | one raw byte — `0` left, `1` right             |
+| `ROTATE` | one raw byte — `0` CCW, `1` CW                 |
+| `DROP`   | one raw byte — `0` soft, `1` hard              |
+| `HOLD`   | —                                              |
 
 Arguments are **raw byte values, not ASCII**: the server reads them with
 `body_byte()`, so sending `"1"` would decode as 49.
 
-**Server → client.** State updates are pushed as *requests*, because they are
-unsolicited. Refusals come back as *responses*, because they answer a command
+**Server → client.** State updates are pushed as _requests_, because they are
+unsolicited. Refusals come back as _responses_, because they answer a command
 the client just sent.
 
-| Frame | Shape | Body |
-|---|---|---|
-| `UPD_GAME` | request | `GameState`, 1116 bytes, every 50 ms while playing |
-| `UPD_SESSION` | request | `SessionState`, 16 bytes, on every lobby change |
-| `UPD_RESULT` | request | `int32` winning player id |
-| refusal | response | `403` not the owner · `409` conflict · `429` full |
+| Frame         | Shape    | Body                                               |
+| ------------- | -------- | -------------------------------------------------- |
+| `UPD_GAME`    | request  | `GameState`, 1116 bytes, every 50 ms while playing |
+| `UPD_SESSION` | request  | `SessionState`, 16 bytes, on every lobby change    |
+| `UPD_RESULT`  | request  | `int32` winning player id                          |
+| refusal       | response | `403` not the owner · `409` conflict · `429` full  |
 
 `UPD_SESSION` is the only acknowledgement `JOIN`, `LEAVE` and `START` receive.
 Accepted gameplay commands get no reply at all.
@@ -202,7 +203,7 @@ src/                implementations, mirroring include/
   libtetrissh/        common.h lives HERE, not include/ — the OpenSSL
                       surface stays private to the library
 tests/              test_htttp, test_session, test_logd, test_board,
-                    test_client, and the renderer harnesses
+                    test_db, test_client, and the renderer harnesses
 auth/               CA, server certificate, private key
 var/log, var/run    log file and log socket
 bin/                every binary except ./tetrish
@@ -220,12 +221,223 @@ layout, and none should have to inherit the rules engine.
 make test
 ```
 
-Runs four suites with no network and no server: `libhtttp` grammar including
+Runs five suites with no network and no server: `libhtttp` grammar including
 injection and boundary cases, the tetrissh handshake and framing, the logging
-pipeline end to end, and the rules engine.
+pipeline end to end, the rules engine, and `libtetrisdb` (table creation, SQL
+quoting, and a round trip through a real `PipeRunner` child; the round-trip
+cases are skipped when java or the jar is missing).
 
 Two harnesses sit outside `make test` because they need a live server or a
 terminal: `bin/test_client` (protocol integration, needs a running
 `bin/tetrisd` and real certificates) and `make gui`, which builds the renderer
 harnesses — hand-built board fixtures, a scripted playthrough, and a
 manual-gravity keyboard harness.
+
+## Dspawn2
+
+`bin/dspawn2` daemonises a tetriSH program without leaving the project root.
+
+### Why not `dspawn`
+
+`dspawn` is the textbook daemoniser and it does the textbook thing: double
+fork, `setsid`, `chdir("/")`, close every descriptor.
+The `chdir` is where it stops working here.
+Every path tetriSH uses is relative to the project root, so a daemon started
+from `/` looks for all of them under `/` and finds nothing:
+
+| path                       | resolves to (correct)     | resolves to after `chdir("/")` |
+| -------------------------- | ------------------------- | ------------------------------ |
+| `.tetrishrc`               | `<project>/.tetrishrc`    | `/.tetrishrc`, so no config    |
+| `var/run/tetrislogd.sock`  | `<project>/var/run/...`   | `/var/run/...`, permission denied |
+| `var/log/tetrisd.log`      | `<project>/var/log/...`   | `/var/log/...`                 |
+| `var/db/catalog.txt`       | `<project>/var/db/...`    | `/var/db/...`                  |
+| `db/dist/simpledb.jar`     | `<project>/db/dist/...`   | `/db/dist/...`, JVM cannot start |
+
+The failure is silent, which is what makes it expensive.
+`dspawn` points stderr at `/dev/null` and its parent has already exited
+successfully, so `dspawn bin/tetrislogd` returns 0, prints nothing, and leaves
+no process running.
+`session.c` already works around the same `chdir` by routing its paths through
+`TETRISD_ROOT`; `dspawn2` removes the need for that workaround rather than
+adding another one.
+
+### What `dspawn2` does differently
+
+`dspawn2.c` is `dspawn.c` with four changes, each marked `CHANGE` in the
+source so the two files can be read side by side:
+
+| Problem in `dspawn`                                     | `dspawn2` instead                                                                             |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `chdir("/")` breaks every relative path                 | Never chdirs, so the daemon inherits the project root                                          |
+| stderr to `/dev/null`, so errors vanish                 | fd 1 and 2 are opened on `var/log/<name>.err`                                                   |
+| No pid anywhere, because the second fork hides it       | The daemon writes its own `var/run/<name>.pid` before exec, since `getpid()` survives exec     |
+| `umask(0)` leaves created files world-writable          | Leaves umask alone: logs and databases are not meant to be world-writable                      |
+
+Everything else is untouched: same double fork, same `setsid`, same fd-closing
+loop, same `execvp` at the end of `main`.
+
+The pidfile is not bookkeeping for its own sake.
+A daemon that owns a SimpleDB table must be the only process touching it,
+because SimpleDB caches pages per process with no cross-process invalidation,
+so two copies writing one `.dat` corrupt it silently.
+Refusing to start a second instance is the check that prevents that, and it is
+why any daemon using `libtetrisdb` should be started through `dspawn2`.
+
+### Usage
+
+The command line is `dspawn`'s, unchanged:
+
+```sh
+./bin/dspawn2 bin/tetrislogd -d var/db     # run in the background
+kill $(cat var/run/tetrislogd.pid)         # stop it
+```
+
+The pidfile and error log are named after the program, so `bin/tetrislogd`
+gets `var/run/tetrislogd.pid` and `var/log/tetrislogd.err`.
+Plain `kill` sends `SIGTERM`, which is what you want: the clean shutdown path
+is what drains pending work and lets a child database flush its pages.
+Never `kill -9` a daemon that owns a table.
+
+A second `dspawn2` on a daemon that is already up is refused. A pidfile left
+behind by a dead process is treated as stale, not as a conflict, so a restart
+after a crash just works.
+
+One limit worth stating: `dspawn2` prevents a second copy of the *same*
+daemon, not two *different* daemons writing the same table. Disjoint table
+ownership is a design rule (see `db/docs/c-daemon-integration.md`), and no
+program enforces it.
+
+---
+
+## Logger
+
+`bin/tetrislogd` collects every record and writes it to two places: the log
+file, and optionally a SimpleDB table. The file is the source of truth. It is
+written first and synchronously, so a database that is off, unreachable or
+wedged changes nothing about it.
+
+Mirroring is opt-in, via `-d <dbdir>` or `log_db = on` in `.tetrishrc`, because
+it needs a JVM and `db/dist/simpledb.jar` while the file sink needs neither.
+
+Table `log`, created on first run:
+
+| column   | type            | holds                                     |
+| -------- | --------------- | ----------------------------------------- |
+| `id`     | int             | sequence, continued across restarts       |
+| `pid`    | int             | sender's pid, as claimed by the sender    |
+| `ts`     | int             | epoch seconds (SimpleDB has no date type) |
+| `status` | string          | `INFO`, `WARN`, `ERROR`, `DEBUG`          |
+| `msg`    | string (128)    | record text, truncated                    |
+
+### Flow 1: startup
+
+```
+bin/dspawn2 bin/tetrislogd -d var/db            src/tetrish/system_programs/dspawn2.c
+  spawn_daemon()                                fork, setsid, fork; no chdir("/")
+    fd 0 -> /dev/null, fd 1,2 -> var/log/tetrislogd.err
+    write var/run/tetrislogd.pid                getpid() survives the exec below
+  execvp("bin/tetrislogd", ...)
+
+main()                                          src/tetrislogd/main.c
+  tdb_opts_default(&opts.db)                    src/libtetrisdb/schema.c   built-in defaults
+  logd_load_rc(RC_PATH, &opts)                  src/tetrislogd/config.c    .tetrishrc overlay
+  getopt: -d dbdir / -D jar                                                CLI wins over rc
+  install() SIGPIPE/INT/TERM/HUP
+  logd_run(&opts, &stats)                       src/tetrislogd/sink.c
+
+logd_run()                                      src/tetrislogd/sink.c
+  1. sink_bind(socket_path)                     unlink stale socket, socket, bind, chmod 0666
+  2. sink_open_log(log_path)                    open O_APPEND
+  3. mirror_open(&mirror, opts)                 everything database-related lives here
+       tdb_ensure_table(dir, "log", SCHEMA)     src/libtetrisdb/schema.c
+         mkdir_p(dir)
+         open(log.dat, O_CREAT|O_EXCL)          existing data is never truncated
+           write_empty_page()                   4096 zero bytes = one empty page
+         catalog_has() / append catalog line     "log (id int, pid int, ...)"
+       tdb_start(opts, "select max(id) ...")    src/libtetrisdb/db.c
+         tdb_proc_spawn()                       src/libtetrisdb/proc.c
+           pipe x2, fork, dup2, execlp java ... simpledb.PipeRunner <catalog>
+           read lines until "<<READY>>"
+         tdb_proc_exec(probe)                   synchronous, no worker thread exists yet
+         pthread_create(worker_main)            from here the worker owns the pipe
+       mirror_seed_id(body)                     next_id = max(id) + 1
+  4. emit_self("tetrislogd started ...")        first line in the file, first row in the table
+  5. while (!g_stop) serve_one(...)             receive loop: ready for records
+```
+
+Three orderings in there are load-bearing.
+The `.dat` is created before the catalog line, because a catalog naming a
+missing `.dat` makes `PipeRunner` fail at startup.
+`tdb_ensure_table` runs before `tdb_proc_spawn`, because the catalog is read
+once at JVM startup and never reread.
+The probe runs before `pthread_create`, because it is only safe while no other
+thread can touch the pipe.
+
+### Flow 2: one record, from datagram to row
+
+```
+[any process] log_send(LOG_INFO, "...")         src/libcommon/logmsg.c
+  sendto() one fixed-size datagram
+       |
+serve_one()                                     src/tetrislogd/sink.c
+  recvfrom()                                    blocks for one datagram
+  wrong size            -> malformed++, return
+  no NUL terminator     -> terminate, truncated++
+  sanitise()                                    control bytes -> '.', stops log injection
+  below min_level       -> filtered++, return
+  emit()
+
+emit()                                          src/tetrislogd/sink.c
+  now = time(NULL)                              one timestamp serves both sinks
+  fprintf(log, ...) + fflush                    FILE FIRST, synchronous, decides the return value
+  mirror_write(mirror, m, now)                  then the database
+  if opts->echo, repeat on stderr
+
+mirror_write()                                  src/tetrislogd/sink.c
+  db == NULL          -> return                 mirroring off, nothing happens
+  log_level_str(), trim                         "INFO " -> "INFO"
+  truncate msg to 128                           Type.STRING_LEN
+  tdb_quote(q_status), tdb_quote(q_text)        src/libtetrisdb/schema.c   THE INJECTION GUARD
+  snprintf(sql, ...)                            THE SQL IS BUILT HERE
+    "insert into log values (%ld, %d, %ld, %s, %s);"
+  tdb_submit(db, sql)                           src/libtetrisdb/db.c
+
+tdb_submit()                                    src/libtetrisdb/db.c
+  strdup, lock
+  queue full / stopping / dead -> dropped++, return -1   never blocks the receive loop
+  push onto ring, cond_signal, unlock, return   the receive loop goes straight back to recvfrom()
+
+=================== thread boundary ===================
+
+worker_main()                                   src/libtetrisdb/db.c   the only thread on the pipe
+  dequeue()                                     blocks on the condvar until work arrives
+  execute()
+    tdb_proc_exec(sql)                          src/libtetrisdb/proc.c   THE SQL RUNS HERE
+      write_all(in_fd, sql + "\n")              into the JVM's stdin
+      read_line() until a line starts "<<END "  1 = ok, 0 = error, -1 = child died
+    error   -> errors++, keep going             retrying cannot fix wrong SQL
+    dead    -> tdb_proc_kill + tdb_proc_spawn   up to 3 restarts, then give up and drop
+       |
+[child] simpledb.PipeRunner                     db/src/java/simpledb/PipeRunner.java
+  parser.processNextStatement(line)             auto-commit, FORCE flush to var/db/log.dat
+  prints "<<END ok>>"
+```
+
+The thread boundary is the point of the design.
+Above it is the receive loop, which must never block; below it is the single
+thread allowed to drive the pipe, because the protocol has no request ids and
+SimpleDB has no locking layer.
+
+To answer the three questions this raises: the SQL text is built in
+`mirror_write` (`src/tetrislogd/sink.c`), escaped by `tdb_quote`
+(`src/libtetrisdb/schema.c`), and executed by `tdb_proc_exec`
+(`src/libtetrisdb/proc.c`) on the worker thread. `tdb_submit` only queues.
+
+### Shutdown
+
+`SIGTERM` sets a flag, the loop drains what the kernel already queued, then
+`tdb_stop` drains the statement queue and closes the child's stdin. Closing
+stdin is what makes SimpleDB flush its dirty pages; signalling the JVM instead
+would skip that. Final counters land in the last log line and the last row:
+`db_dropped` records that never reached the table, `db_errors` statements
+SimpleDB rejected.
