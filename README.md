@@ -11,15 +11,15 @@ sent; they never simulate the board.
 
 ## Components
 
-| Binary                                       | Role                                                                                                                                               |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bin/tetrisd`                                | Game server. Accepts TCP, forks and execs one `bin/session` per client, and runs a single admin thread that owns rooms.                            |
-| `bin/session`                                | One process per connected player. Runs the tetrissh handshake, drives that player's board at 20 Hz, talks to the admin thread over a `socketpair`. |
-| `bin/tetrisu`                                | Player client. ncurses lobby and board renderer.                                                                                                   |
-| `bin/tetrislogd`                             | Log collector. Reads `AF_UNIX SOCK_DGRAM` datagrams and appends timestamped lines.                                                                 |
-| `bin/tetrisctl`                              | Admin client.                                                                                                                                      |
-| `./tetrish`                                  | Interactive shell. Built to the repo root, not `bin/`.                                                                                             |
-| `bin/{ld,ldr,find,sys,dcheck,dspawn,dspawn2,backup}` | Standalone system programs, run from the shell via `PATH`. `dspawn2` is `dspawn` for daemons that need the project root or a pidfile.  |
+| Binary                                               | Role                                                                                                                                               |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bin/tetrisd`                                        | Game server. Accepts TCP, forks and execs one `bin/session` per client, and runs a single admin thread that owns rooms.                            |
+| `bin/session`                                        | One process per connected player. Runs the tetrissh handshake, drives that player's board at 20 Hz, talks to the admin thread over a `socketpair`. |
+| `bin/tetrisu`                                        | Player client. ncurses lobby and board renderer.                                                                                                   |
+| `bin/tetrislogd`                                     | Log collector. Reads `AF_UNIX SOCK_DGRAM` datagrams and appends timestamped lines.                                                                 |
+| `bin/tetrisctl`                                      | Admin client.                                                                                                                                      |
+| `./tetrish`                                          | Interactive shell. Built to the repo root, not `bin/`.                                                                                             |
+| `bin/{ld,ldr,find,sys,dcheck,dspawn,dspawn2,backup}` | Standalone system programs, run from the shell via `PATH`. `dspawn2` is `dspawn` for daemons that need the project root or a pidfile.              |
 
 ### Libraries
 
@@ -35,6 +35,61 @@ sent; they never simulate the board.
 `libhtttp` and `libtetrissh` have no compile-time or link-time dependency on
 each other. They meet only in the application, which pipes plaintext out of
 `session_recv` into `htttp_parse_*`.
+
+---
+
+## Installation
+
+**macOS and Linux only.**
+The code is POSIX throughout - `fork`, `execvp`, `setsid`, `AF_UNIX` sockets, `pthreads` - and does not build on Windows.
+Use WSL2 if you need it there.
+
+### Required packages
+
+| Package          | Needed for                                                |
+| ---------------- | --------------------------------------------------------- |
+| `clang` or `gcc` | Everything. The Makefile defaults to `cc`.                |
+| `make`           | The build itself.                                         |
+| OpenSSL 3        | `libtetrissh`: the handshake and the AES/HMAC framing.    |
+| ncurses          | `bin/tetrisu` and `libtui`: the lobby and board renderer. |
+| `java`           | Database                                                  |
+
+macOS:
+
+```sh
+xcode-select --install
+brew install openssl@3 ncurses openjdk
+```
+
+Debian or Ubuntu:
+
+```sh
+sudo apt install clang make libssl-dev libncurses-dev default-jre
+```
+
+### Clone and build
+
+```sh
+git clone https://github.com/JediNakDev/tetriSH.git
+cd tetriSH
+make all
+```
+
+### Configure
+
+`.tetrishrc` is not tracked by git, so create it from the sample and set `PATH` to your own checkout:
+
+```sh
+cp sample.tetrishrc .tetrishrc
+```
+
+Then edit the first line, replacing `PATH_TO_THIS_PROGRAM` with the absolute path to the repo:
+
+```
+PATH=/absolute/path/to/tetriSH/bin:/usr/bin:/bin
+```
+
+Spacing around the `=` is free, here and on every other directive: both the shell's classifier and `libcommon`'s `rc_load` trim it.
 
 ---
 
@@ -59,20 +114,65 @@ has its own `main()`, so a single glob over `src/tetrisd/*.c` would link two
 
 ## Running
 
-Paths are resolved relative to the working directory, so run from the repo root.
+**Everything runs inside `./tetrish`.**
+The shell is the entry point: it exports `PATH` from `.tetrishrc`, so every
+binary is reached by bare name, exactly as `dcheck` or `sys` are. Launching a
+daemon straight from your own shell bypasses the `PATH` and rc handling that
+`tetrish` exists to provide.
+
+Start the shell from the repo root. Paths throughout the tree are relative to
+the working directory, and the shell reads `.tetrishrc` from the directory it
+was started in.
 
 ```sh
-# server — TETRISD_ROOT locates auth/, and survives a daemonised chdir("/")
-TETRISD_ROOT=$PWD ./bin/tetrisd
+./tetrish
+```
 
-# client
-./bin/tetrisu [server-ip] [port]     # default 127.0.0.1:5555
-./bin/tetrisu --mock [scenario]      # no server needed
+That leading `./` is the only one you need: the shell is built to the repo root
+rather than `bin/`, so its own directory is not on `PATH`. Everything after it
+is a bare name.
+
+At the `$$` prompt:
+
+```
+tetrislogd -e &                    # log collector, mirroring to stderr
+tetrisd &                          # game server, port 5555
+tetrisu                            # player client
+```
+
+Or, for the backgrounded form the assignment asks for:
+
+```
+dspawn2 tetrislogd
+dspawn2 tetrisd
+tetrisu
+```
+
+`dspawn2` daemonises without leaving the project root and writes
+`var/run/<name>.pid`, so stop either daemon with
+`kill $(cat var/run/tetrisd.pid)`.
+Use `dspawn2`, not `dspawn`, for both: see [Dspawn2](#dspawn2) below for why
+`dspawn` leaves no process running.
+
+Both daemons resolve by bare name under `dspawn2`, since `execvp` inherits the
+`PATH` the shell exported.
+
+### Client arguments
+
+```
+tetrisu [server-ip] [port]         # default 127.0.0.1:5555
+tetrisu --mock [scenario]          # no server needed
 ```
 
 Mock scenarios — `normal`, `slow`, `notowner`, `drop` — drive the UI against a
 fake backend that runs the real rules engine on a real timer, so the client can
 be exercised with no server present.
+
+Session workers locate `auth/` through `TETRISD_ROOT`, falling back to the
+working directory when it is unset. Under `dspawn2` the working directory is
+already the project root, so it needs no setting. It exists for the
+`chdir("/")` case, and can be set from the shell with
+`setenv TETRISD_ROOT=/absolute/path/to/tetriSH`.
 
 ### Keys
 
@@ -84,10 +184,6 @@ be exercised with no server present.
 
 ### Shell
 
-```sh
-./tetrish
-```
-
 Reads `.tetrishrc` from its own directory: a `PATH=` line is exported, every
 other non-empty line is run as a command at startup. Builtins are `cd`, `help`,
 `exit`, `usage`, `env`, `setenv`, `unsetenv`; anything else is `fork` +
@@ -95,7 +191,7 @@ other non-empty line is run as a command at startup. Builtins are `cd`, `help`,
 
 ### Logging
 
-`bin/tetrislogd` binds the socket and appends to the log file. Flags: `-s`
+`tetrislogd` binds the socket and appends to the log file. Flags: `-s`
 socket path, `-f` log file (`-` for stdout), `-l` minimum level, `-e` mirror to
 stderr, `-h` help. `SIGHUP` rotates.
 
@@ -228,14 +324,26 @@ quoting, and a round trip through a real `PipeRunner` child; the round-trip
 cases are skipped when java or the jar is missing).
 
 Two harnesses sit outside `make test` because they need a live server or a
-terminal: `bin/test_client` (protocol integration, needs a running
-`bin/tetrisd` and real certificates) and `make gui`, which builds the renderer
-harnesses — hand-built board fixtures, a scripted playthrough, and a
-manual-gravity keyboard harness.
+terminal: `test_client` (protocol integration, needs a running `tetrisd` and
+real certificates) and `make gui`, which builds the renderer harnesses -
+hand-built board fixtures, a scripted playthrough, and a manual-gravity
+keyboard harness.
+
+They build into `bin/`, so once `make gui` has run they are on the shell's
+`PATH` like everything else:
+
+```
+test_gameui              # playable local game, no server, no crypto
+test_render_input        # manual gravity: 't' ticks, fixed seed
+test_render_fixtures     # renderer against hand-built board states
+```
+
+`test_gameui` is the quickest way to play: it links the real rules engine and
+the real renderer, with no network and no handshake in the way.
 
 ## Dspawn2
 
-`bin/dspawn2` daemonises a tetriSH program without leaving the project root.
+`dspawn2` daemonises a tetriSH program without leaving the project root.
 
 ### Why not `dspawn`
 
@@ -245,17 +353,17 @@ The `chdir` is where it stops working here.
 Every path tetriSH uses is relative to the project root, so a daemon started
 from `/` looks for all of them under `/` and finds nothing:
 
-| path                       | resolves to (correct)     | resolves to after `chdir("/")` |
-| -------------------------- | ------------------------- | ------------------------------ |
-| `.tetrishrc`               | `<project>/.tetrishrc`    | `/.tetrishrc`, so no config    |
-| `var/run/tetrislogd.sock`  | `<project>/var/run/...`   | `/var/run/...`, permission denied |
-| `var/log/tetrisd.log`      | `<project>/var/log/...`   | `/var/log/...`                 |
-| `var/db_log/catalog.txt`   | `<project>/var/db_log/...`| `/var/db_log/...`              |
-| `db/dist/simpledb.jar`     | `<project>/db/dist/...`   | `/db/dist/...`, JVM cannot start |
+| path                      | resolves to (correct)      | resolves to after `chdir("/")`    |
+| ------------------------- | -------------------------- | --------------------------------- |
+| `.tetrishrc`              | `<project>/.tetrishrc`     | `/.tetrishrc`, so no config       |
+| `var/run/tetrislogd.sock` | `<project>/var/run/...`    | `/var/run/...`, permission denied |
+| `var/log/tetrisd.log`     | `<project>/var/log/...`    | `/var/log/...`                    |
+| `var/db_log/catalog.txt`  | `<project>/var/db_log/...` | `/var/db_log/...`                 |
+| `db/dist/simpledb.jar`    | `<project>/db/dist/...`    | `/db/dist/...`, JVM cannot start  |
 
 The failure is silent, which is what makes it expensive.
 `dspawn` points stderr at `/dev/null` and its parent has already exited
-successfully, so `dspawn bin/tetrislogd` returns 0, prints nothing, and leaves
+successfully, so `dspawn tetrislogd` returns 0, prints nothing, and leaves
 no process running.
 `session.c` already works around the same `chdir` by routing its paths through
 `TETRISD_ROOT`; `dspawn2` removes the need for that workaround rather than
@@ -266,12 +374,12 @@ adding another one.
 `dspawn2.c` is `dspawn.c` with four changes, each marked `CHANGE` in the
 source so the two files can be read side by side:
 
-| Problem in `dspawn`                                     | `dspawn2` instead                                                                             |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `chdir("/")` breaks every relative path                 | Never chdirs, so the daemon inherits the project root                                          |
-| stderr to `/dev/null`, so errors vanish                 | fd 1 and 2 are opened on `var/log/<name>.err`                                                   |
-| No pid anywhere, because the second fork hides it       | The daemon writes its own `var/run/<name>.pid` before exec, since `getpid()` survives exec     |
-| `umask(0)` leaves created files world-writable          | Leaves umask alone: logs and databases are not meant to be world-writable                      |
+| Problem in `dspawn`                               | `dspawn2` instead                                                                          |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `chdir("/")` breaks every relative path           | Never chdirs, so the daemon inherits the project root                                      |
+| stderr to `/dev/null`, so errors vanish           | fd 1 and 2 are opened on `var/log/<name>.err`                                              |
+| No pid anywhere, because the second fork hides it | The daemon writes its own `var/run/<name>.pid` before exec, since `getpid()` survives exec |
+| `umask(0)` leaves created files world-writable    | Leaves umask alone: logs and databases are not meant to be world-writable                  |
 
 Everything else is untouched: same double fork, same `setsid`, same fd-closing
 loop, same `execvp` at the end of `main`.
@@ -285,15 +393,20 @@ why any daemon using `libtetrisdb` should be started through `dspawn2`.
 
 ### Usage
 
-The command line is `dspawn`'s, unchanged:
+The command line is `dspawn`'s, unchanged. From the `tetrish` prompt:
+
+```
+dspawn2 tetrislogd -d var/db_log
+```
 
 ```sh
-./bin/dspawn2 bin/tetrislogd -d var/db_log # run in the background
 kill $(cat var/run/tetrislogd.pid)         # stop it
 ```
 
-The pidfile and error log are named after the program, so `bin/tetrislogd`
+The pidfile and error log are named after the program, so `tetrislogd`
 gets `var/run/tetrislogd.pid` and `var/log/tetrislogd.err`.
+A path argument is stripped to its last component, so `bin/tetrislogd` and
+bare `tetrislogd` produce the same two filenames.
 Plain `kill` sends `SIGTERM`, which is what you want: the clean shutdown path
 is what drains pending work and lets a child database flush its pages.
 Never `kill -9` a daemon that owns a table.
@@ -302,8 +415,8 @@ A second `dspawn2` on a daemon that is already up is refused. A pidfile left
 behind by a dead process is treated as stale, not as a conflict, so a restart
 after a crash just works.
 
-One limit worth stating: `dspawn2` prevents a second copy of the *same*
-daemon, not two *different* daemons writing the same table. Disjoint table
+One limit worth stating: `dspawn2` prevents a second copy of the _same_
+daemon, not two _different_ daemons writing the same table. Disjoint table
 ownership is a design rule (see `db/docs/c-daemon-integration.md`), and no
 program enforces it.
 
@@ -311,7 +424,7 @@ program enforces it.
 
 ## Logger
 
-`bin/tetrislogd` collects every record and writes it to two places: the log
+`tetrislogd` collects every record and writes it to two places: the log
 file, and optionally a SimpleDB table. The file is the source of truth. It is
 written first and synchronously, so a database that is off, unreachable or
 wedged changes nothing about it.
@@ -326,22 +439,22 @@ Adding logging or a database to another process is documented separately, in
 
 Table `log`, created on first run:
 
-| column   | type            | holds                                     |
-| -------- | --------------- | ----------------------------------------- |
-| `id`     | int             | sequence, continued across restarts       |
-| `pid`    | int             | sender's pid, as claimed by the sender    |
-| `ts`     | int             | epoch seconds (SimpleDB has no date type) |
-| `status` | string          | `INFO`, `WARN`, `ERROR`, `DEBUG`          |
-| `msg`    | string (128)    | record text, truncated                    |
+| column   | type         | holds                                     |
+| -------- | ------------ | ----------------------------------------- |
+| `id`     | int          | sequence, continued across restarts       |
+| `pid`    | int          | sender's pid, as claimed by the sender    |
+| `ts`     | int          | epoch seconds (SimpleDB has no date type) |
+| `status` | string       | `INFO`, `WARN`, `ERROR`, `DEBUG`          |
+| `msg`    | string (128) | record text, truncated                    |
 
 ### Flow 1: startup
 
 ```
-bin/dspawn2 bin/tetrislogd -d var/db_log        src/tetrish/system_programs/dspawn2.c
+dspawn2 tetrislogd -d var/db_log                src/tetrish/system_programs/dspawn2.c
   spawn_daemon()                                fork, setsid, fork; no chdir("/")
     fd 0 -> /dev/null, fd 1,2 -> var/log/tetrislogd.err
     write var/run/tetrislogd.pid                getpid() survives the exec below
-  execvp("bin/tetrislogd", ...)
+  execvp("tetrislogd", ...)                     resolved through the PATH tetrish exported
 
 main()                                          src/tetrislogd/main.c
   tdb_opts_default(&opts.db)                    src/libtetrisdb/schema.c   built-in defaults

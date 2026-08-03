@@ -23,7 +23,8 @@
  */
 
 typedef enum {
-    RC_LINE_EMPTY,    /* blank or whitespace-only */
+    RC_LINE_EMPTY,    /* blank, whitespace-only, a '#' comment, or a
+                         "key = value" directive owned by another reader */
     RC_LINE_PATH,     /* starts with literal "PATH=" */
     RC_LINE_COMMAND   /* anything else, after trimming leading whitespace */
 } rc_line_type_t;
@@ -40,6 +41,12 @@ typedef enum {
  *
  * A line that starts with "PATH" but does NOT contain "=" immediately
  * after (for example "PATHETIC") is RC_LINE_COMMAND, not RC_LINE_PATH.
+ *
+ * .tetrishrc is shared with libcommon's rc_load() and tetrislogd's config
+ * loader, so a "key = value" line whose key is a single bare token is
+ * classified RC_LINE_EMPTY: it belongs to another reader and the shell must
+ * not try to run it. A command containing '=' is unaffected, because its
+ * pre-'=' text spans a space ("setenv FOO=bar" stays RC_LINE_COMMAND).
  */
 rc_line_type_t classify_rc_line(const char *line, const char **value);
 
