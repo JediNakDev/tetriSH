@@ -163,3 +163,7 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd
 	./$(BIN_DIR)/test_db
+
+.PHONY: start
+start: clean all
+	./tetrish
