@@ -1,4 +1,4 @@
-#include "libtui/tui.h"
+#include "libtetrisui/tetrisui.h"
 
 #include <ncurses.h>
 #include <string.h>
@@ -7,7 +7,7 @@ static char g_app[32] = "";
 static char g_actor[64] = "(not logged in)";
 static char g_state[32] = "";
 
-void tui_init(void)
+void tetrisui_init(void)
 {
     initscr();
     cbreak();
@@ -37,12 +37,12 @@ void tui_init(void)
     }
 }
 
-void tui_shutdown(void)
+void tetrisui_shutdown(void)
 {
     endwin();
 }
 
-void tui_set_status(const char *app, const char *actor, const char *state)
+void tetrisui_set_status(const char *app, const char *actor, const char *state)
 {
     if (app)
         strncpy(g_app, app, sizeof(g_app) - 1);
@@ -52,7 +52,7 @@ void tui_set_status(const char *app, const char *actor, const char *state)
         strncpy(g_state, state, sizeof(g_state) - 1);
 }
 
-void tui_draw_status_bar(const char *hint)
+void tetrisui_draw_status_bar(const char *hint)
 {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
@@ -87,13 +87,13 @@ static WINDOW *frame_win(const char *title, int height, int width, int starty,
     return win;
 }
 
-int tui_menu(const char *title, const char *items[], int count,
+int tetrisui_menu(const char *title, const char *items[], int count,
              const char *hint)
 {
     /* count == 0 would make the wrap-around arithmetic below compute
-     * (sel - 1 + 0) % 0 -> SIGFPE. count > TUI_MAX_ITEMS means the caller's
+     * (sel - 1 + 0) % 0 -> SIGFPE. count > TETRISUI_MAX_ITEMS means the caller's
      * array is smaller than it claims, so refuse rather than read past it. */
-    if (count <= 0 || count > TUI_MAX_ITEMS)
+    if (count <= 0 || count > TETRISUI_MAX_ITEMS)
         return -1;
 
     int rows, cols;
@@ -119,7 +119,7 @@ int tui_menu(const char *title, const char *items[], int count,
             if (i == sel)
                 wattroff(win, A_REVERSE);
         }
-        tui_draw_status_bar(hint ? hint : "Up/Down move  Enter select  q back");
+        tetrisui_draw_status_bar(hint ? hint : "Up/Down move  Enter select  q back");
         wrefresh(win);
         refresh();
         ch = wgetch(win);
@@ -135,7 +135,7 @@ int tui_menu(const char *title, const char *items[], int count,
     return sel;
 }
 
-int tui_input(const char *title, const char *prompt, char *out, int out_len)
+int tetrisui_input(const char *title, const char *prompt, char *out, int out_len)
 {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
@@ -150,7 +150,7 @@ int tui_input(const char *title, const char *prompt, char *out, int out_len)
     mvwprintw(win, 2, 2, "%s", prompt);
 
     curs_set(1);
-    char buf[TUI_FIELD_LEN];
+    char buf[TETRISUI_FIELD_LEN];
     memset(buf, 0, sizeof(buf));
     int max =
         out_len - 1 < (int)sizeof(buf) - 1 ? out_len - 1 : (int)sizeof(buf) - 1;
@@ -158,7 +158,7 @@ int tui_input(const char *title, const char *prompt, char *out, int out_len)
     for (;;)
     {
         mvwprintw(win, 3, 2, "%-*s", width - 4, buf);
-        tui_draw_status_bar("Enter submit  Esc cancel");
+        tetrisui_draw_status_bar("Enter submit  Esc cancel");
         wmove(win, 3, 2 + (int)strlen(buf));
         wrefresh(win);
         int ch = wgetch(win);
@@ -195,11 +195,11 @@ int tui_input(const char *title, const char *prompt, char *out, int out_len)
     return 0;
 }
 
-int tui_form(const char *title, const char *labels[],
-             char values[][TUI_FIELD_LEN], int count)
+int tetrisui_form(const char *title, const char *labels[],
+             char values[][TETRISUI_FIELD_LEN], int count)
 {
-    if (count <= 0 || count > TUI_MAX_FIELDS)
-        return -1; /* see tui_menu */
+    if (count <= 0 || count > TETRISUI_MAX_FIELDS)
+        return -1; /* see tetrisui_menu */
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
     int width = cols - 6 > 60 ? cols - 6 : 60;
@@ -232,7 +232,7 @@ int tui_form(const char *title, const char *labels[],
             if (i == field)
                 wattroff(win, A_REVERSE);
         }
-        tui_draw_status_bar("Tab/Down next field  Enter submit  Esc cancel");
+        tetrisui_draw_status_bar("Tab/Down next field  Enter submit  Esc cancel");
         wmove(win, field * 2 + 3, 2 + (int)strlen(values[field]));
         wrefresh(win);
         refresh();
@@ -264,7 +264,7 @@ int tui_form(const char *title, const char *labels[],
         if (ch >= 32 && ch < 127)
         {
             int len = (int)strlen(values[field]);
-            if (len < TUI_FIELD_LEN - 1)
+            if (len < TETRISUI_FIELD_LEN - 1)
             {
                 values[field][len] = (char)ch;
                 values[field][len + 1] = '\0';
@@ -276,7 +276,7 @@ int tui_form(const char *title, const char *labels[],
     return cancelled ? -1 : 0;
 }
 
-int tui_confirm(const char *title, const char *question)
+int tetrisui_confirm(const char *title, const char *question)
 {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
@@ -305,7 +305,7 @@ int tui_confirm(const char *title, const char *question)
         wattron(win, sel == 1 ? A_REVERSE : A_NORMAL);
         mvwprintw(win, 4, 12, "%s", no);
         wattroff(win, sel == 1 ? A_REVERSE : A_NORMAL);
-        tui_draw_status_bar("Left/Right choose  Enter confirm");
+        tetrisui_draw_status_bar("Left/Right choose  Enter confirm");
         wrefresh(win);
         refresh();
         ch = wgetch(win);
@@ -325,7 +325,7 @@ int tui_confirm(const char *title, const char *question)
     return sel == 0 ? 1 : 0;
 }
 
-void tui_message(const char *title, const char *lines[], int line_count)
+void tetrisui_message(const char *title, const char *lines[], int line_count)
 {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
@@ -340,14 +340,14 @@ void tui_message(const char *title, const char *lines[], int line_count)
     {
         mvwprintw(win, i + 2, 2, "%.*s", width - 4, lines[i]);
     }
-    tui_draw_status_bar("Press any key to continue");
+    tetrisui_draw_status_bar("Press any key to continue");
     wrefresh(win);
     refresh();
     wgetch(win);
     delwin(win);
 }
 
-void tui_list_view(const char *title, const char *lines[], int line_count)
+void tetrisui_list_view(const char *title, const char *lines[], int line_count)
 {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
@@ -372,7 +372,7 @@ void tui_list_view(const char *title, const char *lines[], int line_count)
             if (idx < line_count)
                 mvwprintw(win, row + 2, 2, "%.*s", width - 4, lines[idx]);
         }
-        tui_draw_status_bar("Up/Down scroll  q/Enter back");
+        tetrisui_draw_status_bar("Up/Down scroll  q/Enter back");
         wrefresh(win);
         refresh();
         ch = wgetch(win);
@@ -385,7 +385,7 @@ void tui_list_view(const char *title, const char *lines[], int line_count)
     delwin(win);
 }
 
-void tui_progress(const char *title, const char *steps[], int step_count)
+void tetrisui_progress(const char *title, const char *steps[], int step_count)
 {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
@@ -410,7 +410,7 @@ void tui_progress(const char *title, const char *steps[], int step_count)
 
 /* --- Real progress -------------------------------------------------------
  *
- * tui_progress above is scripted: it prints OK for every step no matter what
+ * tetrisui_progress above is scripted: it prints OK for every step no matter what
  * happened. That is fine for a mock, and wrong for anything that can fail. The
  * tetrissh handshake can fail (SESSION_ERR_AUTH on a forged or expired cert),
  * so tetrisu drives this version instead and reports what actually occurred.
@@ -424,7 +424,7 @@ static WINDOW *g_prog_win;
 static const char **g_prog_steps;
 static int g_prog_count;
 
-void tui_progress_begin(const char *title, const char *steps[], int step_count)
+void tetrisui_progress_begin(const char *title, const char *steps[], int step_count)
 {
     if (step_count <= 0)
         return;
@@ -446,12 +446,12 @@ void tui_progress_begin(const char *title, const char *steps[], int step_count)
         mvwprintw(g_prog_win, i + 2, 2, "%-*.*s ...", width - 10, width - 10,
                   steps[i]);
     }
-    tui_draw_status_bar("working...");
+    tetrisui_draw_status_bar("working...");
     wrefresh(g_prog_win);
     refresh();
 }
 
-void tui_progress_step(int index, int ok)
+void tetrisui_progress_step(int index, int ok)
 {
     if (!g_prog_win || index < 0 || index >= g_prog_count)
         return;
@@ -466,7 +466,7 @@ void tui_progress_step(int index, int ok)
     refresh();
 }
 
-void tui_progress_end(void)
+void tetrisui_progress_end(void)
 {
     if (!g_prog_win)
         return;

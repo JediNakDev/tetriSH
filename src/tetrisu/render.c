@@ -73,9 +73,9 @@ enum
 /*
  * Set up the colour pairs once (start_color must run after initscr).
  *
- * tui_init() already does this for the real client; it is repeated here so the
+ * tetrisui_init() already does this for the real client; it is repeated here so the
  * standalone harnesses (tests/test_render_*.c, test_gameui.c), which call
- * initscr() themselves and never touch libtui, still get a palette.
+ * initscr() themselves and never touch libtetrisui, still get a palette.
  *
  * use_default_colors() has to be re-asserted after start_color(), because
  * start_color() resets pair 0 to an explicit white-on-black - and pair 0 is

@@ -1,15 +1,15 @@
 /*
- * tui_demo.c - standalone GUI test for the tetrisu renderer.
+ * test_gameui.c - standalone GUI test for the tetrisu renderer.
  *
  * No networking: it drives libtetrisbrain locally (single-player) and feeds
  * each frame's GameState to render_game(). Lets you eyeball the board, colours,
  * active piece, NEXT/HOLD panels and score - and doubles as a playable demo.
  *
  * Build (links only the renderer + the brain + ncurses, no tetrissh/htttp):
- *   gcc -Wall -Wextra -Iinclude tests/tui_demo.c src/tetrisu/render.c \
- *       src/libtetrisbrain/*.c -lncurses -o bin/tui_demo
+ *   gcc -Wall -Wextra -Iinclude tests/test_gameui.c src/tetrisu/render.c \
+ *       src/libtetrisbrain/*.c -lncurses -o bin/test_gameui
  * Run:
- *   ./bin/tui_demo        (a/d or arrows move, z/up rotate, s/down soft,
+ *   ./bin/test_gameui     (a/d or arrows move, z/up rotate, s/down soft,
  *                          space hard drop, c hold, q quit)
  *
  * Author: Phatsakorn Ukanchanakitti

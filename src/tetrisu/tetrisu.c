@@ -27,7 +27,7 @@
 #include "tetrisu/game_screen.h"
 #include "tetrisu/mock.h"
 #include "tetrisu/screens.h"
-#include "libtui/tui.h"
+#include "libtetrisui/tetrisui.h"
 
 #define DEFAULT_HOST "127.0.0.1"
 #define DEFAULT_PORT 5555
@@ -120,13 +120,13 @@ int main(int argc, char **argv)
     Client c;
     memset(&c, 0, sizeof c);
 
-    tui_init();
+    tetrisui_init();
 
     ScreenResult r;
     if (mock)
     {
         client_mock_init(&c);
-        tui_set_status("tetrisu", "(mock)", client_phase_str(c.phase));
+        tetrisui_set_status("tetrisu", "(mock)", client_phase_str(c.phase));
         r = SCR_OK;
     }
     else
@@ -200,7 +200,7 @@ int main(int argc, char **argv)
                 char who[64];
                 snprintf(who, sizeof who, "Player %d wins.", c.last_winner);
                 const char *lines[] = {who, "", "Back to the room."};
-                tui_message("Round over", lines, 3);
+                tetrisui_message("Round over", lines, 3);
                 /* Clear it, or the next round shows this round's winner if
                  * that round's UPD_RESULT goes missing. */
                 c.last_winner = -1;
@@ -225,7 +225,7 @@ int main(int argc, char **argv)
 
     ScreenResult final = r;
     client_disconnect(&c);
-    tui_shutdown();
+    tetrisui_shutdown();
 
     /* Printed after endwin() so it survives on the real terminal. frames_seen
      * is the quickest proof that the push path actually ran. */

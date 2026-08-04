@@ -15,7 +15,7 @@
  * (client_service) instead of being reimplemented here.
  *
  * Assumes ncurses is already initialised (initscr / keypad / noecho) by the
- * entry point's tui_init.
+ * entry point's tetrisui_init.
  *
  * Author: Phatsakorn Ukanchanakitti
  */

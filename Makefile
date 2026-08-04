@@ -25,7 +25,7 @@ LIB_DIR := lib
 HEADERS := $(shell find include -name '*.h' 2>/dev/null)
 
 LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a \
-        $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(LIB_DIR)/libtui.a
+        $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(LIB_DIR)/libtetrisui.a
 
 # tetrish system programs (sys, ...) compiled as standalone binaries, PA1-style.
 TETRISH_LIB_SRCS := $(wildcard src/tetrish/lib/*.c)
@@ -46,14 +46,14 @@ LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
 LIBTETRISDB_SRCS    := $(wildcard src/libtetrisdb/*.c)
 LIBCOMMON_SRCS      := $(wildcard src/libcommon/*.c)
-LIBTUI_SRCS         := $(wildcard src/libtui/*.c)
+LIBTETRISUI_SRCS         := $(wildcard src/libtetrisui/*.c)
 
 LIBTETRISSH_OBJS    := $(LIBTETRISSH_SRCS:.c=.o)
 LIBHTTTP_OBJS       := $(LIBHTTTP_SRCS:.c=.o)
 LIBTETRISBRAIN_OBJS := $(LIBTETRISBRAIN_SRCS:.c=.o)
 LIBTETRISDB_OBJS    := $(LIBTETRISDB_SRCS:.c=.o)
 LIBCOMMON_OBJS      := $(LIBCOMMON_SRCS:.c=.o)
-LIBTUI_OBJS         := $(LIBTUI_SRCS:.c=.o)
+LIBTETRISUI_OBJS         := $(LIBTETRISUI_SRCS:.c=.o)
 
 # Pattern rule: compile .c -> .o
 %.o: %.c $(HEADERS)
@@ -74,7 +74,7 @@ $(LIB_DIR)/libtetrisdb.a: $(LIBTETRISDB_OBJS)
 $(LIB_DIR)/libcommon.a: $(LIBCOMMON_OBJS)
 	ar rcs $@ $^
 
-$(LIB_DIR)/libtui.a: $(LIBTUI_OBJS)
+$(LIB_DIR)/libtetrisui.a: $(LIBTETRISUI_OBJS)
 	ar rcs $@ $^
 
 # === Binaries ===
@@ -100,9 +100,9 @@ $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS) $(HEADERS)
 $(BIN_DIR)/tetrisctl: $(wildcard src/tetrisctl/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-# tetrisu is the only binary that draws, so -ltui/-lncurses are scoped here
+# tetrisu is the only binary that draws, so -ltetrisui/-lncurses are scoped here
 # rather than added to the global LDLIBS.
-$(BIN_DIR)/tetrisu: LDLIBS += -ltui -lncurses
+$(BIN_DIR)/tetrisu: LDLIBS += -ltetrisui -lncurses
 $(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 

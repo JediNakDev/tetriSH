@@ -9,7 +9,7 @@
  *
  * Two flavours of screen live here, and the difference matters:
  *
- *   - BLOCKING screens (connect, main menu, join). They use libtui's modal
+ *   - BLOCKING screens (connect, main menu, join). They use libtetrisui's modal
  *     widgets and sit in wgetch(). Safe because the server cannot send us
  *     anything before we join a room: every push path in tetrisd requires
  *     either room membership or SESSION_PLAYING.
@@ -17,7 +17,7 @@
  *   - The WAIT screen. Once JOIN is sent the server may push at any moment,
  *     and for a non-owner the arrival of UPD_GAME is the ONLY notification
  *     that the game began. It therefore runs its own poll() loop with ncurses
- *     in nodelay mode and must not call any libtui modal.
+ *     in nodelay mode and must not call any libtetrisui modal.
  */
 
 #include "tetrisu/client.h"
@@ -36,8 +36,8 @@ typedef enum
 /*
  * Connect + handshake, with a real progress panel. host/port are seeded from
  * the command line and editable. On SESSION_ERR_AUTH the message distinguishes
- * a rejected certificate from an unreachable server - the reason libtui gained
- * tui_progress_step().
+ * a rejected certificate from an unreachable server - the reason libtetrisui gained
+ * tetrisui_progress_step().
  */
 ScreenResult screen_connect(Client *c, const char *host, int port,
                             const char *ca_path);

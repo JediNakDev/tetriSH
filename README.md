@@ -29,7 +29,7 @@ sent; they never simulate the board.
 | `libtetrisbrain` | Rules engine: collision, locking, line clears, scoring, deterministic piece stream. No I/O, no clock. | libcommon     |
 | `libhtttp`       | HTTTP grammar — parse and serialize, both directions                                                  | **libc only** |
 | `libtetrissh`    | Encrypted session: RSA-PSS + X.509 handshake, AES/HMAC framing                                        | OpenSSL       |
-| `libtui`         | ncurses widgets — menus, forms, modals, progress                                                      | ncurses       |
+| `libtetrisui`   | ncurses widgets — menus, forms, modals, progress                                                      | ncurses       |
 | `libtetrisdb`    | SimpleDB access: a `PipeRunner` child, a bounded queue, one worker thread                             | pthreads      |
 
 `libhtttp` and `libtetrissh` have no compile-time or link-time dependency on
@@ -51,7 +51,7 @@ Use WSL2 if you need it there.
 | `clang` or `gcc` | Everything. The Makefile defaults to `cc`.                |
 | `make`           | The build itself.                                         |
 | OpenSSL 3        | `libtetrissh`: the handshake and the AES/HMAC framing.    |
-| ncurses          | `bin/tetrisu` and `libtui`: the lobby and board renderer. |
+| ncurses          | `bin/tetrisu` and `libtetrisui`: board and lobby UI.      |
 | `java`           | Database                                                  |
 
 macOS:
@@ -292,7 +292,7 @@ include/            public headers, one directory per library
   libtetrisbrain/     tetrisbrain.h, action.h, board.h, piece.h, rng.h
   libhtttp/           htttp.h
   libtetrissh/        tetrissh.h
-  libtui/             tui.h
+  libtetrisui/        tetrisui.h
   tetrisd/            tetrisd.h, adminmsg.h, room.h, session.h
   tetrisu/            client.h, screens.h, game_screen.h, render.h, mock.h
 src/                implementations, mirroring include/
