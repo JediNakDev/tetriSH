@@ -18,6 +18,7 @@
 #include <sys/wait.h>
 #include <sys/types.h>
 #include <netinet/in.h>
+#include <limits.h>   /* PATH_MAX */
 
 #include "tetrisd/tetrisd.h"
 #include "tetrisd/adminmsg.h"
@@ -25,7 +26,16 @@
 
 #define TETRISD_PORT   5555            /* TODO: read from .tetrishrc */
 #define LISTEN_BACKLOG 16
-#define SESSION_BIN    "bin/session"   /* exec'd per client; path is cwd-relative */
+
+/*
+ * Absolute path to the session binary, resolved once at startup by
+ * resolve_root(). It CANNOT be a cwd-relative literal: bin/dspawn daemonises
+ * us with chdir("/") and stderr on /dev/null, so "bin/session" became
+ * "/bin/session", every exec failed, and the only evidence - "execl session:
+ * No such file or directory" - went straight to the bit bucket. The client
+ * just saw a socket that accepted and then did nothing.
+ */
+static char g_session_bin[PATH_MAX];
 /* MAX_SESSIONS / MAX_ROOMS / MAX_ROOM_MEMBERS come from tetrisd.h */
 
 /* One new session, announced by the listener thread to the admin thread. */
@@ -121,9 +131,10 @@ static void *listener_thread(void *arg) {
             char client_buf[16], admin_buf[16];
             snprintf(client_buf, sizeof client_buf, "%d", cfd);
             snprintf(admin_buf, sizeof admin_buf, "%d", sv[1]);
-            execl(SESSION_BIN, "session", client_buf, admin_buf, (char *)NULL);
+            execl(g_session_bin, "session", client_buf, admin_buf, (char *)NULL);
 
-            perror("execl session");   /* only reached if exec failed */
+            fprintf(stderr, "tetrisd: exec %s: %s\n",
+                    g_session_bin, strerror(errno));
             _exit(1);
         }
 
@@ -218,9 +229,52 @@ static void *admin_thread(void *arg) {
 /* entry point                                                         */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Work out where tetriSH is installed, and make every later path absolute.
+ *
+ * Order of preference:
+ *   1. $TETRISD_ROOT, if the caller set it - an explicit override always wins.
+ *   2. The directory above our own executable. We live at <root>/bin/tetrisd,
+ *      so /proc/self/exe gives the answer no matter what the cwd is. This is
+ *      what makes `dspawn tetrisd` work without the caller knowing anything.
+ *   3. ".", for a plain run from the repo root.
+ *
+ * The result is exported back into the environment so the forked session
+ * inherits it and resolves auth/private_key.pem the same way (see session.c).
+ */
+static void resolve_root(void) {
+    /* Sized below PATH_MAX so appending "/bin/session" cannot truncate. */
+    char root[PATH_MAX - 32];
+    const char *env = getenv("TETRISD_ROOT");
+
+    if (env != NULL && env[0] != '\0') {
+        snprintf(root, sizeof root, "%s", env);
+    } else {
+        char exe[PATH_MAX - 32];
+        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        if (n > 0) {
+            exe[n] = '\0';
+            /* strip "/tetrisd", then strip "/bin" */
+            char *slash = strrchr(exe, '/');
+            if (slash) *slash = '\0';
+            slash = strrchr(exe, '/');
+            if (slash) *slash = '\0';
+            snprintf(root, sizeof root, "%s", exe[0] ? exe : "/");
+        } else {
+            snprintf(root, sizeof root, ".");
+        }
+        /* Children need it too, and only we know what we worked out. */
+        setenv("TETRISD_ROOT", root, 1);
+    }
+
+    snprintf(g_session_bin, sizeof g_session_bin, "%s/bin/session", root);
+}
+
 int main(void) {
     /* Writing to a socket whose peer already died must not kill us. */
     signal(SIGPIPE, SIG_IGN);
+
+    resolve_root();
 
     if (pipe(g_notify) < 0) {
         perror("pipe");
