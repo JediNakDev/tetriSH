@@ -106,11 +106,62 @@ static int recv_msg(const Sess *s, AdminMsg *m, int ms) {
     return read(s->tx, m, sizeof *m) == (ssize_t)sizeof *m ? 0 : -1;
 }
 
+/*
+ * Read until a message of type `want` arrives, discarding others.
+ *
+ * The scoreboard is broadcast to the whole room whenever a score or the
+ * membership changes, so ADMIN_STANDINGS now turns up between almost any two
+ * messages a test cares about. Filtering here keeps each case asserting the
+ * one thing it is about, instead of every case having to know the exact
+ * message stream of every feature added since.
+ */
+static int recv_type(const Sess *s, AdminMsg *m, AdminMsgType want, int ms) {
+    for (;;) {
+        if (recv_msg(s, m, ms) != 0) return -1;
+        if (m->type == want) return 0;
+    }
+}
+
+/*
+ * Read every pending message and keep the LAST one of type `want`.
+ *
+ * The scoreboard is a state broadcast, not an event: each score report
+ * republishes the whole board, so after three reports there are three
+ * standings messages queued and only the newest describes the room now.
+ * recv_type would hand back the first - the board as it looked one report in -
+ * which is a real trap when asserting on ranking.
+ */
+static int recv_latest(const Sess *s, AdminMsg *m, AdminMsgType want, int ms) {
+    AdminMsg cur;
+    int found = -1;
+    while (recv_msg(s, &cur, ms) == 0) {
+        if (cur.type == want) { *m = cur; found = 0; }
+        ms = 40;   /* first read may wait; later ones only drain what is there */
+    }
+    return found;
+}
+
 /* Nothing waiting. Asserts the negative half of "everyone EXCEPT the sender"
  * and "owner only", which is most of what those rules actually mean. */
 static int quiet(const Sess *s) {
     struct pollfd p = { .fd = s->tx, .events = POLLIN, .revents = 0 };
     return poll(&p, 1, 60) == 0;
+}
+
+/*
+ * Nothing waiting except scoreboard updates.
+ *
+ * "This player was not told about X" is still the property under test, but a
+ * standings broadcast is not a notification about X - every member gets one
+ * whenever anyone's score or the roster changes, by design. Tests that mean
+ * "no reply to my command" use this; tests that mean "absolutely silent" keep
+ * quiet().
+ */
+static int quiet_but_standings(const Sess *s) {
+    AdminMsg m;
+    while (recv_msg(s, &m, 60) == 0)
+        if (m.type != ADMIN_STANDINGS) return 0;
+    return 1;
 }
 
 static void drain(const Sess *s) {
@@ -131,7 +182,7 @@ static int join(Sess *s, pid_t pid, int room) {
     if (sess_open(s, pid) != 0) return -1;
     op(s, ADMIN_JOIN, room, 0, 0);
     AdminMsg m;
-    if (recv_msg(s, &m, 200) != 0) return -1;
+    if (recv_type(s, &m, ADMIN_SESSION, 200) != 0) return -1;
     return m.session.room_id;
 }
 
@@ -142,7 +193,7 @@ static int t_join_new_room_owns_it(void) {
     op(&a, ADMIN_JOIN, 0, 0, 0);
 
     AdminMsg m;
-    CHECK(recv_msg(&a, &m, 200) == 0, "expected a reply to JOIN");
+    CHECK(recv_type(&a, &m, ADMIN_SESSION, 200) == 0, "expected a reply to JOIN");
     CHECK(m.type == ADMIN_SESSION,    "reply should be ADMIN_SESSION");
     CHECK(m.session.room_id > 0,      "should have been given a real room id");
     CHECK(m.session.is_owner,         "first member must own the room");
@@ -160,11 +211,24 @@ static int t_join_second_is_not_owner(void) {
     CHECK(sess_open(&b, 102) == 0, "socketpair b");
 
     op(&b, ADMIN_JOIN, room, 0, 0);
-    AdminMsg mb; CHECK(recv_msg(&b, &mb, 200) == 0, "b reply");
+    AdminMsg mb; CHECK(recv_type(&b, &mb, ADMIN_SESSION, 200) == 0, "b reply");
     CHECK(mb.session.room_id == room, "b should join the same room");
     CHECK(!mb.session.is_owner,       "second member must not own the room");
     CHECK(mb.session.player_id == 1,  "second member should be player 1");
-    CHECK(quiet(&a), "a should not be notified about b joining");
+    /*
+     * a must be told too. This is the whole point of the roster broadcast:
+     * the people ALREADY in the room are the ones who need to see the new
+     * arrival, and they are exactly who a single send_session would miss.
+     */
+    AdminMsg ma;
+    CHECK(recv_latest(&a, &ma, ADMIN_SESSION, 200) == 0,
+          "a should be told that b joined");
+    CHECK(ma.session.roster_count == 2, "a's roster should now list both");
+    CHECK(ma.session.roster[0].player_id == 0, "roster is in join order");
+    CHECK(ma.session.roster[1].player_id == 1, "roster is in join order");
+    CHECK(ma.session.roster[0].is_owner,  "a is the owner");
+    CHECK(!ma.session.roster[1].is_owner, "b is not");
+    CHECK(ma.session.is_owner,            "and a still knows it owns the room");
 
     sess_close(&a); sess_close(&b);
     return 0;
@@ -177,7 +241,7 @@ static int t_join_twice_refused(void) {
     op(&a, ADMIN_JOIN, 0, 0, 0);
 
     AdminMsg m;
-    CHECK(recv_msg(&a, &m, 200) == 0, "a second JOIN must get an answer");
+    CHECK(recv_type(&a, &m, ADMIN_REJECT, 200) == 0, "a second JOIN must get an answer");
     CHECK(m.type == ADMIN_REJECT,     "it should be refused, not accepted");
     CHECK(m.reason == REJECT_CONFLICT, "already in a room is a 409");
 
@@ -202,17 +266,18 @@ static int t_leave_promotes_new_owner(void) {
     Sess a, b;
     int room = join(&a, 110, 0);   CHECK(room > 0, "a join");
     CHECK(join(&b, 111, room) == room, "b join");
+    drain(&a); drain(&b);   /* the join broadcasts are not what this tests */
 
     op(&a, ADMIN_LEAVE, 0, 0, 0);
 
     AdminMsg gone;
-    CHECK(recv_msg(&a, &gone, 200) == 0, "leaver should be told");
+    CHECK(recv_type(&a, &gone, ADMIN_SESSION, 200) == 0, "leaver should be told");
     CHECK(gone.session.room_id == ROOM_NONE, "leaver must be out of the room");
     CHECK(gone.session.phase == SESSION_IDLE, "leaver should return to IDLE");
     CHECK(!gone.session.is_owner,             "leaver keeps no ownership");
 
     AdminMsg promo;
-    CHECK(recv_msg(&b, &promo, 200) == 0, "remaining member should be told");
+    CHECK(recv_type(&b, &promo, ADMIN_SESSION, 200) == 0, "remaining member should be told");
     CHECK(promo.type == ADMIN_SESSION, "promotion is an ADMIN_SESSION push");
     CHECK(promo.session.is_owner,      "b should have been promoted to owner");
 
@@ -224,7 +289,7 @@ static int t_leave_without_room_still_replies(void) {
     Sess a; CHECK(sess_open(&a, 112) == 0, "socketpair");
     op(&a, ADMIN_LEAVE, 0, 0, 0);
     AdminMsg m;
-    CHECK(recv_msg(&a, &m, 200) == 0, "LEAVE with no room should still reply");
+    CHECK(recv_type(&a, &m, ADMIN_SESSION, 200) == 0, "LEAVE with no room should still reply");
     CHECK(m.session.room_id == ROOM_NONE, "still in no room");
     sess_close(&a);
     return 0;
@@ -241,9 +306,9 @@ static int t_start_broadcasts_one_seed(void) {
     op(&a, ADMIN_START, 0, 0, 0);
 
     AdminMsg sa, sb, sc;
-    CHECK(recv_msg(&a, &sa, 200) == 0, "a should receive the seed");
-    CHECK(recv_msg(&b, &sb, 200) == 0, "b should receive the seed");
-    CHECK(recv_msg(&c, &sc, 200) == 0, "c should receive the seed");
+    CHECK(recv_type(&a, &sa, ADMIN_SEED, 200) == 0, "a should receive the seed");
+    CHECK(recv_type(&b, &sb, ADMIN_SEED, 200) == 0, "b should receive the seed");
+    CHECK(recv_type(&c, &sc, ADMIN_SEED, 200) == 0, "c should receive the seed");
     CHECK(sa.type == ADMIN_SEED && sb.type == ADMIN_SEED && sc.type == ADMIN_SEED,
           "start signal is ADMIN_SEED");
     CHECK(sa.seed == sb.seed && sb.seed == sc.seed,
@@ -257,14 +322,16 @@ static int t_start_owner_only(void) {
     Sess a, b;
     int room = join(&a, 123, 0);        CHECK(room > 0, "a join");
     CHECK(join(&b, 124, room) == room, "b join");
+    drain(&a); drain(&b);   /* the join broadcasts are not what this tests */
 
     op(&b, ADMIN_START, 0, 0, 0);       /* b is not the owner */
 
     AdminMsg m;
-    CHECK(recv_msg(&b, &m, 200) == 0, "a non-owner START must get an answer");
+    CHECK(recv_type(&b, &m, ADMIN_REJECT, 200) == 0, "a non-owner START must get an answer");
     CHECK(m.type == ADMIN_REJECT,     "it should be refused");
     CHECK(m.reason == REJECT_NOT_OWNER, "not being the owner is a 403");
-    CHECK(quiet(&a), "and it must not have started the room for anyone else");
+    CHECK(quiet_but_standings(&a),
+          "and it must not have started the room for anyone else");
 
     sess_close(&a); sess_close(&b);
     return 0;
@@ -273,12 +340,12 @@ static int t_start_owner_only(void) {
 static int t_start_twice_ignored(void) {
     Sess a; CHECK(join(&a, 125, 0) > 0, "join");
     op(&a, ADMIN_START, 0, 0, 0);
-    AdminMsg first; CHECK(recv_msg(&a, &first, 200) == 0, "first START seeds");
+    AdminMsg first; CHECK(recv_type(&a, &first, ADMIN_SEED, 200) == 0, "first START seeds");
     CHECK(first.type == ADMIN_SEED, "first START should seed the room");
 
     op(&a, ADMIN_START, 0, 0, 0);
     AdminMsg again;
-    CHECK(recv_msg(&a, &again, 200) == 0, "a second START must get an answer");
+    CHECK(recv_type(&a, &again, ADMIN_REJECT, 200) == 0, "a second START must get an answer");
     CHECK(again.type == ADMIN_REJECT, "it must not re-seed a running room");
     CHECK(again.reason == REJECT_CONFLICT, "already running is a 409");
     sess_close(&a);
@@ -297,11 +364,11 @@ static int t_garbage_skips_sender(void) {
     op(&a, ADMIN_GARBAGE, 0, 4, 0);
 
     AdminMsg gb, gc;
-    CHECK(recv_msg(&b, &gb, 200) == 0, "b should receive garbage");
-    CHECK(recv_msg(&c, &gc, 200) == 0, "c should receive garbage");
+    CHECK(recv_type(&b, &gb, ADMIN_RECV_GARBAGE, 200) == 0, "b should receive garbage");
+    CHECK(recv_type(&c, &gc, ADMIN_RECV_GARBAGE, 200) == 0, "c should receive garbage");
     CHECK(gb.type == ADMIN_RECV_GARBAGE, "type should be RECV_GARBAGE");
     CHECK(gb.lines == 4 && gc.lines == 4, "line count must survive the hop");
-    CHECK(quiet(&a), "the attacker must NOT receive its own garbage");
+    CHECK(quiet_but_standings(&a), "the attacker must NOT receive its own garbage");
 
     sess_close(&a); sess_close(&b); sess_close(&c);
     return 0;
@@ -313,9 +380,9 @@ static int t_garbage_nonpositive_dropped(void) {
     CHECK(join(&b, 134, room) == room, "b join");
 
     op(&a, ADMIN_GARBAGE, 0, 0, 0);
-    CHECK(quiet(&b), "0 lines of garbage must not be forwarded");
+    CHECK(quiet_but_standings(&b), "0 lines of garbage must not be forwarded");
     op(&a, ADMIN_GARBAGE, 0, -3, 0);
-    CHECK(quiet(&b), "negative garbage must not be forwarded");
+    CHECK(quiet_but_standings(&b), "negative garbage must not be forwarded");
 
     sess_close(&a); sess_close(&b);
     return 0;
@@ -328,21 +395,21 @@ static int t_gameover_waits_for_all(void) {
     int room = join(&a, 140, 0);        CHECK(room > 0, "a join");
     CHECK(sess_open(&b, 141) == 0, "socketpair b");
     op(&b, ADMIN_JOIN, room, 0, 0);
-    AdminMsg mb; CHECK(recv_msg(&b, &mb, 200) == 0, "b join");
+    AdminMsg mb; CHECK(recv_type(&b, &mb, ADMIN_SESSION, 200) == 0, "b join");
     int b_player = mb.session.player_id;
 
     op(&a, ADMIN_START, 0, 0, 0);
     drain(&a); drain(&b);
 
     op(&a, ADMIN_GAMEOVER, 0, 0, 500);       /* a finishes first, lower score */
-    CHECK(quiet(&a), "no result while b is still playing");
-    CHECK(quiet(&b), "no result while b is still playing");
+    CHECK(quiet_but_standings(&a), "no result while b is still playing");
+    CHECK(quiet_but_standings(&b), "no result while b is still playing");
 
     op(&b, ADMIN_GAMEOVER, 0, 0, 900);       /* b finishes, higher score */
 
     AdminMsg ra, rb;
-    CHECK(recv_msg(&a, &ra, 200) == 0, "a should get the result");
-    CHECK(recv_msg(&b, &rb, 200) == 0, "b should get the result");
+    CHECK(recv_type(&a, &ra, ADMIN_RESULT, 200) == 0, "a should get the result");
+    CHECK(recv_type(&b, &rb, ADMIN_RESULT, 200) == 0, "b should get the result");
     CHECK(ra.type == ADMIN_RESULT && rb.type == ADMIN_RESULT, "type RESULT");
     CHECK(ra.winner == rb.winner, "both members must agree on the winner");
     CHECK(ra.winner == b_player,  "highest score should win");
@@ -361,13 +428,13 @@ static int t_gameover_twice_is_safe(void) {
 
     op(&a, ADMIN_GAMEOVER, 0, 0, 300);
     op(&a, ADMIN_GAMEOVER, 0, 0, 300);       /* same player again */
-    CHECK(quiet(&b), "a repeated GAMEOVER must not resolve the room early");
+    CHECK(quiet_but_standings(&b), "a repeated GAMEOVER must not resolve the room early");
 
     op(&b, ADMIN_GAMEOVER, 0, 0, 100);
     AdminMsg r;
-    CHECK(recv_msg(&b, &r, 200) == 0, "result once everyone is done");
+    CHECK(recv_type(&b, &r, ADMIN_RESULT, 200) == 0, "result once everyone is done");
     CHECK(r.type == ADMIN_RESULT, "type RESULT");
-    CHECK(quiet(&b), "the result must be announced exactly once");
+    CHECK(quiet_but_standings(&b), "the result must be announced exactly once");
 
     sess_close(&a); sess_close(&b);
     return 0;
@@ -390,13 +457,13 @@ static int t_rematch_after_round(void) {
     CHECK(join(&b, 241, room) == room, "b join");
 
     op(&a, ADMIN_START, 0, 0, 0);
-    AdminMsg s1; CHECK(recv_msg(&a, &s1, 200) == 0, "first seed");
+    AdminMsg s1; CHECK(recv_type(&a, &s1, ADMIN_SEED, 200) == 0, "first seed");
     CHECK(s1.type == ADMIN_SEED, "first START seeds");
     drain(&b);
 
     op(&a, ADMIN_GAMEOVER, 0, 0, 100);
     op(&b, ADMIN_GAMEOVER, 0, 0, 900);
-    AdminMsg res; CHECK(recv_msg(&a, &res, 200) == 0, "result");
+    AdminMsg res; CHECK(recv_type(&a, &res, ADMIN_RESULT, 200) == 0, "result");
     CHECK(res.type == ADMIN_RESULT, "round should resolve");
     CHECK(res.winner == 1, "b had the higher score");
     drain(&a); drain(&b);
@@ -404,19 +471,214 @@ static int t_rematch_after_round(void) {
     /* Still in the room, still the owner -> a rematch just works. */
     op(&a, ADMIN_START, 0, 0, 0);
     AdminMsg s2a, s2b;
-    CHECK(recv_msg(&a, &s2a, 200) == 0, "owner can START again without rejoining");
+    CHECK(recv_type(&a, &s2a, ADMIN_SEED, 200) == 0, "owner can START again without rejoining");
     CHECK(s2a.type == ADMIN_SEED, "a rematch must seed, not reject");
-    CHECK(recv_msg(&b, &s2b, 200) == 0, "the other member is still in the room");
+    CHECK(recv_type(&b, &s2b, ADMIN_SEED, 200) == 0, "the other member is still in the room");
     CHECK(s2b.type == ADMIN_SEED, "and gets the rematch seed too");
     CHECK(s2a.seed == s2b.seed, "both must get the same new seed");
 
     /* Scores from the previous round must not decide this one. */
     op(&a, ADMIN_GAMEOVER, 0, 0, 700);
     op(&b, ADMIN_GAMEOVER, 0, 0, 200);
-    AdminMsg res2; CHECK(recv_msg(&a, &res2, 200) == 0, "second result");
+    AdminMsg res2; CHECK(recv_type(&a, &res2, ADMIN_RESULT, 200) == 0, "second result");
     CHECK(res2.winner == 0, "a won this round; last round's scores must not carry over");
 
     sess_close(&a); sess_close(&b);
+    return 0;
+}
+
+/* ---- lobby roster ------------------------------------------------------- */
+
+/*
+ * The roster reaches everyone, in join order, with the owner marked.
+ *
+ * The failure this guards against is quiet: if the roster were sent only to
+ * the client whose state changed, the joiner would see a full list and the
+ * players already in the room would never see them arrive. So the assertions
+ * that matter are on the EXISTING members, not on the newcomer.
+ */
+static int t_roster_reaches_everyone(void) {
+    Sess a, b, c;
+    int room = join(&a, 280, 0);        CHECK(room > 0, "a join");
+    CHECK(join(&b, 281, room) == room, "b join");
+    drain(&a); drain(&b);
+
+    CHECK(join(&c, 282, room) == room, "c join");
+
+    AdminMsg m;
+    /* The player who was there first must have been told about the newcomer. */
+    CHECK(recv_latest(&a, &m, ADMIN_SESSION, 300) == 0, "a should be told");
+    CHECK(m.session.roster_count == 3, "a's roster should list all three");
+    CHECK(m.session.roster[0].player_id == 0, "join order, not members[] order");
+    CHECK(m.session.roster[1].player_id == 1, "join order");
+    CHECK(m.session.roster[2].player_id == 2, "join order");
+    CHECK(strcmp(m.session.roster[2].name, "Player 2") == 0, "names travel too");
+    CHECK(m.session.roster[0].is_owner,  "the first joiner owns the room");
+    CHECK(!m.session.roster[1].is_owner, "and nobody else does");
+    CHECK(!m.session.roster[2].is_owner, "and nobody else does");
+
+    /* So must the one who joined second. */
+    CHECK(recv_latest(&b, &m, ADMIN_SESSION, 300) == 0, "b should be told");
+    CHECK(m.session.roster_count == 3, "b sees the same three");
+    CHECK(!m.session.is_owner, "b's own flag is still its own, not the roster's");
+
+    sess_close(&a); sess_close(&b); sess_close(&c);
+    return 0;
+}
+
+/* Ownership moving must move the marker on EVERY roster, not just the new
+ * owner's - otherwise the others keep showing a player who has left as the one
+ * who can start. */
+static int t_roster_follows_ownership(void) {
+    Sess a, b, c;
+    int room = join(&a, 290, 0);        CHECK(room > 0, "a join");
+    CHECK(join(&b, 291, room) == room, "b join");
+    CHECK(join(&c, 292, room) == room, "c join");
+    drain(&a); drain(&b); drain(&c);
+
+    op(&a, ADMIN_LEAVE, 0, 0, 0);       /* the owner walks out */
+
+    /* c may be neither the leaver nor the promoted player - the least likely
+     * to be told, and the one whose UI would otherwise be stale. */
+    AdminMsg m;
+    CHECK(recv_latest(&c, &m, ADMIN_SESSION, 300) == 0, "c should be told");
+    CHECK(m.session.roster_count == 2, "a is gone from the roster");
+    CHECK(m.session.roster[0].player_id == 1, "roster stays in join order");
+    CHECK(m.session.roster[1].player_id == 2, "roster stays in join order");
+
+    /*
+     * Exactly one owner, and it is somebody still here.
+     *
+     * Deliberately NOT asserting which one. room_del_member swap-removes, so
+     * the successor is whoever lands in members[0] - player 2 in a room of
+     * three. That is the admin's choice to make; this test's job is to prove
+     * the roster reports it faithfully to a third party, not to dictate it.
+     */
+    int owners = 0, mine = -1;
+    for (int i = 0; i < m.session.roster_count; i++) {
+        if (m.session.roster[i].is_owner) owners++;
+        if (m.session.roster[i].player_id == m.session.player_id)
+            mine = i;
+    }
+    CHECK(owners == 1, "the room must have exactly one owner after a handover");
+
+    /*
+     * SessionState carries ownership twice - "am I the owner" and "is this row
+     * the owner" - and a client that disagreed with itself would draw the
+     * marker beside one player while offering the START key to another. This
+     * is the assertion that keeps the two honest.
+     */
+    CHECK(mine >= 0, "c must appear in its own roster");
+    CHECK(m.session.roster[mine].is_owner == m.session.is_owner,
+          "own is_owner must match own row in the roster");
+
+    sess_close(&b); sess_close(&c);
+    return 0;
+}
+
+/* A player who leaves must not be left holding the room's roster. */
+static int t_roster_cleared_on_leave(void) {
+    Sess a, b;
+    int room = join(&a, 300, 0);        CHECK(room > 0, "a join");
+    CHECK(join(&b, 301, room) == room, "b join");
+    drain(&a); drain(&b);
+
+    op(&b, ADMIN_LEAVE, 0, 0, 0);
+
+    AdminMsg m;
+    CHECK(recv_latest(&b, &m, ADMIN_SESSION, 300) == 0, "leaver should be told");
+    CHECK(m.session.room_id == ROOM_NONE, "out of the room");
+    CHECK(m.session.roster_count == 0,
+          "and holding no roster - the lobby must not keep showing it");
+
+    sess_close(&a); sess_close(&b);
+    return 0;
+}
+
+/* ---- scoreboard --------------------------------------------------------- */
+
+/*
+ * ADMIN_SCORE updates the sender's row and republishes the board to everyone,
+ * ranked. The ranking is the interesting part: it must match the rule that
+ * later picks the winner, or players watch one leader all round and are told
+ * about a different one at the end.
+ */
+static int t_standings_ranked_and_broadcast(void) {
+    Sess a, b, c;
+    int room = join(&a, 250, 0);        CHECK(room > 0, "a join");
+    CHECK(join(&b, 251, room) == room, "b join");
+    CHECK(join(&c, 252, room) == room, "c join");
+    op(&a, ADMIN_START, 0, 0, 0);
+    drain(&a); drain(&b); drain(&c);
+
+    /* c pulls ahead, a is second, b last. */
+    op(&a, ADMIN_SCORE, 0, 2, 300);
+    op(&b, ADMIN_SCORE, 0, 1, 100);
+    op(&c, ADMIN_SCORE, 0, 5, 800);
+
+    /* Every member sees the same board; check it on someone who sent nothing
+     * last, so this is a broadcast and not an echo to the reporter. */
+    AdminMsg m;
+    CHECK(recv_latest(&b, &m, ADMIN_STANDINGS, 300) == 0, "b should get standings");
+    CHECK(m.standing_count == 3, "all three players should appear");
+
+    CHECK(m.standings[0].player_id == 2, "highest score should rank first");
+    CHECK(m.standings[0].score == 800,   "c's score");
+    CHECK(m.standings[0].lines == 5,     "c's lines");
+    CHECK(m.standings[1].player_id == 0, "a should be second");
+    CHECK(m.standings[2].player_id == 1, "b should be last");
+
+    /* The name is assigned by the server from the id, and travels as text so
+     * that real usernames later need no protocol change. */
+    CHECK(strcmp(m.standings[0].name, "Player 2") == 0, "name follows player_id");
+
+    /* Nobody is finished yet. */
+    for (int i = 0; i < m.standing_count; i++)
+        CHECK(!m.standings[i].game_over, "nobody has topped out yet");
+
+    /* Topping out flags the row without removing it - the others keep watching
+     * the final figure. */
+    op(&c, ADMIN_GAMEOVER, 0, 0, 800);
+    CHECK(recv_latest(&a, &m, ADMIN_STANDINGS, 300) == 0, "standings after a top-out");
+    CHECK(m.standings[0].player_id == 2, "c still leads");
+    CHECK(m.standings[0].game_over,      "c's row should be marked finished");
+
+    sess_close(&a); sess_close(&b); sess_close(&c);
+    return 0;
+}
+
+/* A duplicate report changes nothing, so it must not cost a broadcast. */
+static int t_standings_no_broadcast_without_change(void) {
+    Sess a, b;
+    int room = join(&a, 260, 0);        CHECK(room > 0, "a join");
+    CHECK(join(&b, 261, room) == room, "b join");
+    op(&a, ADMIN_START, 0, 0, 0);
+    drain(&a); drain(&b);
+
+    op(&a, ADMIN_SCORE, 0, 3, 500);
+    AdminMsg m;
+    CHECK(recv_type(&b, &m, ADMIN_STANDINGS, 300) == 0, "first report broadcasts");
+    drain(&b);
+
+    op(&a, ADMIN_SCORE, 0, 3, 500);     /* identical figures */
+    CHECK(quiet(&b), "a report that changes nothing must not be broadcast");
+
+    sess_close(&a); sess_close(&b);
+    return 0;
+}
+
+/* Someone in another room must never see this room's scoreboard. */
+static int t_standings_stay_in_the_room(void) {
+    Sess a, outsider;
+    int room = join(&a, 270, 0);            CHECK(room > 0, "a join");
+    int other = join(&outsider, 271, 0);    CHECK(other > 0 && other != room,
+                                                  "outsider in a different room");
+    drain(&a); drain(&outsider);
+
+    op(&a, ADMIN_SCORE, 0, 4, 900);
+    CHECK(quiet(&outsider), "a different room's score must not leak");
+
+    sess_close(&a); sess_close(&outsider);
     return 0;
 }
 
@@ -431,13 +693,13 @@ static int t_close_promotes_new_owner(void) {
     close(a.rx); close(a.tx); a.rx = a.tx = -1;
 
     AdminMsg promo;
-    CHECK(recv_msg(&b, &promo, 200) == 0, "b should be told it is now owner");
+    CHECK(recv_type(&b, &promo, ADMIN_SESSION, 200) == 0, "b should be told it is now owner");
     CHECK(promo.type == ADMIN_SESSION, "promotion is an ADMIN_SESSION push");
     CHECK(promo.session.is_owner,      "b must be promoted when the owner dies");
 
     op(&b, ADMIN_START, 0, 0, 0);        /* the point of promoting it */
     AdminMsg seed;
-    CHECK(recv_msg(&b, &seed, 200) == 0, "promoted owner should be able to START");
+    CHECK(recv_type(&b, &seed, ADMIN_SEED, 200) == 0, "promoted owner should be able to START");
     CHECK(seed.type == ADMIN_SEED, "START should produce a seed");
 
     sess_close(&b);
@@ -467,7 +729,7 @@ static int t_many_clients_one_room(void) {
     unsigned seed0 = 0;
     for (int i = 0; i < CROWD; i++) {
         AdminMsg m;
-        CHECK(recv_msg(&s[i], &m, 300) == 0, "every member must receive the seed");
+        CHECK(recv_type(&s[i], &m, ADMIN_SEED, 300) == 0, "every member must receive the seed");
         CHECK(m.type == ADMIN_SEED, "should be ADMIN_SEED");
         if (i == 0) seed0 = m.seed;
         CHECK(m.seed == seed0, "every member must get the SAME seed");
@@ -502,7 +764,7 @@ static int t_late_joiner_does_not_wedge_room(void) {
     op(&b, ADMIN_GAMEOVER, 0, 0, 700);
 
     AdminMsg r;
-    CHECK(recv_msg(&a, &r, 300) == 0,
+    CHECK(recv_type(&a, &r, ADMIN_RESULT, 300) == 0,
           "the match must still resolve once the real players finish");
     CHECK(r.type == ADMIN_RESULT, "type RESULT");
 
@@ -528,7 +790,7 @@ static int t_leave_during_game_resolves_room(void) {
     drain(&b);
 
     AdminMsg r;
-    CHECK(recv_msg(&a, &r, 300) == 0,
+    CHECK(recv_type(&a, &r, ADMIN_RESULT, 300) == 0,
           "the last player leaving must still resolve the room");
     CHECK(r.type == ADMIN_RESULT, "type RESULT");
 
@@ -556,7 +818,7 @@ static int t_disconnect_during_game_resolves_room(void) {
     close(b.rx); close(b.tx); b.rx = b.tx = -1;
 
     AdminMsg r;
-    CHECK(recv_msg(&a, &r, 300) == 0,
+    CHECK(recv_type(&a, &r, ADMIN_RESULT, 300) == 0,
           "the last player disconnecting must still resolve the room");
     CHECK(r.type == ADMIN_RESULT, "type RESULT");
     CHECK(r.winner == 0, "the only finisher should win");
@@ -628,6 +890,14 @@ int main(void) {
     RUN(t_gameover_waits_for_all);
     RUN(t_gameover_twice_is_safe);
     RUN(t_rematch_after_round);
+
+    RUN(t_roster_reaches_everyone);
+    RUN(t_roster_follows_ownership);
+    RUN(t_roster_cleared_on_leave);
+
+    RUN(t_standings_ranked_and_broadcast);
+    RUN(t_standings_no_broadcast_without_change);
+    RUN(t_standings_stay_in_the_room);
 
     RUN(t_close_promotes_new_owner);
 

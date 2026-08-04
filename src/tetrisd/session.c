@@ -78,8 +78,19 @@ static void session_reset(Session *s, int client_fd, int admin_fd) {
     s->session.player_id = 0;
     s->session.is_owner  = false;
 
-    /* The board is only initialised once the room starts (START), so every
-     * player in the room gets the same seed and piece sequence. */
+    /*
+     * The board is only initialised once the room starts (START), so every
+     * player in the room gets the same seed and piece sequence.
+     *
+     * The scoreboard, though, has to be cleared HERE. tetrisbrain_init
+     * deliberately leaves standings alone - they are not the engine's data -
+     * so nothing else would ever zero them, and s->game is uninitialised stack
+     * until START. Without this, the first UPD_GAME after joining would ship
+     * whatever bytes happened to be on the stack as opponents' names and
+     * scores.
+     */
+    memset(&s->game, 0, sizeof s->game);
+    s->game.my_player_id = -1;   /* not in a room yet */
 }
 
 /* The room started: seed comes from the admin thread, shared by all players. */
@@ -201,11 +212,20 @@ static void session_push_reject(session_t *sh, int status) {
         session_send(sh, out, out_len);
 }
 
+/* Defined below; the standings handler needs it to refresh a client whose own
+ * game has ended and whose tick therefore no longer pushes anything. */
+static void session_push_game(Session *s, session_t *sh);
+
 /* Apply one message from the admin thread. */
 static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
     switch (m->type) {
         case ADMIN_SESSION:
             s->session = m->session;   /* new phase / room / owner */
+            /* Keep the board's copy in step: this is the only place our
+             * player_id is ever assigned or cleared, and the renderer reads it
+             * from the GameState to know which scoreboard row is ours. */
+            s->game.my_player_id =
+                (s->session.room_id == ROOM_NONE) ? -1 : s->session.player_id;
             session_push_session(s, sh);
             break;
         case ADMIN_SEED:
@@ -217,6 +237,47 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
         case ADMIN_RECV_GARBAGE:
             /* TODO: add m->lines garbage rows to s->game. Needs a garbage
              * function in libtetrisbrain (not implemented yet). */
+            break;
+        case ADMIN_STANDINGS:
+            /*
+             * The room's scoreboard, assembled and ranked by the admin thread.
+             *
+             * Copied into the GameState rather than pushed to the client on
+             * its own: the board is already going out ~20 times a second, so
+             * the scoreboard rides along for free and arrives in step with the
+             * frame it describes. A separate push would need its own method,
+             * its own client-side decode, and could arrive out of order with
+             * the board it belongs to.
+             *
+             * Clamped rather than trusted. Both sides compile the same header,
+             * so a count above MAX_STANDINGS should be impossible - but this
+             * value is about to index an array, and the cost of being sure is
+             * one comparison.
+             */
+            {
+                int n = m->standing_count;
+                if (n < 0) n = 0;
+                if (n > MAX_STANDINGS) n = MAX_STANDINGS;
+                memcpy(s->game.standings, m->standings,
+                       (size_t)n * sizeof s->game.standings[0]);
+                s->game.standing_count = n;
+
+                /*
+                 * While we are playing, the next tick pushes the board anyway
+                 * and this rides along. Once we have topped out the tick stops
+                 * pushing - so without this, a dead player's scoreboard would
+                 * freeze at the instant they died, which is precisely when
+                 * they have nothing to do but watch the others finish.
+                 *
+                 * GAME_OVER specifically, NOT "anything but PLAYING". A frame
+                 * is the client's start signal - net.c promotes CLI_WAITING to
+                 * CLI_PLAYING on any UPD_GAME - so pushing one while merely
+                 * WAITING throws the player into the game screen on a board
+                 * that has never been initialised and is not being ticked.
+                 */
+                if (s->session.phase == SESSION_GAME_OVER)
+                    session_push_game(s, sh);
+            }
             break;
         case ADMIN_RESULT:
             /* Room finished; m->winner = winning player_id. Back to the lobby.
@@ -299,6 +360,11 @@ void session_main(int client_fd, int admin_fd) {
     uint8_t buf[SESSION_MAX_FRAME];
     long next_tick = now_ms() + TICK_MS;
 
+    /* Last figures reported to the admin, so ADMIN_SCORE is sent on change
+     * rather than on every tick. Start at -1 so the first real value (0 at the
+     * start of a round) still counts as a change and seeds everyone's board. */
+    int last_score = -1, last_lines = -1;
+
     while (true) {
         long timeout = next_tick - now_ms();
         if (timeout < 0) timeout = 0;
@@ -350,6 +416,26 @@ void session_main(int client_fd, int admin_fd) {
             next_tick += TICK_MS;
             if (s.session.phase == SESSION_PLAYING) {
                 tetrisbrain_tick(&s.game);
+
+                /*
+                 * Tell the admin when our figures move, so it can republish
+                 * the room's scoreboard and everyone can watch this player's
+                 * progress.
+                 *
+                 * Only on an actual change. Score and lines both move solely
+                 * on a line clear, so this is a handful of messages per round
+                 * rather than one per tick - the difference between a quiet
+                 * socketpair and 20 fan-out broadcasts a second per player.
+                 */
+                if (s.game.score != last_score || s.game.lines != last_lines) {
+                    last_score = s.game.score;
+                    last_lines = s.game.lines;
+                    AdminMsg sc = { .type  = ADMIN_SCORE,
+                                    .score = s.game.score,
+                                    .lines = s.game.lines };
+                    admin_send(admin_fd, &sc);
+                }
+
                 session_push_game(&s, &sh);
 
                 if (tetrisbrain_game_over(&s.game)) {

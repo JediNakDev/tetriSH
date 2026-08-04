@@ -334,6 +334,50 @@ void render_game(const GameState *g)
         ny += 3; /* space each preview vertically */
     }
 
+    /*
+     * Right-hand column: who you are, then the room's scoreboard.
+     *
+     * Its own column rather than beneath NEXT, which already runs to the
+     * bottom of the board. The server sends the rows pre-ranked, so this only
+     * prints them - if the order ever looks wrong, the bug is in room.c's
+     * standing_ranks_before and not here.
+     */
+    int sx = px + RENDER_STATS_COLS;
+
+    /* Identity first. The scoreboard shows everyone by name, so without this
+     * there is nothing on screen saying which of them is you. */
+    const char *me = NULL;
+    for (int i = 0; i < g->standing_count && i < MAX_STANDINGS; i++)
+        if (g->standings[i].player_id == g->my_player_id)
+            me = g->standings[i].name;
+
+    if (g->my_player_id >= 0)
+        mvprintw(oy + 0, sx, "YOU  %d %-8.8s", g->my_player_id, me ? me : "");
+    else
+        mvprintw(oy + 0, sx, "YOU  -");
+
+    /* Iterating to standing_count and not MAX_STANDINGS matters: a bigger room
+     * sends only its top rows, and the rest of the array is stale. */
+    mvprintw(oy + 2, sx, "ROOM");
+    mvprintw(oy + 3, sx, "%-2s %-8s %5s %3s", "ID", "PLAYER", "SCORE", "LN");
+
+    for (int i = 0; i < g->standing_count && i < MAX_STANDINGS; i++)
+    {
+        const PlayerStanding *st = &g->standings[i];
+        int mine = (st->player_id == g->my_player_id);
+
+        /* Your own row stands out; a finished player is dimmed rather than
+         * dropped, because their final score is what the rest are chasing. */
+        if (mine)          attron(A_BOLD);
+        if (st->game_over) attron(A_DIM);
+
+        mvprintw(oy + 4 + i, sx, "%-2d %-8.8s %5d %3d",
+                 st->player_id, st->name, st->score, st->lines);
+
+        if (st->game_over) attroff(A_DIM);
+        if (mine)          attroff(A_BOLD);
+    }
+
     if (g->game_over)
         mvprintw(oy + BOARD_HEIGHT + 2, ox, "GAME OVER - press q");
 
