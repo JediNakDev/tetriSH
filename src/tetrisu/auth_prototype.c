@@ -32,6 +32,15 @@
  *   sites can be compared side by side rather than in the abstract. Neither is
  *   added to libtetrisui yet - that is the decision this prototype feeds.
  *
+ * A GAP IN THE SETTLED PROTOCOL, FOUND BY BUILDING THIS
+ *   #50's status table (401 / 400 / 500) has no answer for "REGISTER, and that
+ *   username already exists" - and 401's copy, which the ticket fixes as
+ *   "Incorrect username or password", is meaningless on a register: nobody is
+ *   guessing at anything. The prototype fills it with 409 so the screen can be
+ *   drawn at all, and scenario 4 makes it reachable. See STATUS_TAKEN and
+ *   g_guarded_register - the fill is not free, and the client cannot settle it
+ *   alone.
+ *
  * RUN:  make proto-auth
  */
 
@@ -52,10 +61,11 @@ typedef enum {
   SC_OK = 0,   /* 200, fast                                        */
   SC_SLOW,     /* 200, but only after the ~2s worst case            */
   SC_WRONG,    /* always 401 - drive this into the disconnect cap   */
+  SC_TAKEN,    /* REGISTER hits an existing username; LOGIN works   */
   SC_DOWN,     /* 500 on LOGIN/REGISTER, GUEST still works         */
   SC_DOWN_ALL, /* 500 on everything, GUEST included                */
 } Scenario;
-#define NSCENARIOS 5
+#define NSCENARIOS 6
 
 /*
  * SC_DOWN vs SC_DOWN_ALL is not padding.
@@ -71,9 +81,48 @@ static const char *scenario_name[] = {
     "ok        (200, fast)",
     "slow      (200 after ~2s)",
     "wrong     (401 every time)",
+    "taken     (409 on REGISTER)",
     "down      (500, but GUEST works)",
     "down-all  (500, GUEST fails too)",
 };
+
+/*
+ * 409 IS NOT IN #50's STATUS TABLE. THAT IS THE POINT OF THIS SCENARIO.
+ *
+ * The table settled by #48 has 401, 400 and 500 and nothing else, so there is
+ * no defined answer to "REGISTER, and that username already exists". 401's
+ * copy - "Incorrect username or password" - is nonsense on a register: the
+ * user is not guessing at anything, they are naming something new.
+ *
+ * 409 is the obvious fill (and matches REJECT_CONFLICT in adminmsg.h, which
+ * already means "conflict" on the room endpoints), but it drags a decision
+ * with it that is NOT the client's to make alone - see g_guarded_register.
+ */
+#define STATUS_TAKEN 409
+
+/*
+ * Whether the "already taken" message says so.
+ *
+ * #50 is explicit that 401 must not distinguish "no such user" from "wrong
+ * password" - one message for both, deliberately, so nobody can ask the server
+ * which usernames exist. A REGISTER that answers "that username is taken"
+ * hands back exactly that fact through a different endpoint: try to register
+ * "alice", get told it is taken, and you have learned alice exists without
+ * ever touching /auth/login.
+ *
+ * So there is a real choice, and it is a product decision rather than a
+ * layout one:
+ *   true  - guarded. "Could not create that account." Keeps the property
+ *           #50 paid for on login. Worse to be on the receiving end of: the
+ *           user has no idea whether to pick a different name or a different
+ *           password.
+ *   false - specific. "That username is already taken." Obviously kinder,
+ *           and quietly gives up the non-disclosure property.
+ *
+ * Toggled with 't' in the harness so both can be read on screen rather than
+ * argued about. There is no third option that keeps both properties.
+ */
+static bool g_guarded_register = false;
 
 typedef enum { M_LOGIN = 0, M_REGISTER, M_GUEST } Mode;
 static const char *mode_verb[] = {"LOGIN", "REGISTER", "GUEST"};
@@ -152,7 +201,20 @@ static int proto_exchange(Mode mode, const char *user, const char *pass) {
   if (mode == M_GUEST)
     return 200;
 
-  if (g_scenario == SC_WRONG) {
+  /*
+   * A taken username does NOT count against the 5-attempt cap.
+   *
+   * The cap exists to stop someone grinding through passwords. Being told a
+   * name is taken is not a guess at a secret - the user has to pick a new name
+   * and try again, and disconnecting them for doing exactly that is a bad
+   * trade. It does mean /auth/register is uncapped where /auth/login is not,
+   * which is the enumeration hole in the comment above, and is the server's
+   * problem to solve (rate limit) rather than the screen's.
+   */
+  if (g_scenario == SC_TAKEN && mode == M_REGISTER)
+    return STATUS_TAKEN;
+
+  if (g_scenario == SC_WRONG && mode == M_LOGIN) {
     g_failures++;
     if (g_failures >= AUTH_MAX_ATTEMPTS)
       return DROPPED;
@@ -163,13 +225,27 @@ static int proto_exchange(Mode mode, const char *user, const char *pass) {
   return 200;
 }
 
-/* Copy shared by every variant, so wording differences are not mistaken for
- * design differences. 401 must not distinguish "no such user" from "wrong
- * password" (#50). */
-static const char *status_copy(int status) {
+/*
+ * Copy shared by every variant, so wording differences are not mistaken for
+ * design differences.
+ *
+ * Mode-dependent, because a status does not mean the same thing on both
+ * endpoints. 401 must not distinguish "no such user" from "wrong password"
+ * (#50) - but that wording only makes sense on a LOGIN, where the user is
+ * guessing at something that already exists. On a REGISTER there is nothing to
+ * guess at, so 401 has no sensible reading at all and 409 is the status that
+ * actually applies.
+ */
+static const char *status_copy(int status, Mode mode) {
   switch (status) {
   case 401:
-    return "Incorrect username or password.";
+    /* Should be unreachable on a register - if this ever shows up there, the
+     * server sent a status that endpoint has no meaning for. */
+    return mode == M_REGISTER ? "The server refused that registration."
+                              : "Incorrect username or password.";
+  case STATUS_TAKEN:
+    return g_guarded_register ? "Could not create that account."
+                              : "That username is already taken.";
   case 400:
     return "Username and password cannot be empty.";
   case 500:
@@ -177,6 +253,44 @@ static const char *status_copy(int status) {
   default:
     return "Unexpected response.";
   }
+}
+
+/*
+ * Which field the user has to change to make progress.
+ *
+ * This is the reason a failure cannot just re-open the form and hope: 401 and
+ * 409 leave the user in the same PLACE but with opposite work to do. After a
+ * 401 the username is almost certainly right and the password is the thing to
+ * retype. After a 409 the password is fine and the USERNAME is the thing that
+ * has to change. Landing the cursor on the wrong one is a small thing that
+ * happens on every single failure.
+ */
+typedef enum { FIX_PASSWORD = 0, FIX_USERNAME } FixWhat;
+
+/*
+ * Guarded mode costs more than the sentence.
+ *
+ * If the screen guards the wording but still jumps the cursor to the username
+ * and leaves the password untouched, it has said "the username is the problem"
+ * just as loudly - in a channel nobody proofreads. Guarding therefore has to
+ * go all the way: same wording, same field, same cleared password as any other
+ * refusal, and the user works out the rest for themselves.
+ *
+ * This is the kind of thing that is invisible in a mockup and obvious in
+ * ten seconds of driving the real screen.
+ */
+static FixWhat fix_what(int status) {
+  if (status == STATUS_TAKEN)
+    return g_guarded_register ? FIX_PASSWORD : FIX_USERNAME;
+  return FIX_PASSWORD;
+}
+
+/* What to do next. Guarded mode has nothing it can say: "pick a different one"
+ * is the disclosure again, phrased as advice. */
+static const char *fix_hint(int status) {
+  if (status == STATUS_TAKEN && !g_guarded_register)
+    return "  Pick a different one.";
+  return "";
 }
 
 /* How many tries are left before the server hangs up, or 0 if that is not
@@ -196,11 +310,17 @@ static int attempts_left(void) { return AUTH_MAX_ATTEMPTS - g_failures; }
  *
  * The error line is dragged in by the same decision: if a failed attempt
  * re-opens the form rather than popping a modal, the form is the only thing on
- * screen and has to be able to say why.
+ * screen and has to be able to say why. So is start_field - a re-opened form
+ * has to put the cursor on whichever field the user now has to change, and
+ * that differs by status (see fix_what).
+ *
+ * Worth noting when the shape is decided: "just a flag" is now a flag, an
+ * error line and a starting field. Three additions to a shared library's
+ * widget, all of them driven by this one screen.
  */
 static int proto_form_masked(const char *title, const char *labels[],
                              char values[][TETRISUI_FIELD_LEN], int count,
-                             unsigned mask, const char *err) {
+                             unsigned mask, const char *err, int start_field) {
   int cols = getmaxx(stdscr);
   int width = cols - 6 > 60 ? cols - 6 : 60;
   int height = count * 2 + (err ? 6 : 4);
@@ -210,7 +330,7 @@ static int proto_form_masked(const char *title, const char *labels[],
   width = getmaxx(win);
   keypad(win, TRUE);
 
-  int field = 0;
+  int field = (start_field >= 0 && start_field < count) ? start_field : 0;
   int cancelled = 0;
   curs_set(1);
   for (;;) {
@@ -400,11 +520,11 @@ static bool downgrade_to_guest(Outcome *o) {
   return false;
 }
 
-static void report_dropped(Outcome *o) {
+static void report_dropped(Outcome *o, Mode mode) {
   o->screen_result = "SCR_DISCONNECTED";
   o->last_status = DROPPED;
   const char *lines[] = {
-      "Incorrect username or password.",
+      status_copy(401, mode),
       "",
       "The server closed the connection after 5 failed attempts.",
   };
@@ -454,6 +574,7 @@ static Outcome variant_a(void) {
 
     char values[2][TETRISUI_FIELD_LEN] = {"", ""};
     char err[128] = "";
+    int focus = 0;
 
     for (;;) {
       const char *labels[] = {"Username", "Password"};
@@ -462,7 +583,7 @@ static Outcome variant_a(void) {
 
       /* mask = 0b10: field 1 (Password) is masked, field 0 is not. */
       if (proto_form_masked(title, labels, values, 2, 0x2u,
-                            err[0] ? err : NULL) != 0)
+                            err[0] ? err : NULL, focus) != 0)
         break; /* Esc: back up to the mode menu */
 
       int st = proto_exchange(mode, values[0], values[1]);
@@ -473,7 +594,7 @@ static Outcome variant_a(void) {
         return o;
       }
       if (st == DROPPED) {
-        report_dropped(&o);
+        report_dropped(&o, mode);
         return o;
       }
       if (st == 500) {
@@ -482,19 +603,36 @@ static Outcome variant_a(void) {
         return o;
       }
 
-      /* Username survives, password does not. Retyping a password you may
-       * have got wrong is the point; retyping a username you certainly got
-       * right is just friction. */
-      values[1][0] = '\0';
+      /*
+       * Clear only the field that is actually wrong, and land on it.
+       *
+       * After a 401 the password goes and the username stays: retyping a
+       * password you may have got wrong is the point, retyping a username you
+       * certainly got right is friction. After a 409 it is the other way
+       * round - the password was never in question, the name was.
+       */
+      if (fix_what(st) == FIX_USERNAME) {
+        focus = 0;
+      } else {
+        values[1][0] = '\0';
+        focus = 1;
+      }
 
-      int left = attempts_left();
-      if (left == 1)
-        snprintf(err, sizeof err,
-                 "%s  Last attempt before the server disconnects you.",
-                 status_copy(st));
-      else
-        snprintf(err, sizeof err, "%s  (%d attempts left)", status_copy(st),
-                 left);
+      /* No attempt counter on a 409: it does not count against the cap, so
+       * showing a countdown there would be a threat the server never makes. */
+      if (st == STATUS_TAKEN) {
+        snprintf(err, sizeof err, "%s%s", status_copy(st, mode),
+                 fix_hint(st));
+      } else {
+        int left = attempts_left();
+        if (left == 1)
+          snprintf(err, sizeof err,
+                   "%s  Last attempt before the server disconnects you.",
+                   status_copy(st, mode));
+        else
+          snprintf(err, sizeof err, "%s  (%d attempts left)",
+                   status_copy(st, mode), left);
+      }
     }
   }
 }
@@ -653,7 +791,7 @@ static Outcome variant_b(void) {
       return o;
     }
     if (st == DROPPED) {
-      report_dropped(&o);
+      report_dropped(&o, mode);
       return o;
     }
     if (st == 500) {
@@ -661,15 +799,26 @@ static Outcome variant_b(void) {
       return o;
     }
 
-    pass[0] = '\0';
-    field = 2; /* land the cursor on the field they have to retype */
-    int left = attempts_left();
-    if (left == 1)
-      snprintf(err, sizeof err, "%s  LAST ATTEMPT before disconnect.",
-               status_copy(st));
-    else
-      snprintf(err, sizeof err, "%s  (%d attempts left)", status_copy(st),
-               left);
+    /* Land the cursor on the field they have to change - field 1 is Username,
+     * field 2 is Password. See fix_what. */
+    if (fix_what(st) == FIX_USERNAME) {
+      field = 1;
+    } else {
+      pass[0] = '\0';
+      field = 2;
+    }
+
+    if (st == STATUS_TAKEN) {
+      snprintf(err, sizeof err, "%s%s", status_copy(st, mode), fix_hint(st));
+    } else {
+      int left = attempts_left();
+      if (left == 1)
+        snprintf(err, sizeof err, "%s  LAST ATTEMPT before disconnect.",
+                 status_copy(st, mode));
+      else
+        snprintf(err, sizeof err, "%s  (%d attempts left)",
+                 status_copy(st, mode), left);
+    }
   }
 }
 
@@ -678,13 +827,22 @@ static Outcome variant_b(void) {
  *
  * Mode menu, then username alone, then password alone in the dedicated masked
  * widget, then a real progress panel instead of a bare "checking..." box. A
- * failure drops back to the password step only, not to the username.
+ * 401 drops back to the password step; a 409 has to go back a step further,
+ * to the username.
  *
  * The claim to test: this is the only variant where the 2s wait has something
  * to look at, and the only one that uses the separate-widget shape - which is
  * exactly why it needs four screens where variant A needs two. If the progress
  * panel is what makes the latency tolerable, that idea can be lifted into A or
  * B without the extra screens.
+ *
+ * WHERE THIS SHAPE HURTS, visible when you drive scenario 4 into it:
+ * tetrisui_input has no way to pre-fill its field - it starts empty and
+ * ignores whatever is in `out`. So going back to the username step LOSES the
+ * username, and the user retypes it from scratch. Variants A and B keep it for
+ * free, because the form owns both fields at once and never left. Fixing it
+ * here means a FOURTH addition to libtetrisui (prefill on tetrisui_input) on
+ * top of the masked widget itself.
  * ========================================================================= */
 static Outcome variant_c(void) {
   Outcome o = {"SCR_QUIT", "", 0, false};
@@ -713,20 +871,34 @@ static Outcome variant_c(void) {
       return o;
     }
 
+    /* Explicit step index rather than nested loops: a failure can send the
+     * user back one step or two, and "which step am I on" has to be a value
+     * the code can set, not a place it happens to be standing. */
     char user[64] = "";
-    if (tetrisui_input(mode == M_LOGIN ? "Log in - step 1 of 2"
-                                       : "Register - step 1 of 2",
-                       "Username:", user, sizeof user) != 0)
-      continue; /* back to the mode menu */
+    int step = 0; /* 0 = username, 1 = password */
 
-    for (;;) {
+    while (step >= 0) {
+      if (step == 0) {
+        /* Starts empty every time - see the note above. */
+        user[0] = '\0';
+        if (tetrisui_input(mode == M_LOGIN ? "Log in - step 1 of 2"
+                                           : "Register - step 1 of 2",
+                           "Username:", user, sizeof user) != 0)
+          step = -1; /* Esc: back to the mode menu */
+        else
+          step = 1;
+        continue;
+      }
+
       char pass[64] = "";
       char prompt[96];
       snprintf(prompt, sizeof prompt, "Password for %s:", user);
       if (proto_password(mode == M_LOGIN ? "Log in - step 2 of 2"
                                          : "Register - step 2 of 2",
-                         prompt, pass, sizeof pass) != 0)
-        break; /* back to the username step */
+                         prompt, pass, sizeof pass) != 0) {
+        step = 0; /* Esc: back one step, not out of the flow */
+        continue;
+      }
 
       /*
        * A real progress panel, driven the way screen_connect drives it.
@@ -761,7 +933,7 @@ static Outcome variant_c(void) {
         return o;
       }
       if (st == DROPPED) {
-        report_dropped(&o);
+        report_dropped(&o, mode);
         return o;
       }
       if (st == 500) {
@@ -770,15 +942,23 @@ static Outcome variant_c(void) {
       }
 
       char msg[160];
-      int left = attempts_left();
-      if (left == 1)
-        snprintf(msg, sizeof msg, "%s  Last attempt before disconnect.",
-                 status_copy(st));
-      else
-        snprintf(msg, sizeof msg, "%s  (%d attempts left)", status_copy(st),
-                 left);
+      if (st == STATUS_TAKEN) {
+        snprintf(msg, sizeof msg, "%s%s", status_copy(st, mode), fix_hint(st));
+      } else {
+        int left = attempts_left();
+        if (left == 1)
+          snprintf(msg, sizeof msg, "%s  Last attempt before disconnect.",
+                   status_copy(st, mode));
+        else
+          snprintf(msg, sizeof msg, "%s  (%d attempts left)",
+                   status_copy(st, mode), left);
+      }
       say(mode == M_LOGIN ? "Login failed" : "Registration failed", msg);
-      /* loop: straight back to the password step, username kept */
+
+      /* 409 sends the user back two screens and costs them the username they
+       * already typed. A modal, then a re-typed username, then a re-typed
+       * password - three screens of work for one wrong field. */
+      step = (fix_what(st) == FIX_USERNAME) ? 0 : 1;
     }
   }
 }
@@ -818,6 +998,10 @@ static void harness_screen(int variant, const Outcome *last, bool have_last) {
   mvprintw(y++, 4, "scenario            %s", scenario_name[g_scenario]);
   mvprintw(y++, 4, "consecutive fails   %d of %d before disconnect",
            g_failures, AUTH_MAX_ATTEMPTS);
+  mvprintw(y++, 4, "409 copy            %s",
+           g_guarded_register
+               ? "guarded  (\"Could not create that account.\")"
+               : "specific (\"That username is already taken.\")");
   y++;
 
   attron(A_BOLD);
@@ -857,8 +1041,10 @@ static void harness_screen(int variant, const Outcome *last, bool have_last) {
   mvprintw(bar, 2, "  <-   %s - %s   ->  ", VARIANTS[variant].key,
            VARIANTS[variant].name);
   attroff(A_REVERSE);
-  mvprintw(bar + 1, 2,
-           "Left/Right variant   1-5 scenario   Enter run   r reset fails   q quit");
+  mvprintw(bar + 1, 2, "Left/Right variant   1-%d scenario   Enter run",
+           NSCENARIOS);
+  mvprintw(bar + 2, 2,
+           "t toggle 409 copy    r reset fails    q quit");
 
   tetrisui_draw_status_bar("prototype");
   refresh();
@@ -890,6 +1076,8 @@ int main(void) {
       g_scenario = (Scenario)(ch - '1');
     else if (ch == 'r')
       g_failures = 0;
+    else if (ch == 't')
+      g_guarded_register = !g_guarded_register;
     else if (ch == '\n' || ch == KEY_ENTER || ch == '\r') {
       last = VARIANTS[variant].fn();
       have_last = true;
