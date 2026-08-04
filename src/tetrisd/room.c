@@ -10,6 +10,7 @@
  */
 
 #include <stdbool.h>
+#include <stdio.h>    /* snprintf */
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -23,7 +24,22 @@ typedef struct {
     int          fd;      /* socketpair to the session; -1 = free slot */
     pid_t        pid;
     SessionState state;   /* phase, room_id, player_id, is_owner       */
-    int          score;   /* final score, reported on ADMIN_GAMEOVER   */
+
+    /*
+     * Live scoreboard figures, updated by ADMIN_SCORE as the player clears
+     * lines - not just the final total at game over. These are what the room
+     * publishes to everyone so each client can watch the others' progress.
+     */
+    int  score;
+    int  lines;
+
+    /*
+     * Display name. Today the server assigns "Player N" on join, because no
+     * client ever sends one. It is stored per-client rather than formatted at
+     * broadcast time so that real usernames later become a change to what
+     * writes this field, and nothing else.
+     */
+    char name[MAX_PLAYER_NAME];
 } Client;
 
 /* One active room, owning the list of its members. */
@@ -171,6 +187,136 @@ static void room_broadcast(const Room *r, const AdminMsg *m) {
         send_msg(r->members[i], m);
 }
 
+/*
+ * Publish the room's roster to every member.
+ *
+ * Not send_session(c): that reaches one client, which is right for a phase or
+ * ownership change because those are personal. A roster is room-wide - when
+ * somebody joins, the people ALREADY in the room are the ones who need the new
+ * list, and they are exactly who send_session would miss. The symptom of
+ * getting this wrong is quiet: the joiner sees everyone, and nobody sees the
+ * joiner.
+ *
+ * Built in join order (player_id ascending) rather than r->members order,
+ * because room_del_member swap-removes and so leaves that array unordered. A
+ * lobby list that reordered itself when an unrelated player left would be hard
+ * to read.
+ *
+ * Reads the same Client records as room_push_standings, and takes the name and
+ * id from the same fields, so the lobby and the scoreboard cannot disagree
+ * about who is present or what they are called.
+ */
+static void room_push_sessions(Room *r) {
+    if (!r || r->id == 0 || r->count == 0) return;
+
+    RoomMember roster[MAX_STANDINGS];
+    int n = 0;
+
+    for (int i = 0; i < r->count; i++) {
+        const Client *c = client_find(r->members[i]);
+        if (!c) continue;
+
+        RoomMember rm;
+        memset(&rm, 0, sizeof rm);
+        rm.player_id = c->state.player_id;
+        rm.is_owner  = c->state.is_owner;
+        snprintf(rm.name, sizeof rm.name, "%s", c->name);
+
+        /* Bounded insertion, so an over-large room keeps the lowest ids
+         * rather than whichever eight happen to sit first in members[]. */
+        int pos = 0;
+        while (pos < n && roster[pos].player_id < rm.player_id)
+            pos++;
+        if (pos >= MAX_STANDINGS) continue;
+
+        int last = (n < MAX_STANDINGS) ? n : MAX_STANDINGS - 1;
+        for (int k = last; k > pos; k--)
+            roster[k] = roster[k - 1];
+        roster[pos] = rm;
+        if (n < MAX_STANDINGS) n++;
+    }
+
+    /* Each member gets its OWN SessionState - phase and is_owner differ per
+     * client - carrying the one shared roster. */
+    for (int i = 0; i < r->count; i++) {
+        Client *c = client_find(r->members[i]);
+        if (!c) continue;
+        memcpy(c->state.roster, roster, (size_t)n * sizeof roster[0]);
+        c->state.roster_count = n;
+        send_session(c);
+    }
+}
+
+/*
+ * Ranking rule for the scoreboard: higher score first, ties broken on the
+ * lower player_id.
+ *
+ * Deliberately the SAME rule room_check_round_end uses to pick the winner. If
+ * these two ever diverged, the scoreboard would show one player on top all
+ * round and the result screen would then announce someone else - and the
+ * scoreboard is the version every player has been watching.
+ */
+static bool standing_ranks_before(const PlayerStanding *a,
+                                  const PlayerStanding *b) {
+    if (a->score != b->score) return a->score > b->score;
+    return a->player_id < b->player_id;
+}
+
+/*
+ * Publish the room's scoreboard to every member, ranked.
+ *
+ * Called whenever anything a client can see changes: a score, or the
+ * membership itself. Sessions cannot compute this - each knows only its own
+ * board - so the admin thread is the only place it can be assembled.
+ *
+ * Insertion into a fixed MAX_STANDINGS-sized array, rather than sorting a copy
+ * of the whole room: a room may hold up to MAX_ROOM_MEMBERS (254) members, and
+ * building a 254-entry array on the admin thread's stack to then throw all but
+ * eight away is wasted work on a path that runs on every line clear. This
+ * walks every member but never holds more than the eight it will send, so an
+ * over-large room still reports the genuine top eight rather than whoever
+ * happened to join first.
+ */
+static void room_push_standings(const Room *r) {
+    if (!r || r->id == 0 || r->count == 0) return;
+
+    AdminMsg m;
+    memset(&m, 0, sizeof m);
+    m.type = ADMIN_STANDINGS;
+
+    for (int i = 0; i < r->count; i++) {
+        const Client *c = client_find(r->members[i]);
+        if (!c) continue;
+
+        PlayerStanding st;
+        memset(&st, 0, sizeof st);
+        st.player_id = c->state.player_id;
+        st.score     = c->score;
+        st.lines     = c->lines;
+        st.game_over = (c->state.phase == SESSION_GAME_OVER);
+        snprintf(st.name, sizeof st.name, "%s", c->name);
+
+        /* Where does this player belong among the ones kept so far? */
+        int pos = 0;
+        while (pos < m.standing_count &&
+               standing_ranks_before(&m.standings[pos], &st))
+            pos++;
+
+        if (pos >= MAX_STANDINGS) continue;   /* outranked by a full board */
+
+        /* Shift the tail down one, dropping the last if we are already full. */
+        int last = (m.standing_count < MAX_STANDINGS)
+                 ? m.standing_count : MAX_STANDINGS - 1;
+        for (int k = last; k > pos; k--)
+            m.standings[k] = m.standings[k - 1];
+
+        m.standings[pos] = st;
+        if (m.standing_count < MAX_STANDINGS) m.standing_count++;
+    }
+
+    room_broadcast(r, &m);
+}
+
 /* ---- operation handlers ------------------------------------------------- */
 
 /* Defined below with the game-over logic it belongs to; declared here because
@@ -216,7 +362,23 @@ static void handle_join(Client *c, const AdminMsg *msg) {
     c->state.is_owner  = (r->count == 1);        /* first member = owner */
     c->state.phase     = SESSION_WAITING;
 
-    send_session(c);
+    /* No client sends a name, so the server assigns one from the id it just
+     * handed out. Replace this line, and nothing else, to support usernames. */
+    snprintf(c->name, sizeof c->name, "Player %d", c->state.player_id);
+
+    /* This client starts the round on zero regardless of what its slot held. */
+    c->score = 0;
+    c->lines = 0;
+
+    /*
+     * room_push_sessions covers this client's own ADMIN_SESSION as well as
+     * everyone else's, so there is no separate send_session(c) here - it would
+     * just send the same client a second, roster-less copy first.
+     */
+    room_push_sessions(r);
+
+    /* And the new arrival needs a row on everyone's scoreboard. */
+    room_push_standings(r);
 }
 
 static void handle_leave(Client *c) {
@@ -232,19 +394,33 @@ static void handle_leave(Client *c) {
     c->state.is_owner  = false;
     c->state.phase     = SESSION_IDLE;
     c->score           = 0;         /* not this room's business any more */
+    /* The roster we were carrying belongs to a room we are no longer in; the
+     * lobby must not keep showing it. */
+    c->state.roster_count = 0;
     send_session(c);                             /* now idle */
 
     if (r) {
         if (r->count == 0) {
             r->id = 0;                           /* free the empty room */
         } else {
-            if (was_owner) {                     /* promote a new owner */
+            if (was_owner)                       /* promote a new owner */
+            {
                 Client *o = client_find(r->members[0]);
-                if (o) { o->state.is_owner = true; send_session(o); }
+                if (o) o->state.is_owner = true;
+                /* No send_session(o) here: room_push_sessions below tells the
+                 * whole room, and the promotion has to reach everyone anyway -
+                 * the owner marker moves on every player's roster, not just
+                 * the new owner's. */
             }
             /* Walking out mid-round can be what ends it: everyone left behind
              * may already have topped out. */
             room_check_round_end(r);
+
+            /* One fewer row on everyone's roster and board. Sent after the
+             * round-end check so that if that ended the round, these reflect
+             * the reset scores rather than the ones it just cleared. */
+            room_push_sessions(r);
+            room_push_standings(r);
         }
     }
 }
@@ -280,6 +456,11 @@ static void handle_start(Client *c) {
     m.type = ADMIN_SEED;
     m.seed = r->seed;
     room_broadcast(r, &m);
+
+    /* Everyone is PLAYING again, so every row's game_over flag has just gone
+     * false. Without this the previous round's finishers would still show as
+     * greyed out for the whole of the new one. */
+    room_push_standings(r);
 }
 
 /* GARBAGE(lines): forward as RECV_GARBAGE to every other member of the room. */
@@ -350,19 +531,44 @@ static void room_check_round_end(Room *r) {
     res.type   = ADMIN_RESULT;
     res.winner = winner;
     room_broadcast(r, &res);
-    /* TODO: also send the full leaderboard (every player_id + final score,
-     * ranked) to all members so each client can display final standings, not
-     * just the winner. Needs a leaderboard payload in AdminMsg / a new msg. */
-
     /* reset the room so the owner can START another round */
     r->phase = SESSION_WAITING;
     for (int i = 0; i < r->count; i++) {
         Client *m = client_find(r->members[i]);
         if (m) {
             m->state.phase = SESSION_WAITING;
-            m->score       = 0;   /* stale scores must not decide the next round */
+            /* Stale figures must not decide the next round, nor linger on
+             * anyone's scoreboard once it starts. */
+            m->score = 0;
+            m->lines = 0;
         }
     }
+
+    /* The ranked board every client has been watching all round is now the
+     * final table - and it agrees with res.winner above, because both use
+     * standing_ranks_before. Published after the reset so the next round opens
+     * on zeros rather than on the scores that just decided this one. */
+    room_push_standings(r);
+}
+
+/*
+ * SCORE: a player's score/lines moved. Record it and republish the board.
+ *
+ * Both figures change only when a line is cleared, so sessions send this a
+ * handful of times per round rather than per tick - which is what keeps this
+ * fan-out (one message to every member, per change) affordable.
+ */
+static void handle_score(Client *c, const AdminMsg *msg) {
+    if (c->state.room_id == ROOM_NONE) return;
+
+    /* Ignore a report that changes nothing: a duplicate would otherwise cost
+     * a broadcast to the whole room for no visible difference. */
+    if (c->score == msg->score && c->lines == msg->lines) return;
+
+    c->score = msg->score;
+    c->lines = msg->lines;
+
+    room_push_standings(room_find(c->state.room_id));
 }
 
 /* GAMEOVER: a player topped out and reported its final score. The room is only
@@ -374,7 +580,13 @@ static void handle_gameover(Client *c, const AdminMsg *msg) {
     c->state.phase = SESSION_GAME_OVER;
     c->score       = msg->score;          /* remember the reported score */
 
-    room_check_round_end(room_find(c->state.room_id));
+    Room *r = room_find(c->state.room_id);
+    room_check_round_end(r);
+
+    /* This player's row is now finished, and the others are still playing:
+     * publish so their boards grey it out and show the final figure. If the
+     * round just ended, this carries the post-reset state instead. */
+    room_push_standings(r);
 }
 
 /* ---- public API --------------------------------------------------------- */
@@ -412,6 +624,7 @@ void client_handle(int fd, const AdminMsg *msg) {
         case ADMIN_START:    handle_start(c);        break;
         case ADMIN_GARBAGE:  handle_garbage(c, msg); break;
         case ADMIN_GAMEOVER: handle_gameover(c, msg); break;
+        case ADMIN_SCORE:    handle_score(c, msg);   break;
         default: break;   /* admin->session types shouldn't arrive here */
     }
 }
@@ -432,12 +645,19 @@ void client_close(int fd) {
             } else {
                 if (was_owner) {                 /* promote a new owner */
                     Client *o = client_find(r->members[0]);
-                    if (o) { o->state.is_owner = true; send_session(o); }
+                    if (o) o->state.is_owner = true;
+                    /* Announced by room_push_sessions below: the owner marker
+                     * moves on everyone's roster, not just the new owner's. */
                 }
                 /* A player who drops mid-round is gone for good: it has just
                  * been taken out of r->members, so if everyone still in the
                  * room has topped out, this is what ends the round. */
                 room_check_round_end(r);
+
+                /* Their row goes with them - the survivors should not be left
+                 * watching a name and a score that can no longer change. */
+                room_push_sessions(r);
+                room_push_standings(r);
             }
         }
     }

@@ -26,9 +26,25 @@
  */
 #define RENDER_CELL_W 2
 
-/* Columns the board occupies on screen, including both side walls. Callers
- * use this to work out the minimum terminal width they need. */
+/* Columns the board occupies on screen, including both side walls. */
 #define RENDER_BOARD_COLS (BOARD_WIDTH * RENDER_CELL_W + 2)
+
+/*
+ * Smallest terminal render_game() can draw into without clipping.
+ *
+ * Board, a gap, then two side columns: stats/HOLD/NEXT, and the room
+ * scoreboard to their right. Defined here so every caller sizes its check off
+ * the renderer's actual layout - the harnesses used to each carry their own
+ * copy of this arithmetic, which silently went stale the moment the layout
+ * changed.
+ */
+#define RENDER_STATS_COLS     14
+#define RENDER_STANDINGS_COLS 24   /* id, name, score, lines */
+#define RENDER_MIN_COLS (RENDER_BOARD_COLS + 4 + \
+                         RENDER_STATS_COLS + RENDER_STANDINGS_COLS)
+
+/* Board rows, plus the origin, the floor, a gap and the GAME OVER banner. */
+#define RENDER_MIN_ROWS (BOARD_HEIGHT + 5)
 
 /* Draw the whole game state: board (buffer + main), active piece overlay, and
  * the HOLD / NEXT / score panels. */

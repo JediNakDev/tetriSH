@@ -38,6 +38,20 @@ void tetrisbrain_init(GameState *g, unsigned seed) {
         g->next[k] = rng_piece(seed, (unsigned)k);
     g->piece_generated_counter = (unsigned)len;
 
+    /*
+     * g->standings / g->standing_count are deliberately NOT reset here.
+     *
+     * They describe the whole room, which this engine knows nothing about -
+     * tetrisd's admin thread owns them and pushes them down. Clearing them at
+     * the start of a round would blank the opponents' panel every time the
+     * owner pressed START, until the next update happened to arrive; the
+     * server resets the scores themselves when a round ends, so carrying the
+     * array across is both harmless and steadier to look at.
+     *
+     * The engine touches exactly one board. Keep it that way: nothing in
+     * libtetrisbrain should ever read or write these two fields.
+     */
+
     spawn_next(g);   /* pop the first piece as active; refills the queue tail */
 }
 

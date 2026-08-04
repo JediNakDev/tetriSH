@@ -9,6 +9,21 @@ LDFLAGS += -L$(OPENSSL)/lib
 BIN_DIR := bin
 LIB_DIR := lib
 
+#
+# Every header, as a prerequisite for everything that compiles.
+#
+# Without this, changing a struct in include/ rebuilds nothing: make only sees
+# the .c files. That is not a slow build, it is a WRONG one - bin/session kept
+# an old 16-byte SessionState while bin/tetrisd had the new 212-byte version,
+# so the two halves of the server disagreed about the wire format and every
+# UPD_SESSION was silently dropped by the client as the wrong length.
+#
+# Deliberately coarse: any header touches everything. At this size that costs a
+# couple of seconds, and it cannot be wrong the way a hand-maintained list of
+# per-target dependencies eventually is.
+#
+HEADERS := $(shell find include -name '*.h' 2>/dev/null)
+
 LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a \
         $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(LIB_DIR)/libtui.a
 
@@ -41,7 +56,7 @@ LIBCOMMON_OBJS      := $(LIBCOMMON_SRCS:.c=.o)
 LIBTUI_OBJS         := $(LIBTUI_SRCS:.c=.o)
 
 # Pattern rule: compile .c -> .o
-%.o: %.c
+%.o: %.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(LIB_DIR)/libtetrissh.a: $(LIBTETRISSH_OBJS)
@@ -63,63 +78,63 @@ $(LIB_DIR)/libtui.a: $(LIBTUI_OBJS)
 	ar rcs $@ $^
 
 # === Binaries ===
-tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(LIBS)
+tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 # Each system program is its own binary, linked with the shared lib sources.
-$(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS)
+$(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
 # tetrisd and the session binary are two separate programs: tetrisd forks and
 # execs bin/session per client (SESSION_BIN in tetrisd.c), so session.c has its
 # own main() and must not be linked into tetrisd.
-$(BIN_DIR)/tetrisd: src/tetrisd/tetrisd.c src/tetrisd/room.c $(LIBS)
+$(BIN_DIR)/tetrisd: src/tetrisd/tetrisd.c src/tetrisd/room.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/session: src/tetrisd/session.c $(LIBS)
+$(BIN_DIR)/session: src/tetrisd/session.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS)
+$(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/tetrisctl: $(wildcard src/tetrisctl/*.c) $(LIBS)
+$(BIN_DIR)/tetrisctl: $(wildcard src/tetrisctl/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 # tetrisu is the only binary that draws, so -ltui/-lncurses are scoped here
 # rather than added to the global LDLIBS.
 $(BIN_DIR)/tetrisu: LDLIBS += -ltui -lncurses
-$(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS)
+$(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:
 	rm -rf $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o
 # === Tests ===
-$(BIN_DIR)/test_session: tests/test_session.c $(LIB_DIR)/libtetrissh.a
+$(BIN_DIR)/test_session: tests/test_session.c $(LIB_DIR)/libtetrissh.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_session.c -o $(BIN_DIR)/test_session $(LDFLAGS) -ltetrissh -lssl -lcrypto
   
 # No OpenSSL: libhtttp is byte buffers only.
 # End-to-end: execs the real bin/tetrislogd, so it depends on that binary.
-$(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a
+$(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_htttp.c -o $(BIN_DIR)/test_htttp $(LDFLAGS) -lhtttp
 
-$(BIN_DIR)/test_logd: tests/test_logd.c $(LIB_DIR)/libcommon.a
+$(BIN_DIR)/test_logd: tests/test_logd.c $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_logd.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -lcommon
 
 # Spawns a real PipeRunner child; skips those cases when java or the jar is
 # missing, so this stays runnable on a machine without a JVM.
-$(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a
+$(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -lpthread
 
 # Grid rules, garbage included. Pure logic - linked against the brain sources
 # rather than the .a, so it builds and runs even when the rest of the tree does
 # not (no OpenSSL, no htttp, no ncurses).
-$(BIN_DIR)/test_board: tests/test_board.c $(LIBTETRISBRAIN_SRCS)
-	$(CC) $(CFLAGS) $^ -o $@
+$(BIN_DIR)/test_board: tests/test_board.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
 # Admin-side IPC: drives room.c over socketpairs. No crypto, no htttp, no fork,
 # so it needs neither bin/session nor OpenSSL - just room.c itself.
-$(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c
-	$(CC) $(CFLAGS) $^ -o $@
+$(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
 # GUI harnesses. Both are interactive (ncurses), so they are NOT part of `test`.
 # Deliberately linked against sources, not the .a libs: no tetrissh/htttp/OpenSSL
@@ -130,29 +145,29 @@ $(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c
 # derive the hard-drop preview. The fixtures still hand-build every GameState -
 # the brain is only asked a pure question about one - but the isolation is no
 # longer at the link level.
-$(BIN_DIR)/test_render_fixtures: tests/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
-	$(CC) $(CFLAGS) $^ -o $@ -lncurses
+$(BIN_DIR)/test_render_fixtures: tests/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ -lncurses
 
-$(BIN_DIR)/test_gameui: tests/test_gameui.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
-	$(CC) $(CFLAGS) $^ -o $@ -lncurses
+$(BIN_DIR)/test_gameui: tests/test_gameui.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ -lncurses
 
 # Scripted full game: real brain, real inputs, with assertions. Its --dump mode
 # is headless, so unlike the other two this one can also run unattended.
-$(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
-	$(CC) $(CFLAGS) $^ -o $@ -lncurses
+$(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ -lncurses
 
 # Manual-gravity keyboard harness: 't' is the only thing that ticks, so the
 # game only moves when you press a key. Fixed seed by default, so a sequence
 # of keystrokes reproduces exactly.
-$(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS)
-	$(CC) $(CFLAGS) $^ -o $@ -lncurses
+$(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ -lncurses
 
 .PHONY: gui
 gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
           $(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input
   
 # Needs a running bin/tetrisd and real certs, so it is NOT part of `make test`.
-$(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c $(LIBS)
+$(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 .PHONY: test

@@ -247,6 +247,44 @@ static void draw_wait(const Client *c, int spin)
             7, 4,
             "[S] start (ignored unless you own the room)    [Q] leave room");
 
+    /*
+     * Who else is here.
+     *
+     * The server pushes this with every UPD_SESSION, so it stays current as
+     * people arrive and leave without the lobby polling for anything. Drawn in
+     * the order the server sent (join order), which is stable - a list that
+     * reordered itself while people waited would be hard to read.
+     *
+     * Iterating to roster_count and never to MAX_STANDINGS matters: a larger
+     * room sends only its first few, and the rest of the array is stale.
+     */
+    if (c->have_session && c->session.roster_count > 0)
+    {
+        mvprintw(9, 4, "Players in this room (%d)", c->session.roster_count);
+
+        for (int i = 0; i < c->session.roster_count; i++)
+        {
+            const RoomMember *rm = &c->session.roster[i];
+            bool me = (rm->player_id == c->session.player_id);
+
+            /* "you" is worth marking explicitly: every name is "Player N"
+             * until real usernames exist, so the id alone is easy to lose
+             * track of in a room of four. */
+            snprintf(line, sizeof line, "%c %-2d %-10.10s%s%s",
+                     me ? '>' : ' ',
+                     rm->player_id,
+                     rm->name,
+                     rm->is_owner ? "  [owner]" : "",
+                     me ? "  (you)" : "");
+
+            if (me)
+                attron(A_BOLD);
+            mvprintw(10 + i, 4, "%.*s", cols - 8, line);
+            if (me)
+                attroff(A_BOLD);
+        }
+    }
+
     tui_draw_status_bar("waiting");
     refresh();
 }

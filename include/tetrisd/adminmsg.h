@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "libcommon/sessionstate.h"
+#include "libcommon/gamestate.h"   /* PlayerStanding / MAX_STANDINGS */
 
 typedef enum
 {
@@ -49,6 +50,17 @@ typedef enum
     ADMIN_RESULT,       /* room finished: `winner` = winning player_id  */
     ADMIN_REJECT,       /* the last command was refused; `reason` = the
                          * htttp status the client should be told       */
+
+    /* --- session -> admin --- */
+    ADMIN_SCORE,        /* my score/lines changed; `score` and `lines` are
+                         * the new totals. Sent only when they actually
+                         * change - both move solely on a line clear, so this
+                         * is a few messages per round, not per tick.      */
+
+    /* --- admin -> session --- */
+    ADMIN_STANDINGS,    /* the room's scoreboard: `standings` / `standing_count`.
+                         * Broadcast whenever any member's score changes, or
+                         * the membership does.                            */
 } AdminMsgType;
 
 /*
@@ -74,6 +86,22 @@ typedef struct
     int winner;           /* ADMIN_RESULT: winning player_id     */
     int reason;           /* ADMIN_REJECT: one of REJECT_* above  */
     SessionState session; /* ADMIN_SESSION                       */
+
+    /*
+     * ADMIN_STANDINGS payload. This is what makes an AdminMsg large - the
+     * array costs its full size on every message, including a bare JOIN that
+     * has no use for it.
+     *
+     * That waste buys the property adminmsg_read depends on: a fixed-size
+     * record, framed by a single sizeof, with no length header to parse and no
+     * way for the two programs to disagree about where a message ends. A
+     * variable-length payload would mean writing that framing by hand on both
+     * sides of a socketpair shared by two separate binaries. At a few hundred
+     * bytes over a local socket, the simpler framing is worth more than the
+     * bytes.
+     */
+    PlayerStanding standings[MAX_STANDINGS];
+    int            standing_count;
 } AdminMsg;
 
 /*

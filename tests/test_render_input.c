@@ -40,7 +40,7 @@
 #include "libtetrisbrain/tetrisbrain.h"
 
 #define MIN_ROWS (BOARD_HEIGHT + 5)
-#define MIN_COLS (RENDER_BOARD_COLS + 4 + 30)
+#define MIN_COLS RENDER_MIN_COLS
 
 static const char *KINDCH = "?IOTSZJL";
 

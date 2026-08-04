@@ -42,7 +42,7 @@
  * the controls line needs one clear row under it. Cols: board origin 2 +
  * 10 cells * 2 wide + 4 gap + the widest caption. */
 #define MIN_ROWS (BOARD_HEIGHT + 5)
-#define MIN_COLS (RENDER_BOARD_COLS + 4 + 30)
+#define MIN_COLS RENDER_MIN_COLS
 
 #define NEXT_LEN ((int)(sizeof ((GameState *)0)->next / \
                         sizeof ((GameState *)0)->next[0]))
@@ -73,6 +73,9 @@ static void blank(GameState *g) {
     g->hold = PIECE_NONE;
     for (int i = 0; i < (int)(sizeof g->next / sizeof g->next[0]); i++)
         g->next[i] = PIECE_NONE;
+    /* memset would leave this 0, which reads as "I am player 0" - the panel
+     * would name an identity for a board that is not in a room at all. */
+    g->my_player_id = -1;
 }
 
 /* Paint `n` rows of ASCII art onto the bottom of the board. rows[0] is the
@@ -266,6 +269,41 @@ static void fx_game_over(GameState *g) {
     g->level = 2;
 }
 
+/*
+ * 9. The room scoreboard, with every state a row can be in.
+ *
+ * Rows arrive pre-ranked from the server, so they are listed here in the order
+ * the renderer should print them - if the panel reorders anything, that is a
+ * render.c bug. Covers: the local player highlighted at id 2, deliberately
+ * mid-table so "bold" is visibly not the same thing as "top"; a finished
+ * opponent dimmed but still listed, because their score is what the rest are
+ * chasing; and a name longer than the column, so truncation is visible rather
+ * than something that quietly overruns into the next field.
+ */
+static void fx_standings(GameState *g) {
+    static const char *const rows[] = {
+        "..OO......",
+        "..OOTT....",
+    };
+    blank(g);
+    fill_bottom(g, rows, 2);
+
+    g->score = 2400;
+    g->lines = 12;
+    g->level = 2;
+    g->active  = (Piece){ .kind = PIECE_S, .rot = 0, .x = 4, .y = 9 };
+    g->hold    = PIECE_L;
+    g->next[0] = PIECE_I; g->next[1] = PIECE_T; g->next[2] = PIECE_O;
+    g->next[3] = PIECE_J; g->next[4] = PIECE_Z;
+
+    g->my_player_id   = 2;
+    g->standing_count = 4;
+    g->standings[0] = (PlayerStanding){ 0, "Player 0",     8800, 31, false };
+    g->standings[1] = (PlayerStanding){ 1, "Player 1",     5100, 22, true  };
+    g->standings[2] = (PlayerStanding){ 2, "Player 2",     2400, 12, false };
+    g->standings[3] = (PlayerStanding){ 3, "LongNameHere",  400,  3, false };
+}
+
 /* ---- SECTION 2: one continuous game -------------------------------------- */
 /*
  * Each step mutates the state left by the one before it. Only st_setup calls
@@ -379,6 +417,7 @@ static const Fixture FIXTURES[] = {
     { "edge: hold + full next queue",   fx_panels_full     },
     { "edge: stack into buffer",        fx_near_topout     },
     { "edge: game over banner",         fx_game_over       },
+    { "edge: room scoreboard",          fx_standings       },
 
     /* --- storyboard: each follows on from the one above --- */
     { "game: T spawns, well open",      st_setup           },
