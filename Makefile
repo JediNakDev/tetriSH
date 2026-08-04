@@ -102,8 +102,13 @@ $(BIN_DIR)/tetrisctl: $(wildcard src/tetrisctl/*.c) $(LIBS) $(HEADERS)
 
 # tetrisu is the only binary that draws, so -ltetrisui/-lncurses are scoped here
 # rather than added to the global LDLIBS.
+#
+# auth_prototype.c is filtered out rather than wildcarded in: it is a throwaway
+# harness with its own main(), so linking it here would be a duplicate symbol.
+TETRISU_SRCS := $(filter-out src/tetrisu/auth_prototype.c,$(wildcard src/tetrisu/*.c))
+
 $(BIN_DIR)/tetrisu: LDLIBS += -ltetrisui -lncurses
-$(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS) $(HEADERS)
+$(BIN_DIR)/tetrisu: $(TETRISU_SRCS) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:
@@ -161,6 +166,16 @@ $(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/
 # of keystrokes reproduces exactly.
 $(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ -lncurses
+
+# THROWAWAY: the issue #50 auth-screen prototype. Linked against libtetrisui
+# only - no net.c, no tetrissh, no OpenSSL - so it builds and runs even when
+# the rest of the tree does not. Delete this target with the prototype.
+$(BIN_DIR)/proto_auth: src/tetrisu/auth_prototype.c $(LIB_DIR)/libtetrisui.a $(HEADERS)
+	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) -ltetrisui -lncurses
+
+.PHONY: proto-auth
+proto-auth: dirs $(BIN_DIR)/proto_auth
+	./$(BIN_DIR)/proto_auth
 
 .PHONY: gui
 gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
