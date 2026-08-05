@@ -10,7 +10,13 @@
  * <openssl/crypto.h> alone. bin/test_jwt links -lcrypto only, so breaking that
  * rule is a build failure rather than a review comment - which is the point.
  *
- * base64url and the JSON scanner are statics in here, not a second file pair.
+ * WHAT TRAVELS IS FOUR FILES, NOT TWO: jwt.c, jwt.h and the b64url pair. #53
+ * argued for keeping base64url as statics in here for exactly that reason and
+ * the repo owner reversed the call; b64url.h carries the note. Copy all four
+ * or none.
+ *
+ * The JSON scanner stays a set of statics in here. It is shaped around the two
+ * flat objects a JWT has and would be a hazard anywhere else.
  *
  * Two mistakes in this file leave the tests green, which is why it is the one
  * file worth reading the header twice for:
@@ -28,6 +34,7 @@
 #include <openssl/crypto.h>
 #include <openssl/hmac.h>
 
+#include "libtetrisauth/b64url.h"
 #include "libtetrisauth/jwt.h"
 
 /* HMAC-SHA256 output size. Local rather than libtetrissh's HMAC_LEN, because
@@ -49,155 +56,6 @@
  * it would also make two encode paths where there is now one.
  */
 static const char JWT_HDR_JSON[] = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
-
-/* ====================================================================== *
- * base64url, RFC 4648 s5, unpadded                                       *
- *                                                                        *
- * Hand-rolled and table-driven in both directions, with no OpenSSL        *
- * involvement at all.                                                     *
- *                                                                         *
- * EVP_DecodeUpdate and BIO_f_base64 are not options: both treat '-' as a   *
- * soft end-of-input character and '-' is a base64url data character.       *
- * EVP_DecodeBlock would work, but it makes its caller re-pad the segment   *
- * to a multiple of 4, subtract its own padding count from a return value   *
- * that is always a multiple of 3, and then walk the segment anyway to      *
- * reject the whitespace, '+' and '/' it tolerates. Once that walk is       *
- * written the decode is three lines away, so calling OpenSSL after it is   *
- * added work rather than saved work - and the padding arithmetic is        *
- * exactly the kind of invariant a reader has to hold in their head to keep *
- * the function correct. Here output length is a pure function of input     *
- * length. Encode follows decode in the same idiom so that whoever fixes    *
- * one reads both. #53 s2.                                                  *
- * ====================================================================== */
-
-static const char B64_ENC[64] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-/*
- * 6-bit value of each byte, -1 for everything outside the alphabet. RFC 4648
- * s3.3 strictness costs nothing here: '+', '/', '=', CR, LF and space are
- * rejected because they are not in the table, not because someone remembered
- * to check for them.
- */
-static const signed char B64_DEC[256] = {
-    /* 0x00 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0x10 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0x20 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1,
-    /* 0x30 */ 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
-    /* 0x40 */ -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14,
-    /* 0x50 */ 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, 63,
-    /* 0x60 */ -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-    /* 0x70 */ 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1,
-    /* 0x80 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0x90 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0xa0 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0xb0 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0xc0 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0xd0 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0xe0 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    /* 0xf0 */ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-};
-
-/*
- * Bytes b64url_decode() writes for a segment of in_len characters, or -1 if
- * in_len is impossible: an unpadded base64 tail is 4n, 4n+2 or 4n+3 characters
- * and never 4n+1.
- */
-static int b64url_decoded_len(size_t in_len) {
-  size_t rem = in_len % 4;
-  if (rem == 1)
-    return -1;
-  return (int)(in_len / 4 * 3 + (rem == 0 ? 0 : rem - 1));
-}
-
-/*
- * Decode in_len characters into out. Returns the number of bytes written, or
- * -1 on a character outside the alphabet, an impossible length, non-canonical
- * trailing bits, or an out buffer too small.
- */
-static int b64url_decode(unsigned char *out, size_t out_cap, const char *in,
-                         size_t in_len) {
-  int want = b64url_decoded_len(in_len);
-  if (want < 0 || (size_t)want > out_cap)
-    return -1;
-
-  size_t o = 0, i = 0;
-  for (; i + 4 <= in_len; i += 4) {
-    int a = B64_DEC[(unsigned char)in[i]];
-    int b = B64_DEC[(unsigned char)in[i + 1]];
-    int c = B64_DEC[(unsigned char)in[i + 2]];
-    int d = B64_DEC[(unsigned char)in[i + 3]];
-    if (a < 0 || b < 0 || c < 0 || d < 0)
-      return -1;
-    unsigned v =
-        (unsigned)a << 18 | (unsigned)b << 12 | (unsigned)c << 6 | (unsigned)d;
-    out[o++] = (unsigned char)(v >> 16);
-    out[o++] = (unsigned char)(v >> 8);
-    out[o++] = (unsigned char)v;
-  }
-
-  size_t rem = in_len - i;
-  if (rem >= 2) {
-    int a = B64_DEC[(unsigned char)in[i]];
-    int b = B64_DEC[(unsigned char)in[i + 1]];
-    if (a < 0 || b < 0)
-      return -1;
-    unsigned v = (unsigned)a << 18 | (unsigned)b << 12;
-    if (rem == 3) {
-      int c = B64_DEC[(unsigned char)in[i + 2]];
-      if (c < 0)
-        return -1;
-      v |= (unsigned)c << 6;
-    }
-    /*
-     * The bits a short tail does not spend must be zero. Two characters carry
-     * 12 bits and yield one byte, three carry 18 and yield two. Requiring the
-     * remainder to be zero keeps the encoding canonical, so a token cannot be
-     * rewritten into a different string that still verifies. Every encoder,
-     * including the one below, zero-fills them.
-     */
-    if ((v & (rem == 2 ? 0xffffu : 0xffu)) != 0)
-      return -1;
-    out[o++] = (unsigned char)(v >> 16);
-    if (rem == 3)
-      out[o++] = (unsigned char)(v >> 8);
-  }
-  return (int)o;
-}
-
-/*
- * Encode in_len bytes as unpadded base64url and NUL-terminate. Returns the
- * number of characters written, or -1 if out_cap cannot hold them plus the
- * terminator.
- */
-static int b64url_encode(char *out, size_t out_cap, const unsigned char *in,
-                         size_t in_len) {
-  size_t rem = in_len % 3;
-  size_t need = in_len / 3 * 4 + (rem == 0 ? 0 : rem + 1);
-  if (need + 1 > out_cap)
-    return -1;
-
-  size_t o = 0, i = 0;
-  for (; i + 3 <= in_len; i += 3) {
-    unsigned v =
-        (unsigned)in[i] << 16 | (unsigned)in[i + 1] << 8 | (unsigned)in[i + 2];
-    out[o++] = B64_ENC[v >> 18 & 63];
-    out[o++] = B64_ENC[v >> 12 & 63];
-    out[o++] = B64_ENC[v >> 6 & 63];
-    out[o++] = B64_ENC[v & 63];
-  }
-  if (rem > 0) {
-    unsigned v = (unsigned)in[i] << 16;
-    if (rem == 2)
-      v |= (unsigned)in[i + 1] << 8;
-    out[o++] = B64_ENC[v >> 18 & 63];
-    out[o++] = B64_ENC[v >> 12 & 63];
-    if (rem == 2)
-      out[o++] = B64_ENC[v >> 6 & 63];
-  }
-  out[o] = '\0';
-  return (int)o;
-}
 
 /* ====================================================================== *
  * The JSON layer: no writer, no parser                                    *
@@ -253,26 +111,33 @@ typedef struct {
   size_t count; /* members yielded so far */
 } json_iter_t;
 
+/* Point a walker at a buffer. Three fields, no parsing yet. */
 static void json_iter_init(json_iter_t *it, const char *buf, size_t len) {
   it->p = buf;
   it->end = buf + len;
   it->count = 0;
 }
 
+/* Advance past spaces, tabs, CR and LF. */
 static const char *skip_ws(const char *p, const char *end) {
   while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
     p++;
   return p;
 }
 
-/* Nothing but whitespace may follow the closing brace. */
+/* Check that nothing but whitespace follows the closing brace. Trailing bytes
+ * are a rejection, not something to stop reading at. */
 static int json_end(const char *p, const char *end) {
   return skip_ws(p, end) == end ? 0 : -1;
 }
 
 /*
- * Scan a quoted string starting at *p, which must be the opening quote. On
- * success *p lands just past the closing quote and the slice excludes both.
+ * Read a quoted string starting at *p, which must be the opening quote, and
+ * hand back the slice BETWEEN the quotes, still escaped. On success *p lands
+ * just past the closing quote.
+ *
+ * It understands '\' only well enough not to mistake \" for the end of the
+ * string; it never decodes an escape. Raw control characters are rejected.
  */
 static int json_string(const char **p, const char *end, const char **val,
                        size_t *val_len) {
@@ -299,9 +164,14 @@ static int json_string(const char **p, const char *end, const char **val,
 }
 
 /*
- * Yield the next top-level member. Returns 1 with *m filled, 0 at the closing
- * brace with nothing after it, or -1 on anything malformed - which includes a
- * nested value, a missing or trailing comma, and trailing bytes.
+ * The walker, and the heart of the reader. Each call yields the next top-level
+ * "key": value pair as a pair of slices into the buffer. Returns 1 for a
+ * member, 0 at the closing brace, and -1 for anything malformed: a missing
+ * comma, a trailing comma, an unterminated string, trailing bytes, and in
+ * particular a '{' or '[' where a value belongs.
+ *
+ * Refusing nesting is what removes recursion, depth limits and
+ * attacker-controlled stack growth from this file entirely.
  */
 static int json_next(json_iter_t *it, json_member_t *m) {
   const char *end = it->end;
@@ -361,15 +231,19 @@ static int json_next(json_iter_t *it, json_member_t *m) {
   return 1;
 }
 
-/* A slice equals a NUL-terminated literal. Neither side is unescaped, so an
- * escaped spelling of a key simply is not that key. */
+/* Does this slice equal this literal. Used for key names and for "HS256".
+ * Nothing is unescaped on either side, so an escaped spelling of a key simply
+ * is not that key. */
 static int slice_is(const char *s, size_t len, const char *lit) {
   return strlen(lit) == len && memcmp(s, lit, len) == 0;
 }
 
 /*
- * Find key at the top level. Returns 1 with *m filled, 0 if absent, or -1 if
- * the object is malformed or the key appears more than once.
+ * Walk the whole object looking for one key. Returns 1 found with *m filled,
+ * 0 absent, or -1 if the object is malformed OR the key appears twice.
+ *
+ * The duplicate rejection is the part that matters: "last one wins" is how a
+ * smuggled claim slips past a check that read the first copy.
  */
 static int json_find(const char *buf, size_t len, const char *key,
                      json_member_t *m) {
@@ -392,10 +266,13 @@ static int json_find(const char *buf, size_t len, const char *key,
 }
 
 /*
- * Read -?[0-9]+ over exactly the slice. Rejects a leading '+', leading
- * whitespace, leading zeros, trailing junk and overflow. LLONG_MIN is one
- * short of representable here and is rejected as overflow; no NumericDate or
- * user id reaches it.
+ * Read -?[0-9]+ over exactly the slice.
+ *
+ * It exists because the slice is not NUL-terminated, and because strtol would
+ * accept leading whitespace and a leading '+' and would stop silently at the
+ * first junk character. This rejects those, plus leading zeros, trailing junk
+ * and overflow. LLONG_MIN is one short of representable here and is rejected
+ * as overflow; no NumericDate or user id reaches it.
  */
 static int json_int(const char *s, size_t len, long long *out) {
   size_t i = 0;
@@ -427,9 +304,11 @@ static int json_int(const char *s, size_t len, long long *out) {
 }
 
 /*
- * #47's allowlist: [A-Za-z0-9_-], 1 to 15 characters. Case is not folded here,
- * because folding is the account layer's job; this decides only what is safe
- * to place inside a JSON string with no escaper.
+ * Is this #47's allowlist: [A-Za-z0-9_-], 1 to 15 characters. Applied on the
+ * way in (jwt_mint) and on the way out (jwt_verify).
+ *
+ * Case is not folded here, because folding is the account layer's job; this
+ * decides only what is safe to place inside a JSON string with no escaper.
  */
 static int name_ok(const char *s, size_t len) {
   if (len == 0 || len > JWT_NAME_MAX)
@@ -444,9 +323,10 @@ static int name_ok(const char *s, size_t len) {
   return 1;
 }
 
-/* HMAC-SHA256 into mac[JWT_SIG_LEN]. Returns 0 on success. This and the
- * CRYPTO_memcmp below are the whole of what is duplicated rather than reused
- * from libtetrissh, and the whole of what buys this file its portability. */
+/* One HMAC(EVP_sha256(), ...) call into mac[JWT_SIG_LEN]. Returns 0 on
+ * success. This and the single CRYPTO_memcmp in jwt_verify() are the entire
+ * duplication from libtetrissh, and the entire price of this file being
+ * copyable into another tree. */
 static int hmac_sha256(unsigned char mac[JWT_SIG_LEN],
                        const unsigned char *secret, size_t secret_len,
                        const void *msg, size_t msg_len) {
@@ -457,13 +337,21 @@ static int hmac_sha256(unsigned char mac[JWT_SIG_LEN],
   return mac_len == JWT_SIG_LEN ? 0 : -1;
 }
 
-/* A secret this file will use. Bounded above only because OpenSSL's HMAC()
- * takes an int length. */
+/* A secret this file will use: non-NULL, at least JWT_SECRET_MIN_LEN bytes,
+ * and small enough for OpenSSL's int length parameter. */
 static int secret_ok(const unsigned char *secret, size_t secret_len) {
   return secret != NULL && secret_len >= JWT_SECRET_MIN_LEN &&
          secret_len <= (size_t)INT_MAX;
 }
 
+/*
+ * Re-validate the name against the allowlist, build the payload with one
+ * snprintf, base64url-encode header and payload, HMAC THE BYTES JUST BUILT,
+ * append the encoded signature, copy the result out.
+ *
+ * Returns -1 rather than truncating if anything does not fit. Contract in
+ * jwt.h.
+ */
 int jwt_mint(char *out, size_t out_len, const jwt_claims_t *claims,
              const unsigned char *secret, size_t secret_len) {
   if (out != NULL && out_len > 0)
@@ -533,6 +421,18 @@ int jwt_mint(char *out, size_t out_len, const jwt_claims_t *claims,
   return 0;
 }
 
+/*
+ * In order: find exactly two dots and three non-empty segments; take the
+ * signing input as a pointer and a length into the CALLER'S buffer; decode the
+ * signature and reject it unless it is exactly 32 bytes; HMAC and
+ * CRYPTO_memcmp.
+ *
+ * Only BELOW that compare does it declare the decoded header and payload
+ * buffers and read anything, which is how "verify before you read claims" is
+ * held by scope instead of by a comment. Then the header must carry only alg
+ * and typ with alg being HS256, the payload must carry sub, name, iat and exp,
+ * may carry anything else, and expires when now >= exp.
+ */
 jwt_result_t jwt_verify(const char *token, const unsigned char *secret,
                         size_t secret_len, time_t now, jwt_claims_t *out) {
   if (out != NULL)

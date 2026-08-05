@@ -172,15 +172,16 @@ $(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(HEADERS)
 $(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-# The token layer, compiled against jwt.c's SOURCE and linked with -lcrypto
-# ONLY - no -lssl, no -ltetrissh, no -ltetrisauth.
+# The token layer, compiled against jwt.c's and b64url.c's SOURCE and linked
+# with -lcrypto ONLY - no -lssl, no -ltetrissh, no -ltetrisauth.
 #
-# That is not a convenience, it is the assertion: jwt.c exists to be copied
-# into another tree, and #53's whole argument rests on it depending on nothing
-# but <openssl/hmac.h> and <openssl/crypto.h>. An #include "libtetrissh/..."
-# added to jwt.c breaks this link immediately, on `make test`, instead of
-# surviving until someone tries the copy.
-$(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c $(HEADERS)
+# That is not a convenience, it is the assertion: these files exist to be
+# copied into another tree, and #53's whole argument rests on them depending on
+# nothing but <openssl/hmac.h> and <openssl/crypto.h>. An
+# #include "libtetrissh/..." added to either breaks this link immediately, on
+# `make test`, instead of surviving until someone tries the copy.
+$(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c \
+                     src/libtetrisauth/b64url.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcrypto
 
 # The .tetrishrc surface: sample.tetrishrc against the exported key tables, in

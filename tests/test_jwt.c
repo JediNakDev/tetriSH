@@ -5,12 +5,16 @@
  * exactly this.
  *
  * THIS TARGET IS ALSO AN ARCHITECTURAL ASSERTION. It compiles against
- * src/libtetrisauth/jwt.c and links -lcrypto only, so an
- * #include "libtetrissh/..." in jwt.c stops it linking. The portability claim
- * the whole file rests on is a build failure rather than a review comment.
+ * src/libtetrisauth/jwt.c and src/libtetrisauth/b64url.c and links -lcrypto
+ * only, so an #include "libtetrissh/..." in either stops it linking. The
+ * portability claim they rest on is a build failure rather than a review
+ * comment.
  *
- * The base64url and JSON helpers are static inside jwt.c, so every case here
- * is black box through jwt_mint() and jwt_verify(). The padding residues are
+ * Every case here is black box through jwt_mint() and jwt_verify(), including
+ * the base64url ones. b64url.c is reachable directly now that it is its own
+ * file, and these stay at the boundary on purpose: a helper that is correct in
+ * isolation and wired up wrong is the failure this suite has to catch. The
+ * padding residues are
  * covered by walking #47's 1..15 character name range, which moves the payload
  * length through every residue mod 3; '-' and '_' in the output are pinned by
  * the known-answer vector, whose signature segment contains both.
@@ -29,11 +33,15 @@
 
 #include "libtetrisauth/jwt.h"
 
-/* 32 bytes, the RFC 7518 3.2 minimum. Fixed rather than random: the
- * known-answer vector below depends on it. */
+/* The secret every case signs and verifies under: 32 bytes, the RFC 7518 3.2
+ * minimum. Fixed rather than random, because the known-answer vector below
+ * depends on its exact bytes. */
 #define SECRET "0123456789abcdef0123456789abcdef"
 #define SECRET_LEN (sizeof(SECRET) - 1)
 
+/* The clock, injected rather than read: iat, an exp one hour later, and a now
+ * that sits before it. Every case that is not about expiry uses NOW, so a
+ * failure there is never an expiry failure in disguise. */
 #define IAT 1700000000LL
 #define EXP 1700003600LL
 #define NOW ((time_t)1700000000)
@@ -59,11 +67,15 @@ static void run(const char *name, int (*fn)(void)) {
 
 /* === Building tokens jwt_mint() would refuse to produce === */
 
+/* The base64url alphabet again, on this side of the boundary. */
 static const char B64[64] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/* Deliberately a second, independent implementation: if this one and jwt.c's
- * ever disagree, the known-answer vector says which is wrong. */
+/* Bytes to unpadded base64url, for building token segments by hand.
+ *
+ * Deliberately a second, independent implementation rather than a call into
+ * b64url.c: if this one and the library's ever disagree, the known-answer
+ * vector is the third opinion that says which is wrong. */
 static size_t t_b64(char *out, const void *vin, size_t n) {
   const unsigned char *in = vin;
   size_t o = 0, i = 0;
@@ -87,8 +99,13 @@ static size_t t_b64(char *out, const void *vin, size_t n) {
   return o;
 }
 
-/* Encode hdr and pay as the first two segments, then append the HMAC of those
- * bytes under sec. */
+/* Build a fully valid token out of whatever header and payload JSON it is
+ * handed: encode both as the first two segments, then append the HMAC of those
+ * bytes under sec.
+ *
+ * This is what lets the alg and header-strictness cases reach the code they
+ * were written for. Without it they would die at the MAC check, pass, and test
+ * nothing. */
 static void build_signed(char *out, const char *hdr, const char *pay,
                          const unsigned char *sec, size_t sec_len) {
   size_t n = t_b64(out, hdr, strlen(hdr));
@@ -104,8 +121,9 @@ static void build_signed(char *out, const char *hdr, const char *pay,
   t_b64(out + n, mac, sizeof mac);
 }
 
-/* Same, but with a signature segment supplied verbatim - for the cases that
- * keep one token's signature over another token's bytes. */
+/* Same, but with the signature segment supplied verbatim, so one token's
+ * signature can be pasted onto another token's bytes. Only the reordered-keys
+ * case needs this. */
 static void build_with_sig(char *out, const char *hdr, const char *pay,
                            const char *sig_seg) {
   size_t n = t_b64(out, hdr, strlen(hdr));
@@ -115,6 +133,8 @@ static void build_with_sig(char *out, const char *hdr, const char *pay,
   strcpy(out + n, sig_seg);
 }
 
+/* Locate segment 0, 1 or 2 of a token: returns a pointer to its first
+ * character and writes its length. */
 static const char *segment(const char *token, int which, size_t *len) {
   const char *p = token;
   for (int i = 0; i < which; i++)
@@ -124,8 +144,10 @@ static const char *segment(const char *token, int which, size_t *len) {
   return p;
 }
 
-/* Replace one character of a segment with a different alphabet character, so
- * the token stays well-formed base64url and only its bytes change. */
+/* Corrupt one character in the middle of a segment, replacing it with a
+ * different ALPHABET character so the token stays well-formed base64url and
+ * only the bytes it encodes change. That is what makes the expected answer
+ * JWT_E_SIGNATURE rather than JWT_E_MALFORMED. */
 static void flip_in_segment(char *token, int which) {
   size_t len;
   char *p = (char *)segment(token, which, &len);
@@ -133,10 +155,13 @@ static void flip_in_segment(char *token, int which) {
   p[at] = p[at] == 'A' ? 'B' : 'A';
 }
 
+/* The exact header and payload jwt_mint() emits for the claims below, spelled
+ * out so build_signed() can produce near-misses of them. */
 static const char CANONICAL_HEADER[] = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 static const char CANONICAL_PAYLOAD[] =
     "{\"sub\":42,\"name\":\"alice\",\"iat\":1700000000,\"exp\":1700003600}";
 
+/* The one good token the tampering cases start from. */
 static int mint_canonical(char *tok) {
   jwt_claims_t c = {0};
   c.sub = 42;
@@ -148,6 +173,7 @@ static int mint_canonical(char *tok) {
 
 /* === Round trip and encoding === */
 
+/* Mint a token, verify it, and check all four claims come back unchanged. */
 static int test_round_trip(void) {
   char tok[JWT_MAX_LEN];
   CHECK(mint_canonical(tok) == 0, "mint failed");
@@ -183,8 +209,9 @@ static int test_known_answer(void) {
   return 0;
 }
 
-/* #47 allows 1 to 15 characters, which walks the payload length through every
- * residue mod 3 and so through every base64url tail length. */
+/* Names of 1 to 15 characters, which is #47's whole range. It walks the
+ * payload length through every residue mod 3, and so through every base64url
+ * tail length - the padding cases, reached from outside. */
 static int test_every_name_length_round_trips(void) {
   for (size_t n = 1; n <= 15; n++) {
     jwt_claims_t c = {0};
@@ -208,6 +235,8 @@ static int test_every_name_length_round_trips(void) {
 
 /* === Tampering === */
 
+/* One character changed in the header, then the payload, then the signature.
+ * All three must come back JWT_E_SIGNATURE. */
 static int test_flipped_byte_in_each_segment(void) {
   for (int seg = 0; seg < 3; seg++) {
     char tok[JWT_MAX_LEN];
@@ -223,6 +252,7 @@ static int test_flipped_byte_in_each_segment(void) {
   return 0;
 }
 
+/* A good token presented under a different key. */
 static int test_wrong_secret(void) {
   char tok[JWT_MAX_LEN];
   CHECK(mint_canonical(tok) == 0, "mint failed");
@@ -234,6 +264,8 @@ static int test_wrong_secret(void) {
   return 0;
 }
 
+/* A signature segment one character short, so it decodes to 31 bytes and must
+ * be refused on length before any comparison happens. */
 static int test_signature_of_the_wrong_length(void) {
   char tok[JWT_MAX_LEN];
   CHECK(mint_canonical(tok) == 0, "mint failed");
@@ -245,6 +277,9 @@ static int test_signature_of_the_wrong_length(void) {
   return 0;
 }
 
+/* Tokens that are not three non-empty segments of base64url: empty, two
+ * segments, four segments, an empty first segment, and a '+' (base64 but not
+ * base64url). */
 static int test_malformed_shapes(void) {
   jwt_claims_t got;
   char tok[JWT_MAX_LEN];
@@ -287,6 +322,7 @@ static int test_alg_none_with_a_valid_signature(void) {
   return 0;
 }
 
+/* A properly signed HS512 header, and a header carrying no alg at all. */
 static int test_other_algs_rejected(void) {
   char tok[JWT_MAX_LEN];
   jwt_claims_t got;
@@ -307,6 +343,7 @@ static int test_other_algs_rejected(void) {
  * one alone reads as a bug: unknown header parameters MUST be rejected (7519
  * 7.2 step 5) and unknown claims MUST be ignored (7519 4).
  */
+/* A third header parameter (kid) alongside alg and typ, properly signed. */
 static int test_third_header_parameter_rejected(void) {
   char tok[JWT_MAX_LEN];
   build_signed(tok, "{\"alg\":\"HS256\",\"typ\":\"JWT\",\"kid\":\"k1\"}",
@@ -318,6 +355,8 @@ static int test_third_header_parameter_rejected(void) {
   return 0;
 }
 
+/* A fifth claim in the payload, properly signed: it must verify, and the four
+ * known claims must still read correctly. */
 static int test_fifth_claim_ignored(void) {
   char tok[JWT_MAX_LEN];
   build_signed(tok, CANONICAL_HEADER,
@@ -335,6 +374,8 @@ static int test_fifth_claim_ignored(void) {
 
 /* === Claims === */
 
+/* The three points around exp: one second before passes, now == exp fails,
+ * one second after fails. */
 static int test_expiry_boundary(void) {
   char tok[JWT_MAX_LEN];
   CHECK(mint_canonical(tok) == 0, "mint failed");
@@ -352,6 +393,7 @@ static int test_expiry_boundary(void) {
   return 0;
 }
 
+/* A properly signed token with no exp claim at all. */
 static int test_missing_exp_is_not_eternal(void) {
   char tok[JWT_MAX_LEN];
   build_signed(tok, CANONICAL_HEADER,
@@ -392,6 +434,9 @@ static int test_reordered_payload_fails(void) {
   return 0;
 }
 
+/* Payloads that are signed correctly and still wrong: a duplicate claim, a
+ * nested value, exp as a string, exp as 1.5, an escaped name, a 16 character
+ * name, and a missing sub. */
 static int test_bad_payload_shapes(void) {
   struct {
     const char *pay;
@@ -451,6 +496,7 @@ static int test_mint_rejects_names_outside_the_allowlist(void) {
   return 0;
 }
 
+/* A name filling all 16 bytes of the field with no NUL. */
 static int test_mint_rejects_an_unterminated_name(void) {
   jwt_claims_t c = {0};
   c.sub = 1;
@@ -464,6 +510,8 @@ static int test_mint_rejects_an_unterminated_name(void) {
   return 0;
 }
 
+/* A 31 byte secret, on both sides: mint must refuse it and verify must not
+ * return JWT_OK under it. */
 static int test_short_secret(void) {
   const unsigned char short_secret[] = "0123456789abcdef0123456789abcde"; /*31*/
   jwt_claims_t c = {0};
@@ -485,6 +533,8 @@ static int test_short_secret(void) {
   return 0;
 }
 
+/* An output buffer too small for the token: mint refuses rather than
+ * truncating, and leaves nothing behind in it. */
 static int test_mint_refuses_a_small_buffer(void) {
   jwt_claims_t c = {0};
   c.sub = 42;
