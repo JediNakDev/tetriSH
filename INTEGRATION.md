@@ -125,13 +125,23 @@ is a worked example of driving the real daemon from a test.
 # 2. Database integration
 
 `libtetrisdb` gives a daemon a SimpleDB table it owns.
-SimpleDB is a Java library with no server, so the only way in from C is to run
-`simpledb.PipeRunner` as a child process and speak a line protocol to it.
-The library is that child, its pipes, a queue, and the one thread allowed to
+SimpleDB is a Java library with no server, so the way in from C is to run a
+runner as a separate process and speak a line protocol to it.
+The library is that process, its pipes, a queue, and the one thread allowed to
 drive them.
 
 Read `db/docs/c-daemon-integration.md` once before you start. The two
 invariants below come from it and are correctness requirements, not style.
+
+**This section is about `tdb_t`, which never blocks and never fails loudly:
+it drops statements rather than stall a daemon, and reading a result after
+startup is not supported.** That is the right contract for logging and the
+wrong one for anything a user is waiting on. The opposite contract lives in
+the same library as a separate type, `tdb_conn_t` - one connection to the
+shared `SocketRunner`, blocking, with a deadline and a readable result. If you
+need an answer rather than a best-effort write, read
+`include/libtetrisdb/conn.h` instead of this section; the two share the wire
+and nothing else.
 
 ## The two invariants
 
