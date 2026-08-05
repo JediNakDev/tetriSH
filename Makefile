@@ -1,7 +1,12 @@
 CC      := cc
-CFLAGS  := -Wall -Wextra -O2 -Iinclude
+# -Werror=unused-result, and only that one, is deliberate (#60 decision 2):
+# rc_load() and rc_load_root() are warn_unused_result, so "a reader forgot to
+# check whether the config file was found" is a build failure rather than a
+# code review that has to happen every time. Targeted rather than blanket
+# -Werror, so the existing -Wall -Wextra warnings stay warnings.
+CFLAGS  := -Wall -Wextra -Werror=unused-result -O2 -Iinclude
 LDFLAGS := -Llib
-LDLIBS  := -ltetrissh -lhtttp -ltetrisbrain -ltetrisdb -lcommon -lssl -lcrypto -lpthread
+LDLIBS  := -ltetrisauth -ltetrissh -lhtttp -ltetrisbrain -ltetrisdb -lcommon -lssl -lcrypto -lpthread
 OPENSSL := $(shell brew --prefix openssl)
 CFLAGS  += -I$(OPENSSL)/include
 LDFLAGS += -L$(OPENSSL)/lib
@@ -24,23 +29,40 @@ LIB_DIR := lib
 #
 HEADERS := $(shell find include -name '*.h' 2>/dev/null)
 
-LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a \
-        $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(LIB_DIR)/libtetrisui.a
+LIBS := $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a \
+        $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a \
+        $(LIB_DIR)/libtetrisui.a
 
 # tetrish system programs (sys, ...) compiled as standalone binaries, PA1-style.
 TETRISH_LIB_SRCS := $(wildcard src/tetrish/lib/*.c)
 SYSPROG_SRCS     := $(wildcard src/tetrish/system_programs/*.c)
 SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 
-BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
+BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisdb $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
-.PHONY: all clean dirs
-all: dirs $(LIBS) $(BINS)
+.PHONY: all clean dirs rc
+all: dirs rc $(LIBS) $(BINS)
 
 dirs:
 	@mkdir -p $(BIN_DIR) $(LIB_DIR) var/log var/run
 
+# sample.tetrishrc is the documented configuration surface and is tracked in
+# git; .tetrishrc is gitignored, so a fresh clone has no config at all and
+# every reader would refuse to start (#60 decision 3). Installed here rather
+# than by weakening that refusal.
+#
+# NEVER OVERWRITES. An existing .tetrishrc is the operator's file.
+rc:
+	@[ -f .tetrishrc ] || { cp sample.tetrishrc .tetrishrc && \
+	  echo "installed .tetrishrc from sample.tetrishrc"; }
+
 # === Libraries ===
+#
+# Every one of these is a wildcard, which is what keeps the parallel Phase 4
+# sessions off this file: jwt.c (#53), secret.c (#58) and tauth.c (#55) all
+# land in src/libtetrisauth/ with no rule to add, and so do libtetrisdb's
+# tdb_conn_t (#44) and libcommon's root.c (#60).
+LIBTETRISAUTH_SRCS  := $(wildcard src/libtetrisauth/*.c)
 LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
 LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
@@ -48,6 +70,7 @@ LIBTETRISDB_SRCS    := $(wildcard src/libtetrisdb/*.c)
 LIBCOMMON_SRCS      := $(wildcard src/libcommon/*.c)
 LIBTETRISUI_SRCS         := $(wildcard src/libtetrisui/*.c)
 
+LIBTETRISAUTH_OBJS  := $(LIBTETRISAUTH_SRCS:.c=.o)
 LIBTETRISSH_OBJS    := $(LIBTETRISSH_SRCS:.c=.o)
 LIBHTTTP_OBJS       := $(LIBHTTTP_SRCS:.c=.o)
 LIBTETRISBRAIN_OBJS := $(LIBTETRISBRAIN_SRCS:.c=.o)
@@ -58,6 +81,9 @@ LIBTETRISUI_OBJS         := $(LIBTETRISUI_SRCS:.c=.o)
 # Pattern rule: compile .c -> .o
 %.o: %.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(LIB_DIR)/libtetrisauth.a: $(LIBTETRISAUTH_OBJS)
+	ar rcs $@ $^
 
 $(LIB_DIR)/libtetrissh.a: $(LIBTETRISSH_OBJS)
 	ar rcs $@ $^
@@ -100,6 +126,13 @@ $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS) $(HEADERS)
 $(BIN_DIR)/tetrisctl: $(wildcard src/tetrisctl/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
+# One-shot launcher for the shared SocketRunner: preflight, provision, exec the
+# JVM, exit. NOT a daemon and NOT run under dspawn - it needs the child's exit
+# status and it needs the JVM's stderr to land in var/log/tetrisdb.err rather
+# than /dev/null. See docs/adr/0002-starting-the-shared-socketrunner.md.
+$(BIN_DIR)/tetrisdb: $(wildcard src/tetrisdb/*.c) $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
 # tetrisu is the only binary that draws, so -ltetrisui/-lncurses are scoped here
 # rather than added to the global LDLIBS.
 $(BIN_DIR)/tetrisu: LDLIBS += -ltetrisui -lncurses
@@ -124,6 +157,28 @@ $(BIN_DIR)/test_logd: tests/test_logd.c $(LIB_DIR)/libcommon.a $(HEADERS)
 # missing, so this stays runnable on a machine without a JVM.
 $(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -lpthread
+
+# libtetrisauth's entry point. Section C spawns a real SocketRunner and skips
+# when java or the jar is missing; TETRISH_REQUIRE_RUNNER=1 turns that skip
+# into a failure, and CI sets it. Sections A and B need neither.
+$(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
+# The token layer, compiled against jwt.c's SOURCE and linked with -lcrypto
+# ONLY - no -lssl, no -ltetrissh, no -ltetrisauth.
+#
+# That is not a convenience, it is the assertion: jwt.c exists to be copied
+# into another tree, and #53's whole argument rests on it depending on nothing
+# but <openssl/hmac.h> and <openssl/crypto.h>. An #include "libtetrissh/..."
+# added to jwt.c breaks this link immediately, on `make test`, instead of
+# surviving until someone tries the copy.
+$(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcrypto
+
+# The .tetrishrc surface: sample.tetrishrc against the exported key tables, in
+# both directions, plus root resolution. Linked against libcommon only.
+$(BIN_DIR)/test_rc: tests/test_rc.c $(LIB_DIR)/libcommon.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_rc.c -o $@ $(LDFLAGS) -lcommon
 
 # Grid rules, garbage included. Pure logic - linked against the brain sources
 # rather than the .a, so it builds and runs even when the rest of the tree does
@@ -170,14 +225,31 @@ gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
 $(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
+#
+# test_room was built but never run: it has had a rule since before this map,
+# with a comment arguing it is cheap (no crypto, no htttp, no fork), and then
+# it was simply absent from this recipe. Unlike gui and test_client it carries
+# no comment excusing itself, so that was an omission rather than a decision.
+# It joins now because room.c is about to carry auth's display name, and an
+# untested room.c is not an acceptable place to land that.
+#
+# test_auth, test_jwt and test_rc are STUBS today and print so on every run.
+# They are wired up now so no Phase 4 session has to edit this file.
+#
 .PHONY: test
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
-      $(BIN_DIR)/test_board $(BIN_DIR)/test_db $(BIN_DIR)/tetrislogd
+      $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
+      $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
+      $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_board
+	./$(BIN_DIR)/test_room
 	./$(BIN_DIR)/test_session
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd
+	./$(BIN_DIR)/test_rc
 	./$(BIN_DIR)/test_db
+	./$(BIN_DIR)/test_jwt
+	./$(BIN_DIR)/test_auth
 
 .PHONY: start
 start: clean all

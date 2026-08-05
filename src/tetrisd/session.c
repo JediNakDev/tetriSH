@@ -30,6 +30,7 @@
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libtetrissh/tetrissh.h"
 #include "libhtttp/htttp.h"
+#include "libtetrisauth/tetrisauth.h"
 
 /*
  * Load the server's RSA private key.
@@ -115,6 +116,10 @@ static int body_byte(const htttp_request_t *req) {
 static void session_dispatch(Session *s, const htttp_request_t *req) {
     const char *m = req->method;
 
+    /* Guest -> account upgrade (LOGIN/REGISTER/GUEST after the pre-auth gate
+     * already passed). See include/libtetrisauth/tetrisauth.h. */
+    if (tauth_offer(req, &s->session)) return;
+
     /* --- gameplay: only valid once a game is running --- */
     if (s->session.phase == SESSION_PLAYING) {
         if (strcmp(m, "MOVE") == 0) {
@@ -142,6 +147,7 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
     if (strcmp(m, "JOIN") == 0) {
         /* htttp.md: roomid 0=new, >0=that room. One raw byte (0..255). */
         AdminMsg out = { .type = ADMIN_JOIN, .room_id = body_byte(req) };
+        tauth_name(out.name, sizeof out.name);
         admin_send(s->admin_fd, &out);
         /* admin replies with ADMIN_SESSION; handled in the main loop. */
         return;
@@ -348,6 +354,16 @@ void session_main(int client_fd, int admin_fd) {
     EVP_PKEY_free(priv);
 
     if (hs != SESSION_OK) {
+        close(client_fd);
+        close(admin_fd);
+        return;
+    }
+
+    /* Pre-auth gate: owns sh until the client is an account or an accepted
+     * guest. Must run before the poll loop starts - see
+     * include/libtetrisauth/tetrisauth.h ("THE SEAM"). */
+    if (tauth_login(&sh) != TAUTH_OK) {
+        session_close(&sh);
         close(client_fd);
         close(admin_fd);
         return;

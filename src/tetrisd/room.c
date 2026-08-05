@@ -362,9 +362,13 @@ static void handle_join(Client *c, const AdminMsg *msg) {
     c->state.is_owner  = (r->count == 1);        /* first member = owner */
     c->state.phase     = SESSION_WAITING;
 
-    /* No client sends a name, so the server assigns one from the id it just
-     * handed out. Replace this line, and nothing else, to support usernames. */
-    snprintf(c->name, sizeof c->name, "Player %d", c->state.player_id);
+    /* Use the supplied name if non-empty, else Player %d. Empty is what
+     * today's clients send and what a guest sends, so this is unchanged
+     * behaviour until msg->name is ever non-empty (libtetrisauth). */
+    if (msg->name[0] != '\0')
+        snprintf(c->name, sizeof c->name, "%s", msg->name);
+    else
+        snprintf(c->name, sizeof c->name, "Player %d", c->state.player_id);
 
     /* This client starts the round on zero regardless of what its slot held. */
     c->score = 0;
