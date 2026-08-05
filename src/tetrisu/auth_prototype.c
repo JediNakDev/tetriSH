@@ -1,6 +1,24 @@
 /*
  * auth_prototype.c - THROWAWAY PROTOTYPE for issue #50. Do not ship.
  *
+ * VERDICT: VARIANT A.
+ *
+ *   The mode choice is its own screen, then a two-field credential form, then
+ *   the result. B and C survive below only as the alternatives A was chosen
+ *   over - do not read them as live options.
+ *
+ *   What picking A settles beyond the layout:
+ *     - masked input is SHAPE 1, a mask bitmask on tetrisui_form, because that
+ *       is what A calls. See proto_form_masked: the addition is a flag, an
+ *       error line AND a start_field, not just a flag.
+ *     - both credential fields live on one screen, so a failed attempt keeps
+ *       the username for free and can land the cursor on whichever field is
+ *       actually wrong (fix_what).
+ *     - tetrisui_input needs no prefill argument. That was only C's problem.
+ *
+ *   Left open deliberately: the 409 copy (g_guarded_register). It is a
+ *   disclosure decision, not a layout one, and does not follow from A.
+ *
  * THE QUESTION
  *   What do the three new tetrisu auth screens look like and how do they
  *   behave? Specifically: is the login/register/guest choice its own screen or
