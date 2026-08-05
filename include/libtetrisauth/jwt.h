@@ -80,6 +80,12 @@
  * exp is REQUIRED, not merely checked when present. All JWT claims are
  * OPTIONAL, so a token with no exp otherwise reads as non-expiring.
  *
+ * So are the other three. #53's sketch named four call sites and left iat
+ * unread, but a jwt_claims_t whose iat is permanently zero after a successful
+ * verify is a trap for the next reader, and requiring all four makes verify's
+ * output equal to mint's input. This file accepts only tokens shaped like the
+ * ones it mints, which is the same rule that rejects a non-integer exp.
+ *
  * NO JSON WRITER AND NO JSON PARSER. Emit is one snprintf over a fixed format
  * with no escaper; read is a flat single-pass key scanner returning slices,
  * which rejects nesting, rejects duplicate keys, and never unescapes anything.
