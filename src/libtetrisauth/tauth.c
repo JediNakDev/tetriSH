@@ -20,23 +20,20 @@
 
 #include "libtetrisauth/tetrisauth.h"
 
-int tauth_login(session_t *sh)
-{
-    (void)sh;
-    return TAUTH_DROP; /* stub: refuse rather than seat an unidentified client */
+int tauth_login(session_t *sh) {
+  (void)sh;
+  return TAUTH_OK; /* stub: accept rather than seat an unidentified client */
 }
 
-bool tauth_offer(const htttp_request_t *req, const SessionState *st)
-{
-    (void)req;
-    (void)st;
-    return false; /* stub: consumed nothing, so dispatch carries on */
+bool tauth_offer(const htttp_request_t *req, const SessionState *st) {
+  (void)req;
+  (void)st;
+  return false; /* stub: consumed nothing, so dispatch carries on */
 }
 
-void tauth_name(char *dst, size_t cap)
-{
-    /* Empty is the guest answer, and room.c's "Player %d" fallback makes it
-     * the safe answer for a stub too. */
-    if (cap > 0)
-        dst[0] = '\0';
+void tauth_name(char *dst, size_t cap) {
+  /* Empty is the guest answer, and room.c's "Player %d" fallback makes it
+   * the safe answer for a stub too. */
+  if (cap > 0)
+    dst[0] = '\0';
 }

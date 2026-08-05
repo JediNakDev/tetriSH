@@ -26,18 +26,16 @@
 
 #include "libtetrisauth/provision.h"
 
-int tauth_secret_provision(const char *root, char *err, size_t errlen)
-{
-    (void)root;
-    if (err != NULL && errlen > 0)
-        snprintf(err, errlen, "tauth_secret_provision: not implemented");
-    return -1; /* stub: refuse the start rather than pretend a key exists */
+int tauth_secret_provision(const char *root, char *err, size_t errlen) {
+  (void)root;
+  if (err != NULL && errlen > 0)
+    snprintf(err, errlen, "tauth_secret_provision: not implemented");
+  return -1; /* stub: refuse the start rather than pretend a key exists */
 }
 
-int tauth_secret_load(const char *root, unsigned char *out, size_t outlen)
-{
-    (void)root;
-    (void)out;
-    (void)outlen;
-    return -1; /* stub: unusable secret, so LOGIN/REGISTER degrade to 500 */
+int tauth_secret_load(const char *root, unsigned char *out, size_t outlen) {
+  (void)root;
+  (void)out;
+  (void)outlen;
+  return -1; /* stub: unusable secret, so LOGIN/REGISTER degrade to 500 */
 }
