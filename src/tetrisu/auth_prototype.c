@@ -50,14 +50,26 @@
  *   sites can be compared side by side rather than in the abstract. Neither is
  *   added to libtetrisui yet - that is the decision this prototype feeds.
  *
- * A GAP IN THE SETTLED PROTOCOL, FOUND BY BUILDING THIS
- *   #50's status table (401 / 400 / 500) has no answer for "REGISTER, and that
- *   username already exists" - and 401's copy, which the ticket fixes as
- *   "Incorrect username or password", is meaningless on a register: nobody is
- *   guessing at anything. The prototype fills it with 409 so the screen can be
- *   drawn at all, and scenario 4 makes it reachable. See STATUS_TAKEN and
- *   g_guarded_register - the fill is not free, and the client cannot settle it
- *   alone.
+ * CORRECTION - READ THIS BEFORE TRUSTING THE 409 CODE BELOW
+ *   Everything about STATUS_TAKEN and g_guarded_register was worked out
+ *   against the failure table pasted into #50, which lists 401 / 400 / 500 and
+ *   says one message must cover both credential failures. THAT TABLE IS STALE.
+ *
+ *   #47 decision 13 had already overturned it: no such user is 404, wrong
+ *   password is 401, and the reason given is precisely that REGISTER must
+ *   answer 409 on a duplicate username, so username existence leaks there
+ *   anyway. So:
+ *     - 409-on-duplicate was already settled. It is not a gap this prototype
+ *       found; the ticket's own summary just did not carry it.
+ *     - g_guarded_register is DEAD. The enumeration trade it toggles was
+ *       argued explicitly in #47 and knowingly decided the other way, in
+ *       favour of the better message. Guarded mode is kept below only because
+ *       driving it is what showed how much of the disclosure lives in the
+ *       cursor and the cleared field rather than the sentence - which is a
+ *       real finding, and survives the decision going the other way.
+ *     - the screens have FIVE client-visible statuses, not three:
+ *       400 / 401 / 404 / 409 / 500. This prototype only ever draws four.
+ *       Whatever implements A has to add the 404 arm and its copy.
  *
  * RUN:  make proto-auth
  */
