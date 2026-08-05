@@ -62,7 +62,10 @@ rc:
 # sessions off this file: jwt.c (#53), secret.c (#58) and tauth.c (#55) all
 # land in src/libtetrisauth/ with no rule to add, and so do libtetrisdb's
 # tdb_conn_t (#44) and libcommon's root.c (#60).
-LIBTETRISAUTH_SRCS  := $(wildcard src/libtetrisauth/*.c)
+# Two wildcards: json/ is a subdirectory, and the top-level one does not
+# recurse into it.
+LIBTETRISAUTH_SRCS  := $(wildcard src/libtetrisauth/*.c) \
+                       $(wildcard src/libtetrisauth/json/*.c)
 LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
 LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
@@ -148,7 +151,7 @@ $(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:
-	rm -rf $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o
+	rm -rf $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o src/*/*/*.o
 # === Tests ===
 $(BIN_DIR)/test_session: tests/test_session.c $(LIB_DIR)/libtetrissh.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_session.c -o $(BIN_DIR)/test_session $(LDFLAGS) -ltetrissh -lssl -lcrypto
@@ -172,8 +175,8 @@ $(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(HEADERS)
 $(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-# The token layer, compiled against jwt.c's and b64url.c's SOURCE and linked
-# with -lcrypto ONLY - no -lssl, no -ltetrissh, no -ltetrisauth.
+# The token layer, compiled against jwt.c's, b64url.c's and json_handler.c's
+# SOURCE and linked with -lcrypto ONLY - no -lssl, no -ltetrissh, no -ltetrisauth.
 #
 # That is not a convenience, it is the assertion: these files exist to be
 # copied into another tree, and #53's whole argument rests on them depending on
@@ -181,7 +184,8 @@ $(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
 # #include "libtetrissh/..." added to either breaks this link immediately, on
 # `make test`, instead of surviving until someone tries the copy.
 $(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c \
-                     src/libtetrisauth/b64url.c $(HEADERS)
+                     src/libtetrisauth/b64url.c \
+                     src/libtetrisauth/json/json_handler.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcrypto
 
 # The .tetrishrc surface: sample.tetrishrc against the exported key tables, in

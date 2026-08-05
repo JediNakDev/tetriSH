@@ -5,16 +5,16 @@
  * exactly this.
  *
  * THIS TARGET IS ALSO AN ARCHITECTURAL ASSERTION. It compiles against
- * src/libtetrisauth/jwt.c and src/libtetrisauth/b64url.c and links -lcrypto
- * only, so an #include "libtetrissh/..." in either stops it linking. The
- * portability claim they rest on is a build failure rather than a review
- * comment.
+ * src/libtetrisauth/jwt.c, src/libtetrisauth/b64url.c and
+ * src/libtetrisauth/json/json_handler.c, and links -lcrypto only, so an
+ * #include "libtetrissh/..." in any of them stops it linking. The portability
+ * claim they rest on is a build failure rather than a review comment.
  *
  * Every case here is black box through jwt_mint() and jwt_verify(), including
- * the base64url ones. b64url.c is reachable directly now that it is its own
- * file, and these stay at the boundary on purpose: a helper that is correct in
- * isolation and wired up wrong is the failure this suite has to catch. The
- * padding residues are
+ * the base64url and JSON ones. Both are reachable directly now that they are
+ * their own files, and these stay at the boundary on purpose: a helper that is
+ * correct in isolation and wired up wrong is the failure this suite has to
+ * catch. The padding residues are
  * covered by walking #47's 1..15 character name range, which moves the payload
  * length through every residue mod 3; '-' and '_' in the output are pinned by
  * the known-answer vector, whose signature segment contains both.

@@ -10,13 +10,14 @@
  * <openssl/crypto.h> alone. bin/test_jwt links -lcrypto only, so breaking that
  * rule is a build failure rather than a review comment - which is the point.
  *
- * WHAT TRAVELS IS FOUR FILES, NOT TWO: jwt.c, jwt.h and the b64url pair. #53
- * argued for keeping base64url as statics in here for exactly that reason and
- * the repo owner reversed the call; b64url.h carries the note. Copy all four
- * or none.
+ * WHAT TRAVELS IS SIX FILES, NOT TWO: jwt.c, jwt.h, the b64url pair and the
+ * json/json_handler pair. #53 argued for keeping both of those as statics in
+ * here for exactly that reason and the repo owner reversed the call; each
+ * header carries the note. Copy all six or none.
  *
- * The JSON scanner stays a set of statics in here. It is shaped around the two
- * flat objects a JWT has and would be a hazard anywhere else.
+ * What is left in here is the token: the fixed header string, the one snprintf
+ * that is the whole JSON writer, the two HMAC call sites, and the two public
+ * functions.
  *
  * Two mistakes in this file leave the tests green, which is why it is the one
  * file worth reading the header twice for:
@@ -35,14 +36,12 @@
 #include <openssl/hmac.h>
 
 #include "libtetrisauth/b64url.h"
+#include "libtetrisauth/json/json_handler.h"
 #include "libtetrisauth/jwt.h"
 
 /* HMAC-SHA256 output size. Local rather than libtetrissh's HMAC_LEN, because
  * this file links against nothing but -lcrypto and that is the point of it. */
 #define JWT_SIG_LEN 32
-
-/* #47's cap; jwt_claims_t.name is that plus the NUL. */
-#define JWT_NAME_MAX 15
 
 /* Longest payload the emitter below can produce: {"sub": 7 + 20 for a full
  * long long, ,"name":" 9 + 15 + " 1, ,"iat": 7 + 20, ,"exp": 7 + 20, } 1 =
@@ -56,272 +55,6 @@
  * it would also make two encode paths where there is now one.
  */
 static const char JWT_HDR_JSON[] = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
-
-/* ====================================================================== *
- * The JSON layer: no writer, no parser                                    *
- *                                                                         *
- * Emit is one snprintf over a fixed format with no escaper (see            *
- * jwt_mint). Read is this: a single-pass walk that hands back each         *
- * top-level member as a pair of slices into the caller's buffer and never  *
- * builds a value model.                                                    *
- *                                                                          *
- * Four properties, each chosen rather than fallen into:                     *
- *                                                                           *
- *  - NESTING IS REJECTED OUTRIGHT. A '{' or '[' where a value belongs fails. *
- *    The shapes we accept are flat and known, and refusing nesting removes   *
- *    the recursion, the depth limit that would otherwise be needed, and      *
- *    attacker-controlled stack growth as a category. One branch, and it is   *
- *    the largest safety win in the design.                                   *
- *  - STRING SLICES COME BACK STILL ESCAPED and are never unescaped. There is  *
- *    no unescaper in this file. name is checked against #47's allowlist and   *
- *    '\' is not in it, so an escaped name is a rejection rather than a        *
- *    decode. The entire escape-decoding surface, which is where hand-rolled   *
- *    JSON readers historically go wrong, does not exist. The walk understands *
- *    '\' only well enough not to mistake \" for the end of a string.          *
- *  - DUPLICATE KEYS REJECT THE TOKEN. RFC 7519 leaves duplicate member        *
- *    behaviour to the parser, and "last one wins" is how a smuggled claim     *
- *    gets past a check that read the first one. Detection covers the keys     *
- *    that are actually read, which is every key that can change an outcome.   *
- *    The walk is already one pass, so counting hits is free.                  *
- *  - INTEGERS GO THROUGH json_int, NOT strtol. The slice is not               *
- *    NUL-terminated, and strtol would accept leading whitespace and a leading *
- *    '+' and stop silently at the first junk character.                       *
- *                                                                             *
- * One deliberate narrowing: RFC 7519 s2 permits non-integer NumericDate        *
- * values, so a conformant "exp":1.5 from some other issuer is rejected here.   *
- * This file accepts only tokens shaped like the ones it mints. #53 s3.         *
- * ====================================================================== */
-
-typedef enum {
-  JSON_STRING, /* slice excludes the quotes and is still escaped   */
-  JSON_BARE    /* a bare token; only json_int() validates its text */
-} json_kind_t;
-
-typedef struct {
-  const char *key;
-  size_t key_len;
-  const char *val;
-  size_t val_len;
-  json_kind_t kind;
-} json_member_t;
-
-typedef struct {
-  const char *p; /* just past the last value yielded */
-  const char *end;
-  size_t count; /* members yielded so far */
-} json_iter_t;
-
-/* Point a walker at a buffer. Three fields, no parsing yet. */
-static void json_iter_init(json_iter_t *it, const char *buf, size_t len) {
-  it->p = buf;
-  it->end = buf + len;
-  it->count = 0;
-}
-
-/* Advance past spaces, tabs, CR and LF. */
-static const char *skip_ws(const char *p, const char *end) {
-  while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
-    p++;
-  return p;
-}
-
-/* Check that nothing but whitespace follows the closing brace. Trailing bytes
- * are a rejection, not something to stop reading at. */
-static int json_end(const char *p, const char *end) {
-  return skip_ws(p, end) == end ? 0 : -1;
-}
-
-/*
- * Read a quoted string starting at *p, which must be the opening quote, and
- * hand back the slice BETWEEN the quotes, still escaped. On success *p lands
- * just past the closing quote.
- *
- * It understands '\' only well enough not to mistake \" for the end of the
- * string; it never decodes an escape. Raw control characters are rejected.
- */
-static int json_string(const char **p, const char *end, const char **val,
-                       size_t *val_len) {
-  const char *q = *p + 1;
-  const char *start = q;
-
-  while (q < end && *q != '"') {
-    if ((unsigned char)*q < 0x20)
-      return -1; /* raw control character; RFC 8259 s7 */
-    if (*q == '\\') {
-      q++; /* just enough understanding of '\' not to stop at \" */
-      if (q == end)
-        return -1;
-    }
-    q++;
-  }
-  if (q == end)
-    return -1;
-
-  *val = start;
-  *val_len = (size_t)(q - start);
-  *p = q + 1;
-  return 0;
-}
-
-/*
- * The walker, and the heart of the reader. Each call yields the next top-level
- * "key": value pair as a pair of slices into the buffer. Returns 1 for a
- * member, 0 at the closing brace, and -1 for anything malformed: a missing
- * comma, a trailing comma, an unterminated string, trailing bytes, and in
- * particular a '{' or '[' where a value belongs.
- *
- * Refusing nesting is what removes recursion, depth limits and
- * attacker-controlled stack growth from this file entirely.
- */
-static int json_next(json_iter_t *it, json_member_t *m) {
-  const char *end = it->end;
-  const char *p;
-
-  if (it->count == 0) {
-    p = skip_ws(it->p, end);
-    if (p == end || *p++ != '{')
-      return -1;
-    p = skip_ws(p, end);
-    if (p < end && *p == '}')
-      return json_end(p + 1, end); /* {} */
-  } else {
-    p = skip_ws(it->p, end);
-    if (p == end)
-      return -1; /* no closing brace */
-    if (*p == '}')
-      return json_end(p + 1, end);
-    if (*p++ != ',')
-      return -1; /* two members with nothing between them */
-    p = skip_ws(p, end);
-    /* A '}' here is a trailing comma, and falls into the key check below. */
-  }
-
-  if (p == end || *p != '"')
-    return -1;
-  if (json_string(&p, end, &m->key, &m->key_len) != 0)
-    return -1;
-
-  p = skip_ws(p, end);
-  if (p == end || *p++ != ':')
-    return -1;
-  p = skip_ws(p, end);
-  if (p == end)
-    return -1;
-
-  if (*p == '"') {
-    m->kind = JSON_STRING;
-    if (json_string(&p, end, &m->val, &m->val_len) != 0)
-      return -1;
-  } else if (*p == '{' || *p == '[') {
-    return -1; /* nesting; see the block comment above */
-  } else {
-    const char *start = p;
-    while (p < end && *p != ',' && *p != '}' && *p != ' ' && *p != '\t' &&
-           *p != '\n' && *p != '\r')
-      p++;
-    if (p == start)
-      return -1;
-    m->kind = JSON_BARE;
-    m->val = start;
-    m->val_len = (size_t)(p - start);
-  }
-
-  it->p = p;
-  it->count++;
-  return 1;
-}
-
-/* Does this slice equal this literal. Used for key names and for "HS256".
- * Nothing is unescaped on either side, so an escaped spelling of a key simply
- * is not that key. */
-static int slice_is(const char *s, size_t len, const char *lit) {
-  return strlen(lit) == len && memcmp(s, lit, len) == 0;
-}
-
-/*
- * Walk the whole object looking for one key. Returns 1 found with *m filled,
- * 0 absent, or -1 if the object is malformed OR the key appears twice.
- *
- * The duplicate rejection is the part that matters: "last one wins" is how a
- * smuggled claim slips past a check that read the first copy.
- */
-static int json_find(const char *buf, size_t len, const char *key,
-                     json_member_t *m) {
-  json_iter_t it;
-  json_member_t cur;
-  int found = 0, rc;
-
-  json_iter_init(&it, buf, len);
-  while ((rc = json_next(&it, &cur)) == 1) {
-    if (!slice_is(cur.key, cur.key_len, key))
-      continue;
-    if (found)
-      return -1; /* duplicate */
-    found = 1;
-    *m = cur;
-  }
-  if (rc < 0)
-    return -1;
-  return found;
-}
-
-/*
- * Read -?[0-9]+ over exactly the slice.
- *
- * It exists because the slice is not NUL-terminated, and because strtol would
- * accept leading whitespace and a leading '+' and would stop silently at the
- * first junk character. This rejects those, plus leading zeros, trailing junk
- * and overflow. LLONG_MIN is one short of representable here and is rejected
- * as overflow; no NumericDate or user id reaches it.
- */
-static int json_int(const char *s, size_t len, long long *out) {
-  size_t i = 0;
-  int neg = 0;
-  unsigned long long acc = 0;
-
-  if (i < len && s[i] == '-') {
-    neg = 1;
-    i++;
-  }
-  if (i == len)
-    return -1;
-  if (s[i] == '0' && len - i > 1)
-    return -1;
-
-  for (; i < len; i++) {
-    if (s[i] < '0' || s[i] > '9')
-      return -1;
-    unsigned d = (unsigned)(s[i] - '0');
-    if (acc > (unsigned long long)LLONG_MAX / 10)
-      return -1;
-    acc *= 10;
-    if (acc > (unsigned long long)LLONG_MAX - d)
-      return -1;
-    acc += d;
-  }
-  *out = neg ? -(long long)acc : (long long)acc;
-  return 0;
-}
-
-/*
- * Is this #47's allowlist: [A-Za-z0-9_-], 1 to 15 characters. Applied on the
- * way in (jwt_mint) and on the way out (jwt_verify).
- *
- * Case is not folded here, because folding is the account layer's job; this
- * decides only what is safe to place inside a JSON string with no escaper.
- */
-static int name_ok(const char *s, size_t len) {
-  if (len == 0 || len > JWT_NAME_MAX)
-    return 0;
-  for (size_t i = 0; i < len; i++) {
-    char c = s[i];
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-        (c >= '0' && c <= '9') || c == '_' || c == '-')
-      continue;
-    return 0;
-  }
-  return 1;
-}
 
 /* One HMAC(EVP_sha256(), ...) call into mac[JWT_SIG_LEN]. Returns 0 on
  * success. This and the single CRYPTO_memcmp in jwt_verify() are the entire
@@ -369,7 +102,7 @@ int jwt_mint(char *out, size_t out_len, const jwt_claims_t *claims,
   const char *name = claims->name;
   if (memchr(name, '\0', sizeof claims->name) == NULL)
     return -1;
-  if (!name_ok(name, strlen(name)))
+  if (!auth_name_ok(name, strlen(name)))
     return -1;
 
   char pay[JWT_PAYLOAD_MAX];
@@ -516,16 +249,16 @@ jwt_result_t jwt_verify(const char *token, const unsigned char *secret,
 
       json_iter_init(&it, hdr, (size_t)hdr_len);
       while ((rc = json_next(&it, &cur)) == 1) {
-        if (slice_is(cur.key, cur.key_len, "typ")) {
+        if (json_slice_is(cur.key, cur.key_len, "typ")) {
           if (typ_seen++)
             return JWT_E_ALG;
           continue; /* s5.1 makes typ advisory; we do not read its value */
         }
-        if (!slice_is(cur.key, cur.key_len, "alg"))
+        if (!json_slice_is(cur.key, cur.key_len, "alg"))
           return JWT_E_ALG;
         if (alg_seen++)
           return JWT_E_ALG;
-        if (cur.kind != JSON_STRING || !slice_is(cur.val, cur.val_len, "HS256"))
+        if (cur.kind != JSON_STRING || !json_slice_is(cur.val, cur.val_len, "HS256"))
           return JWT_E_ALG;
       }
       if (rc < 0)
@@ -574,7 +307,7 @@ jwt_result_t jwt_verify(const char *token, const unsigned char *secret,
     /* The slice is still escaped and nothing here unescapes it. '\' is not in
      * #47's allowlist, so an escaped name is a rejection rather than a
      * decode. */
-    if (rc == 0 || m.kind != JSON_STRING || !name_ok(m.val, m.val_len))
+    if (rc == 0 || m.kind != JSON_STRING || !auth_name_ok(m.val, m.val_len))
       return JWT_E_CLAIMS;
     memcpy(out->name, m.val, m.val_len);
     out->name[m.val_len] = '\0';

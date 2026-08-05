@@ -22,9 +22,13 @@
  * makes, for the same reason.
  *
  * make test enforces that boundary rather than trusting it: bin/test_jwt is
- * compiled against jwt.c and linked with -lcrypto only, so reaching for a
- * libtetrissh, libhtttp or libcommon symbol from jwt.c stops it linking
- * immediately.
+ * compiled against jwt.c, b64url.c and json/json_handler.c and linked with
+ * -lcrypto only, so reaching for a libtetrissh, libhtttp or libcommon symbol
+ * from any of them stops it linking immediately.
+ *
+ * WHAT TRAVELS IS SIX FILES: this header, jwt.c, and the b64url and
+ * json/json_handler pairs. #53 wanted base64url and the JSON reader kept as
+ * statics inside jwt.c so that the answer was two; that call was reversed.
  *
  * The exact strength of that guard, since #53 states it slightly too strongly
  * and an implementer should not over-trust it: it catches USING a symbol, not
