@@ -1,12 +1,12 @@
 /*
  * b64url.c - base64url, RFC 4648 s5, unpadded.
  *
- * Contract and the reasoning behind it in include/libtetrisauth/b64url.h.
+ * Contract and the reasoning behind it in jwt_helper/b64url.h.
  * Nothing here depends on OpenSSL, on the rest of libtetrisauth, or on
  * anything but <stddef.h>.
  */
 
-#include "libtetrisauth/b64url.h"
+#include "b64url.h"
 
 /* The alphabet: A-Z, a-z, 0-9, '-', '_'. Encoding is a lookup - take a 6-bit
  * value 0..63, index in, get the character. */

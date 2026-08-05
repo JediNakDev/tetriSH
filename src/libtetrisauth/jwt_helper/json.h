@@ -1,8 +1,8 @@
-#ifndef LIBTETRISAUTH_JSON_HANDLER_H
-#define LIBTETRISAUTH_JSON_HANDLER_H
+#ifndef LIBTETRISAUTH_JWT_HELPER_JSON_H
+#define LIBTETRISAUTH_JWT_HELPER_JSON_H
 
 /* ====================================================================== *
- * json_handler.h - the JSON layer: no writer, no parser                   *
+ * json.h - the JSON layer: no writer, no parser                           *
  *                                                                         *
  * There is no JSON writer anywhere in libtetrisauth. Emit is one snprintf  *
  * over a fixed format with no escaper, and it lives at its call site in    *
@@ -18,11 +18,12 @@
  *    attacker-controlled stack growth as a category. One branch, and it is   *
  *    the largest safety win in the design.                                   *
  *  - STRING SLICES COME BACK STILL ESCAPED and are never unescaped. There is  *
- *    no unescaper in this pair. A JWT's name claim is checked against #47's   *
- *    allowlist and '\' is not in it, so an escaped name is a rejection rather *
- *    than a decode. The entire escape-decoding surface, which is where        *
- *    hand-rolled JSON readers historically go wrong, does not exist. The walk *
- *    understands '\' only well enough not to mistake \" for a closing quote.  *
+ *    no unescaper in this pair, and there is no plan for one: jwt.c compares   *
+ *    a name against an allowlist that does not contain '\', so an escaped name *
+ *    is a rejection rather than a decode. The entire escape-decoding surface,  *
+ *    which is where hand-rolled JSON readers historically go wrong, does not   *
+ *    exist. The walk understands '\' only well enough not to mistake \" for a  *
+ *    closing quote.                                                            *
  *  - DUPLICATE KEYS REJECT THE OBJECT. RFC 7519 leaves duplicate member       *
  *    behaviour to the parser, and "last one wins" is how a smuggled claim     *
  *    gets past a check that read the first one. Detection covers the keys     *
@@ -32,6 +33,11 @@
  *    NUL-terminated, and strtol would accept leading whitespace and a leading *
  *    '+' and stop silently at the first junk character.                       *
  *                                                                             *
+ * BESIDE ITS .c AND NOT IN include/, for the same reason as the warning below.
+ * jwt.c is the only consumer, and the auth request body is not JSON at all -
+ * it is LF-split fields, which is part of why #47's allowlist excludes LF.
+ * There is no second caller waiting.
+ *
  * NOT A GENERAL JSON READER, AND MUST NOT BECOME ONE. It is shaped around the  *
  * two flat objects a JWT has: no nesting, no arrays, no floats, no escapes, no *
  * allocation. RFC 7519 s2 permits non-integer NumericDate values, so a         *
@@ -42,12 +48,6 @@
  * ====================================================================== */
 
 #include <stddef.h>
-
-/*
- * #47's username cap: 15 characters plus the NUL, which is why
- * jwt_claims_t.name is char[16].
- */
-#define AUTH_NAME_MAX 15
 
 typedef enum {
   JSON_STRING, /* slice excludes the quotes and is still escaped   */
@@ -105,18 +105,4 @@ int json_slice_is(const char *s, size_t len, const char *lit);
  */
 int json_int(const char *s, size_t len, long long *out);
 
-/*
- * Is this #47's allowlist: [A-Za-z0-9_-], 1 to AUTH_NAME_MAX characters.
- *
- * Not a JSON rule, and it sits here because it is the rule that makes the
- * escaper-free emitter safe: no character in that set needs escaping, so a
- * caller that validates with this can format a name straight into a JSON
- * string. Widen the allowlist and the emitters that trust it start producing
- * malformed JSON, which is why jwt_mint() re-checks rather than trusting its
- * caller.
- *
- * Case is not folded here; folding is the account layer's job.
- */
-int auth_name_ok(const char *s, size_t len);
-
-#endif /* LIBTETRISAUTH_JSON_HANDLER_H */
+#endif /* LIBTETRISAUTH_JWT_HELPER_JSON_H */

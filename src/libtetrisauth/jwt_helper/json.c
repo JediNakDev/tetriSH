@@ -1,9 +1,9 @@
 /*
- * json_handler.c - the read side of libtetrisauth's JSON layer.
+ * json.c - the read side of libtetrisauth's JSON layer.
  *
  * Contract, the four properties this is built on, and the warning against
  * growing it into a general reader are all in
- * include/libtetrisauth/json/json_handler.h. Read that first.
+ * jwt_helper/json.h. Read that first.
  *
  * Nothing here allocates, copies, or unescapes. Every value handed back is a
  * (pointer, length) slice into the caller's buffer, which is what lets
@@ -14,7 +14,7 @@
 #include <limits.h>
 #include <string.h>
 
-#include "libtetrisauth/json/json_handler.h"
+#include "json.h"
 
 void json_iter_init(json_iter_t *it, const char *buf, size_t len) {
   it->p = buf;
@@ -177,17 +177,4 @@ int json_int(const char *s, size_t len, long long *out) {
   }
   *out = neg ? -(long long)acc : (long long)acc;
   return 0;
-}
-
-int auth_name_ok(const char *s, size_t len) {
-  if (len == 0 || len > AUTH_NAME_MAX)
-    return 0;
-  for (size_t i = 0; i < len; i++) {
-    char c = s[i];
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-        (c >= '0' && c <= '9') || c == '_' || c == '-')
-      continue;
-    return 0;
-  }
-  return 1;
 }

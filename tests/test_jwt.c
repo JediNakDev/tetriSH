@@ -5,8 +5,8 @@
  * exactly this.
  *
  * THIS TARGET IS ALSO AN ARCHITECTURAL ASSERTION. It compiles against
- * src/libtetrisauth/jwt.c, src/libtetrisauth/b64url.c and
- * src/libtetrisauth/json/json_handler.c, and links -lcrypto only, so an
+ * src/libtetrisauth/jwt.c, src/libtetrisauth/jwt_helper/b64url.c and
+ * src/libtetrisauth/jwt_helper/json.c, and links -lcrypto only, so an
  * #include "libtetrissh/..." in any of them stops it linking. The portability
  * claim they rest on is a build failure rather than a review comment.
  *

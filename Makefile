@@ -27,7 +27,11 @@ LIB_DIR := lib
 # couple of seconds, and it cannot be wrong the way a hand-maintained list of
 # per-target dependencies eventually is.
 #
-HEADERS := $(shell find include -name '*.h' 2>/dev/null)
+# src/ as well as include/: private helper headers that deliberately stay out
+# of include/ - src/libtetrissh/common.h, src/libtetrisauth/jwt_helper/*.h -
+# are headers like any other, and leaving them out reintroduces exactly the
+# stale rebuild this list exists to prevent.
+HEADERS := $(shell find include src -name '*.h' 2>/dev/null)
 
 LIBS := $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a \
         $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a \
@@ -62,10 +66,10 @@ rc:
 # sessions off this file: jwt.c (#53), secret.c (#58) and tauth.c (#55) all
 # land in src/libtetrisauth/ with no rule to add, and so do libtetrisdb's
 # tdb_conn_t (#44) and libcommon's root.c (#60).
-# Two wildcards: json/ is a subdirectory, and the top-level one does not
+# Two wildcards: jwt_helper/ is a subdirectory and the top-level one does not
 # recurse into it.
 LIBTETRISAUTH_SRCS  := $(wildcard src/libtetrisauth/*.c) \
-                       $(wildcard src/libtetrisauth/json/*.c)
+                       $(wildcard src/libtetrisauth/jwt_helper/*.c)
 LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
 LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
@@ -175,8 +179,8 @@ $(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(HEADERS)
 $(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-# The token layer, compiled against jwt.c's, b64url.c's and json_handler.c's
-# SOURCE and linked with -lcrypto ONLY - no -lssl, no -ltetrissh, no -ltetrisauth.
+# The token layer, compiled against the SOURCE of jwt.c, b64url.c and json.c,
+# and linked with -lcrypto ONLY - no -lssl, no -ltetrissh, no -ltetrisauth.
 #
 # That is not a convenience, it is the assertion: these files exist to be
 # copied into another tree, and #53's whole argument rests on them depending on
@@ -184,8 +188,8 @@ $(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
 # #include "libtetrissh/..." added to either breaks this link immediately, on
 # `make test`, instead of surviving until someone tries the copy.
 $(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c \
-                     src/libtetrisauth/b64url.c \
-                     src/libtetrisauth/json/json_handler.c $(HEADERS)
+                     src/libtetrisauth/jwt_helper/b64url.c \
+                     src/libtetrisauth/jwt_helper/json.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcrypto
 
 # The .tetrishrc surface: sample.tetrishrc against the exported key tables, in

@@ -1,13 +1,17 @@
-#ifndef LIBTETRISAUTH_B64URL_H
-#define LIBTETRISAUTH_B64URL_H
+#ifndef LIBTETRISAUTH_JWT_HELPER_B64URL_H
+#define LIBTETRISAUTH_JWT_HELPER_B64URL_H
 
 /*
  * b64url.h - base64url, RFC 4648 s5, unpadded. Hand-rolled and table-driven in
  * both directions, with no OpenSSL involvement at all.
  *
- * jwt.c is the only consumer that exists in this tree and, as far as anything
- * planned goes, always will be: #47 stores salt and digest as hex rather than
- * base64, so nothing else in libtetrisauth wants an encoder.
+ * BESIDE ITS .c AND NOT IN include/, for the reason src/libtetrissh/common.h
+ * is: jwt.c is the only consumer that exists in this tree and, as far as
+ * anything planned goes, always will be. #47 stores salt and digest as hex
+ * rather than base64, so nothing else in libtetrisauth wants an encoder, and a
+ * public header would advertise a surface with no callers. The directory name
+ * is the statement - reach in from tauth.c or secret.c and it is already
+ * wrong.
  *
  * #53 rejected this split, arguing one file pair travels to the reuse project
  * more cleanly than two and that base64url is spelling rather than a second
@@ -59,4 +63,4 @@ int b64url_decode(unsigned char *out, size_t out_cap, const char *in,
 int b64url_encode(char *out, size_t out_cap, const unsigned char *in,
                   size_t in_len);
 
-#endif /* LIBTETRISAUTH_B64URL_H */
+#endif /* LIBTETRISAUTH_JWT_HELPER_B64URL_H */

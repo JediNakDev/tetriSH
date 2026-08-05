@@ -22,13 +22,16 @@
  * makes, for the same reason.
  *
  * make test enforces that boundary rather than trusting it: bin/test_jwt is
- * compiled against jwt.c, b64url.c and json/json_handler.c and linked with
+ * compiled against jwt.c, jwt_helper/b64url.c and jwt_helper/json.c and linked
+ * with
  * -lcrypto only, so reaching for a libtetrissh, libhtttp or libcommon symbol
  * from any of them stops it linking immediately.
  *
- * WHAT TRAVELS IS SIX FILES: this header, jwt.c, and the b64url and
- * json/json_handler pairs. #53 wanted base64url and the JSON reader kept as
- * statics inside jwt.c so that the answer was two; that call was reversed.
+ * WHAT TRAVELS IS SIX FILES: this header, jwt.c, and the b64url and json pairs
+ * in src/libtetrisauth/jwt_helper/. Those two headers are private and stay out
+ * of include/ - the directory name is the contract, and nothing else in
+ * libtetrisauth may reach into it. #53 wanted both kept as statics inside
+ * jwt.c so that the answer was two; that call was reversed.
  *
  * The exact strength of that guard, since #53 states it slightly too strongly
  * and an implementer should not over-trust it: it catches USING a symbol, not
@@ -46,14 +49,16 @@
  *
  * jwt_verify() computes the MAC over token[0 .. second_dot) as a pointer and
  * a length INTO THE CALLER'S BUFFER - never copied, never re-encoded, never
- * rebuilt - and the decoded header and payload buffers are declared BELOW the
- * CRYPTO_memcmp. So RFC 7519 section 7.2's "verify before you read claims" is
- * held by scope rather than by a comment: a reader cannot move a claim read
- * above the signature check without also moving a declaration, and moving a
- * declaration is a visible edit rather than an accident. The companion rule,
- * "sign over the original received bytes and never a re-encoding", is held by
- * the same shape - at signature time nothing has been decoded, so there is
- * nothing to re-encode from.
+ * rebuilt - and the only code that decodes a segment lives in check_header()
+ * and read_claims(), which jwt_verify() calls after check_signature() has
+ * returned JWT_OK. So RFC 7519 section 7.2's "verify before you read claims"
+ * is held by call order rather than by a comment: the buffers a claim would be
+ * read from do not exist in jwt_verify()'s frame at all, so reading one early
+ * means moving a CALL, which is a visible edit rather than an accident. The
+ * companion rule, "sign over the original received bytes and never a
+ * re-encoding", is held by the same split - split_token() is the only thing
+ * that ever produces a signing input, and it produces it before anything has
+ * been decoded, so there is no re-encoding available to sign by mistake.
  *
  * ONE DELIBERATE DEVIATION FROM RFC 7519 section 7.2's STEP ORDER: alg is
  * checked AFTER the MAC. The RFC's order exists so a multi-algorithm library
