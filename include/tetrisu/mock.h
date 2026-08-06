@@ -60,9 +60,8 @@ typedef enum
                     * seen); GUEST -> 200 with no delay, because a guest
                     * opens no database connection at all (#52 Invariant
                     * A). Draws the automatic downgrade-to-guest screen. */
-    MOCK_CONFLICT, /* every method -> 409. Models the guest-upgrade arm:
-                    * already authenticated, or not SESSION_IDLE - #57's one
-                    * ambiguous 409 cell (REGISTER during upgrade). */
+    MOCK_CONFLICT, /* every method -> 409; exercises unexpected state conflict
+                    * handling during the initial auth gate. */
     MOCK_CAPDROP,  /* LOGIN -> 401, then a faked disconnect on the second
                     * LOGIN; REGISTER/GUEST -> 200. What auth_max_attempts
                     * exhaustion does to the process (#61) - the "second

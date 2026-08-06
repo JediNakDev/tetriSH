@@ -1,18 +1,9 @@
 /*
  * screen_auth.c - the auth gate: mode choice, credential form, result (#50).
  *
- * Two entry points share everything below them:
- *
- *   screen_auth(c)          the first auth on this connection. Offers
- *                           LOGIN / REGISTER / GUEST. Cancelling the mode
- *                           choice quits the program - there is nothing to
- *                           go back to, the session is gated until one of
- *                           the three succeeds (#50).
- *   screen_auth_upgrade(c)  reached from the lobby menu by a guest who
- *                           decides to sign in (#57 section 2). Offers only
- *                           LOGIN / REGISTER - sending GUEST again would be
- *                           a pointless round trip - and cancelling returns
- *                           to the lobby rather than quitting.
+ * screen_auth(c) offers LOGIN / REGISTER / GUEST before entering the lobby.
+ * Cancelling the mode choice quits the program because the session is gated
+ * until one of the three succeeds (#50).
  *
  * The reply wait is poll-shaped, never a blocking session_recv(): in mock
  * mode there is no fd at all, only a tick, and a bare blocking call would
@@ -174,11 +165,9 @@ static ScreenResult guest_flow(Client *c)
         return SCR_DISCONNECTED;
 
     /* A guest opens no database connection at all (#52 Invariant A), so a
-     * refusal here can only be the state-conflict 409 (guest-upgrade path
-     * is the only way to reach this with a still-live desync) - unreachable
-     * from the mode-choice screen by construction, but drawn rather than
-     * asserted, per #57 section 2's reasoning against crashing an ncurses
-     * program on a desync. */
+     * refusal here is unreachable from the mode-choice screen by construction.
+     * Draw it rather than asserting, so a client/server desync cannot crash an
+     * ncurses program. */
     say("Could not continue as guest",
         "Unexpected server state. Try again, or quit and reconnect.");
     return SCR_BACK;
@@ -186,12 +175,9 @@ static ScreenResult guest_flow(Client *c)
 
 /*
  * LOGIN or REGISTER, looping on a refusal until it succeeds, disconnects, or
- * the user cancels the form. registering picks the method; upgrade picks
- * which 409 story is true (#57 section 2's table) and whether a 500 may
- * auto-downgrade to guest (only meaningful the first time - an upgrade
- * attempt is already a guest).
+ * the user cancels the form. registering picks the method.
  */
-static ScreenResult credential_flow(Client *c, bool registering, bool upgrade)
+static ScreenResult credential_flow(Client *c, bool registering)
 {
     char values[2][TETRISUI_FIELD_LEN];
     memset(values, 0, sizeof values);
@@ -254,15 +240,8 @@ static ScreenResult credential_flow(Client *c, bool registering, bool upgrade)
         switch (status)
         {
         case 500:
-            say(upgrade ? "Account service unreachable"
-                        : "Account service unreachable",
-                upgrade
-                    ? "Could not reach the account service. Still signed in "
-                      "as a guest."
-                    : "Could not reach the account service - continuing as "
-                      "a guest.");
-            if (upgrade)
-                return SCR_BACK;
+            say("Account service unreachable",
+                "Could not reach the account service - continuing as a guest.");
             {
                 ClientEvent gev = send_guest_and_wait(c);
                 if (gev == CLI_EV_DISCONNECT)
@@ -301,37 +280,13 @@ static ScreenResult credential_flow(Client *c, bool registering, bool upgrade)
             continue;
 
         case 409:
-            if (registering && !upgrade)
+            if (registering)
             {
                 snprintf(err_buf, sizeof err_buf,
                          "That username is taken. Pick another.");
                 error = err_buf;
                 start_field = 0;
                 continue;
-            }
-            if (registering && upgrade)
-            {
-                /* The one cell the status line and the method both leave
-                 * ambiguous (#57 section 2): a duplicate name and "already
-                 * signed in" both land here, and there is no response body
-                 * to tell them apart. True under either reading. */
-                snprintf(err_buf, sizeof err_buf,
-                         "Registration refused. That username is taken, or "
-                         "this connection is already signed in. Try a "
-                         "different name. If it keeps failing, quit and "
-                         "reconnect.");
-                error = err_buf;
-                start_field = 0;
-                continue;
-            }
-            if (!registering && upgrade)
-            {
-                /* State conflict only - no name is being created, so the
-                 * form does not reopen on a field (#57 section 2). */
-                say("Cannot log in",
-                    "Already signed in on this connection, or still in a "
-                    "room. Leave the room and try again.");
-                return SCR_BACK;
             }
             /* LOGIN, first auth: tauth_login() runs before any state exists
              * to conflict with, so this status is unreachable except as a
@@ -351,34 +306,21 @@ static ScreenResult credential_flow(Client *c, bool registering, bool upgrade)
     }
 }
 
-static ScreenResult auth_flow(Client *c, bool upgrade)
+ScreenResult screen_auth(Client *c)
 {
     for (;;)
     {
-        const char *items[3];
-        int n = 0;
-        items[n++] = "Log in";
-        items[n++] = "Register";
-        int guest_idx = -1;
-        if (!upgrade)
-            guest_idx = n, items[n++] = "Play as guest";
-
-        int sel = tetrisui_menu(upgrade ? "tetrisu - log in" : "tetrisu - welcome",
-                                items, n,
-                                upgrade ? "Up/Down move  Enter select  Esc cancel"
-                                        : "Up/Down move  Enter select  q quit");
+        const char *items[] = {"Log in", "Register", "Play as guest"};
+        int sel = tetrisui_menu("tetrisu - welcome", items, 3,
+                                "Up/Down move  Enter select  q quit");
         if (sel < 0)
-            return upgrade ? SCR_BACK : SCR_QUIT;
+            return SCR_QUIT;
 
-        ScreenResult r = (sel == guest_idx) ? guest_flow(c)
-                                            : credential_flow(c, sel == 1, upgrade);
+        ScreenResult r =
+            (sel == 2) ? guest_flow(c) : credential_flow(c, sel == 1);
 
         if (r == SCR_BACK)
             continue; /* mode choice again */
         return r;     /* SCR_AUTH_OK or SCR_DISCONNECTED */
     }
 }
-
-ScreenResult screen_auth(Client *c) { return auth_flow(c, false); }
-
-ScreenResult screen_auth_upgrade(Client *c) { return auth_flow(c, true); }

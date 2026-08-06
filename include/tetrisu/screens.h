@@ -52,27 +52,13 @@ ScreenResult screen_connect(Client *c, const char *host, int port,
  * wait for a reply is poll-shaped, not a blocking session_recv() - the mock
  * backend has no fd, only a tick, and a bare blocking call would hang
  * --mock forever on the mode-choice screen (#62). Called once, right after
- * screen_connect()/client_mock_init() leave the client CLI_CONNECTED, and
- * again from the lobby menu for a guest who chooses to log in (#57 - the
- * guest-upgrade arm). Returns SCR_AUTH_OK, SCR_QUIT (user backed out before
- * ever authenticating - only possible the first time, since a guest upgrade
- * has somewhere to cancel back TO) or SCR_DISCONNECTED.
+ * screen_connect()/client_mock_init() leave the client CLI_CONNECTED.
+ * Returns SCR_AUTH_OK, SCR_QUIT (user backed out before authenticating) or
+ * SCR_DISCONNECTED.
  */
 ScreenResult screen_auth(Client *c);
 
-/*
- * The guest-upgrade arm (#57 section 2): LOGIN / REGISTER only, no GUEST
- * item (already one), and cancelling the mode choice returns SCR_BACK to
- * the lobby rather than SCR_QUIT - there is somewhere to go back to this
- * time. Called from screen_main_menu(), gated the same way tauth_offer()
- * gates it server-side: CLI_CONNECTED and, once have_session, room_id ==
- * ROOM_NONE. That mirror is an affordance, not a mechanism - the server
- * still enforces it, and a drifted copy just means a 409 credential_flow()
- * already renders correctly (#57).
- */
-ScreenResult screen_auth_upgrade(Client *c);
-
-/* Create room / join by id / log in (guest upgrade, #57) / quit. */
+/* Create room / join by id / quit. */
 ScreenResult screen_main_menu(Client *c);
 
 /* Ask for a room id and send JOIN. room_id 0 creates a new room. */
