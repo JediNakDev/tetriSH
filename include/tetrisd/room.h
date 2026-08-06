@@ -25,6 +25,17 @@ void client_handle(int fd, const AdminMsg *msg);
  * reassign ownership if it was the owner, and notify its roommates. */
 void client_close(int fd);
 
+/*
+ * Next session whose socketpair filled up, or -1 when there are none.
+ *
+ * The admin's ends are non-blocking so that one client which stops reading
+ * cannot stall the thread serving every room. When a write to such a session
+ * would block it is recorded here instead, because room.c must not close the
+ * fd itself - the admin owns the poll set. Drain this each pass and
+ * drop_session() what it returns.
+ */
+int client_take_wedged(void);
+
 /* ---- read-only views, for the control plane ----------------------------- */
 /*
  * These exist so tetrisctl can be answered without g_clients/g_rooms leaving

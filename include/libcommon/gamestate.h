@@ -26,7 +26,7 @@
 #define BOARD_BUFFER_HEIGHT  6    /* spawn rows on top */
 #define BOARD_HEIGHT (BOARD_MAIN_HEIGHT + BOARD_BUFFER_HEIGHT)
 
-/* The seven one-sided tetrominoes, plus an empty sentinel. */
+/* The seven one-sided tetrominoes, plus an empty sentinel and garbage. */
 typedef enum {
     PIECE_NONE = 0,
     PIECE_I,
@@ -36,7 +36,20 @@ typedef enum {
     PIECE_Z,
     PIECE_J,
     PIECE_L,
-    PIECE_COUNT      /* number of real pieces + 1 (for NONE) */
+
+    /* One past the last spawnable piece. The generator picks from
+     * PIECE_I..PIECE_L, so its range must be derived from THIS and never from
+     * PIECE_COUNT - anything added below would otherwise turn up in the queue
+     * as a playable piece. New tetrominoes go above this line. */
+    PIECE_SPAWNABLE,
+
+    /* A junk cell pushed up from below by an opponent's line clear. Never
+     * spawns and has no shape: it only ever exists as a locked cell in
+     * board[][]. It is a PieceKind so that "occupied" stays one concept for
+     * collision and line clearing; only the colour differs. */
+    PIECE_GARBAGE,
+
+    PIECE_COUNT      /* number of distinct cell values */
 } PieceKind;
 
 /* One board cell: PIECE_NONE = empty, else the kind that locked here. */
@@ -107,6 +120,14 @@ typedef struct {
     unsigned piece_generated_counter;
 
     bool   game_over;
+
+    /*
+     * Garbage rows earned and not yet sent. The engine adds to this on every
+     * multi-line clear but cannot send anything, so the session drains it to
+     * the admin, which routes it to an opponent. Drain by setting it to 0;
+     * whatever is left stays pending.
+     */
+    int garbage_out;
 
     /*
      * The room's scoreboard, as of the last update from the server.

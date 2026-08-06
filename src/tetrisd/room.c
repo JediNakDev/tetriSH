@@ -151,10 +151,38 @@ static void room_del_member(Room *r, int fd) {
 
 /* ---- sending ------------------------------------------------------------ */
 
+/*
+ * Sessions whose socketpair filled up, waiting for the admin to close them.
+ * room.c cannot close an fd itself: the admin owns the poll set, and freeing
+ * the number behind its back lets the listener reuse it immediately.
+ */
+#define WEDGED_MAX 16
+static int g_wedged[WEDGED_MAX];
+static int g_wedged_n = 0;
+
+/* Dedup: one broadcast can hit the same bad session several times. */
+static void mark_wedged(int fd) {
+    for (int i = 0; i < g_wedged_n; i++)
+        if (g_wedged[i] == fd) return;
+    if (g_wedged_n < WEDGED_MAX)
+        g_wedged[g_wedged_n++] = fd;
+}
+
+int client_take_wedged(void) {
+    if (g_wedged_n == 0) return -1;
+    int fd = g_wedged[0];
+    for (int i = 1; i < g_wedged_n; i++) g_wedged[i - 1] = g_wedged[i];
+    g_wedged_n--;
+    return fd;
+}
+
 static void send_msg(int fd, const AdminMsg *m) {
-    /* Best-effort: a dead peer is cleaned up via client_close when the admin
-     * thread sees its socketpair hang up. */
-    (void)adminmsg_write(fd, m);
+    /* A full socketpair means this session is finished, not merely slow. The
+     * message cannot just be skipped - a partial write desyncs the stream - so
+     * record the fd and let the admin close it. -1 is left alone: that fd is
+     * about to report POLLHUP and be dropped by the normal path. */
+    if (adminmsg_write(fd, m) == ADMINMSG_WOULDBLOCK)
+        mark_wedged(fd);
 }
 
 /* Push a session its current SessionState (phase / room / owner). */
@@ -467,7 +495,7 @@ static void handle_start(Client *c) {
     room_push_standings(r);
 }
 
-/* GARBAGE(lines): forward as RECV_GARBAGE to every other member of the room. */
+/* GARBAGE(lines): forward as RECV_GARBAGE to one random other member. */
 static void handle_garbage(Client *c, const AdminMsg *msg) {
     if (c->state.room_id == ROOM_NONE) return;
     if (msg->lines <= 0)               return;
@@ -475,14 +503,24 @@ static void handle_garbage(Client *c, const AdminMsg *msg) {
     Room *r = room_find(c->state.room_id);
     if (!r) return;
 
+    /* Gather the eligible targets before choosing. Picking an index into
+     * r->members and re-rolling on a skip would bias toward whoever follows a
+     * skipped slot. Players who already topped out are not targets. */
+    int cand[MAX_ROOM_MEMBERS];
+    int n = 0;
+    for (int i = 0; i < r->count; i++) {
+        if (r->members[i] == c->fd) continue;         /* never the sender */
+        Client *t = client_find(r->members[i]);
+        if (!t || t->state.phase != SESSION_PLAYING) continue;
+        cand[n++] = r->members[i];
+    }
+    if (n == 0) return;                               /* nobody left to hit */
+
     AdminMsg out;
     memset(&out, 0, sizeof out);
     out.type  = ADMIN_RECV_GARBAGE;
     out.lines = msg->lines;
-
-    for (int i = 0; i < r->count; i++)
-        if (r->members[i] != c->fd)              /* everyone but the sender */
-            send_msg(r->members[i], &out);
+    send_msg(cand[gen_seed() % (unsigned)n], &out);
 }
 
 /*

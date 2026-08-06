@@ -96,3 +96,37 @@ int board_clear_lines(GameState *g) {
 
     return cleared;
 }
+
+bool board_add_garbage(GameState *g, int rows) {
+    if (rows <= 0) return true;
+    if (rows > BOARD_HEIGHT) rows = BOARD_HEIGHT;
+
+    /* Whatever sits in the top `rows` rows is about to be pushed past row 0.
+     * If any of it is a locked cell, the stack no longer fits on the board. */
+    bool topped = false;
+    for (int r = 0; r < rows && !topped; r++)
+        for (int c = 0; c < BOARD_WIDTH; c++)
+            if (g->board[r][c] != PIECE_NONE) { topped = true; break; }
+
+    /* Lift the stack. dst always trails src, so a forward scan never
+     * overwrites a row it still has to read. */
+    for (int dst = 0; dst < BOARD_HEIGHT - rows; dst++)
+        for (int c = 0; c < BOARD_WIDTH; c++)
+            g->board[dst][c] = g->board[dst + rows][c];
+
+    /* Lay the new rows in underneath, all sharing one hole. */
+    for (int r = BOARD_HEIGHT - rows; r < BOARD_HEIGHT; r++)
+        for (int c = 0; c < BOARD_WIDTH; c++)
+            g->board[r][c] = (c == GARBAGE_HOLE_COL) ? PIECE_NONE
+                                                     : (Cell)PIECE_GARBAGE;
+
+    /* The falling piece kept its coordinates while the stack rose under it, so
+     * it may now be buried. Walk it up until it is clear - or off the top, in
+     * which case there is nowhere to put it. */
+    while (g->active.kind != PIECE_NONE && board_collides(g, g->active)) {
+        if (g->active.y <= -piece_size(g->active)) return false;
+        g->active.y--;
+    }
+
+    return !topped;
+}

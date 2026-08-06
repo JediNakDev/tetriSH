@@ -62,6 +62,7 @@ static PieceKind kind_of(char ch) {
         case 'Z': return PIECE_Z;
         case 'J': return PIECE_J;
         case 'L': return PIECE_L;
+        case '#': return PIECE_GARBAGE;
         default:  return PIECE_NONE;   /* '.' or anything else */
     }
 }
@@ -80,13 +81,43 @@ static void blank(GameState *g) {
 
 /* Paint `n` rows of ASCII art onto the bottom of the board. rows[0] is the
  * highest of the group, rows[n-1] sits on the floor. Each string is one
- * character per column, '.' = empty, 'I'/'O'/'T'/'S'/'Z'/'J'/'L' = locked. */
+ * character per column, '.' = empty, 'I'/'O'/'T'/'S'/'Z'/'J'/'L' = locked,
+ * '#' = garbage. */
 static void fill_bottom(GameState *g, const char *const *rows, int n) {
     for (int i = 0; i < n; i++) {
         int r = BOARD_HEIGHT - n + i;
         for (int c = 0; c < BOARD_WIDTH && rows[i][c]; c++)
             g->board[r][c] = (Cell)kind_of(rows[i][c]);
     }
+}
+
+/*
+ * 10. Garbage from an opponent: three junk rows under a live stack, all
+ *     sharing the hole at column 5.
+ *
+ *     The one to check the garbage colour against. It sits directly beneath
+ *     locked pieces of every hue and underneath the falling J's ghost, so all
+ *     three treatments - solid, stipple-in-piece-colour, stipple-in-white -
+ *     are on screen at once. Garbage must not read as any of: a locked piece,
+ *     the ghost, or an empty cell.
+ */
+static void fx_garbage(GameState *g) {
+    static const char *const rows[] = {
+        "..I.......",
+        "..I..T....",
+        "IOOZZTTTLL",
+        "#####.####",
+        "#####.####",
+        "#####.####",
+    };
+    blank(g);
+    fill_bottom(g, rows, 6);
+    g->active = (Piece){ .kind = PIECE_J, .rot = 0, .x = 4, .y = 6 };
+    g->hold  = PIECE_S;
+    g->next[0] = PIECE_Z;
+    g->score = 4200;
+    g->lines = 18;
+    g->level = 2;
 }
 
 /* ---- state transitions (for the storyboard) ----------------------------- */
@@ -418,6 +449,7 @@ static const Fixture FIXTURES[] = {
     { "edge: stack into buffer",        fx_near_topout     },
     { "edge: game over banner",         fx_game_over       },
     { "edge: room scoreboard",          fx_standings       },
+    { "edge: garbage rows",             fx_garbage         },
 
     /* --- storyboard: each follows on from the one above --- */
     { "game: T spawns, well open",      st_setup           },

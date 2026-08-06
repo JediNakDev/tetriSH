@@ -28,6 +28,7 @@
 #include "tetrisd/session.h"
 #include "tetrisd/adminmsg.h"
 #include "libtetrisbrain/tetrisbrain.h"
+#include "libtetrisbrain/board.h"      /* board_add_garbage */
 #include "libtetrissh/tetrissh.h"
 #include "libhtttp/htttp.h"
 #include "libtetrisauth/tetrisauth.h"
@@ -101,6 +102,21 @@ static void session_start_game(Session *s, unsigned seed) {
 }
 
 
+/*
+ * Forward any attack the brain has banked, and clear it.
+ *
+ * The rules decide how much garbage a clear is worth (see garbage_earn in
+ * action.c); this only carries it. Cleared only once the admin has taken it,
+ * so a full socketpair delays an attack rather than losing it.
+ */
+static void session_flush_garbage(Session *s) {
+    if (s->game.garbage_out <= 0) return;
+
+    AdminMsg out = { .type = ADMIN_GARBAGE, .lines = s->game.garbage_out };
+    if (admin_send(s->admin_fd, &out) == 0)
+        s->game.garbage_out = 0;
+}
+
 /* Value of the request's first body byte as an int (0..255). Empty body -> 0.
  * Serves every single-byte argument: MOVE/ROTATE/DROP flags and JOIN room id. */
 static int body_byte(const htttp_request_t *req) {
@@ -135,6 +151,7 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
         if (strcmp(m, "DROP") == 0) {
             int type = body_byte(req);                 /* 0=soft, 1=hard */
             tetrisbrain_input(&s->game, type ? MOVE_HARD_DROP : MOVE_SOFT_DROP);
+            session_flush_garbage(s);   /* a drop can complete a clear */
             return;
         }
         if (strcmp(m, "HOLD") == 0) {
@@ -241,8 +258,18 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
             session_push_session(s, sh);
             break;
         case ADMIN_RECV_GARBAGE:
-            /* TODO: add m->lines garbage rows to s->game. Needs a garbage
-             * function in libtetrisbrain (not implemented yet). */
+            /* Only mid-round: a late attack must not disturb a finished board
+             * or one waiting to start. Pushed straight out so the player sees
+             * the rows arrive rather than on the next tick.
+             *
+             * game_over is checked as well as the phase: the phase only flips
+             * on the next tick, leaving a window in which a dead board would
+             * still take a hit and shift under the GAME OVER banner. */
+            if (s->session.phase == SESSION_PLAYING && !s->game.game_over) {
+                if (!board_add_garbage(&s->game, m->lines))
+                    s->game.game_over = true;
+                session_push_game(s, sh);
+            }
             break;
         case ADMIN_STANDINGS:
             /*
@@ -432,6 +459,7 @@ void session_main(int client_fd, int admin_fd) {
             next_tick += TICK_MS;
             if (s.session.phase == SESSION_PLAYING) {
                 tetrisbrain_tick(&s.game);
+                session_flush_garbage(&s);   /* gravity can complete a clear */
 
                 /*
                  * Tell the admin when our figures move, so it can republish

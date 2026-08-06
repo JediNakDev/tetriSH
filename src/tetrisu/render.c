@@ -46,7 +46,8 @@ enum
     CP_PALE_S,
     CP_PALE_Z,
     CP_PALE_J,
-    CP_PALE_L
+    CP_PALE_L,
+    CP_GARBAGE   /* must stay after the pale block: see CP_PALE_OFFSET */
 };
 
 /* Distance from a solid pair to its pale twin, so one lookup serves both. */
@@ -119,6 +120,9 @@ static void init_colors(void)
     init_pair(CP_PALE_Z, COLOR_RED, -1);
     init_pair(CP_PALE_J, COLOR_BLUE, -1);
     init_pair(CP_PALE_L, COLOR_WHITE, -1);
+
+    /* Garbage: white, stippled rather than solid so it reads as rubble. */
+    init_pair(CP_GARBAGE, COLOR_WHITE, -1);
 }
 
 static int piece_color(PieceKind k)
@@ -171,6 +175,17 @@ static void draw_pale_cell(int y, int x, PieceKind k)
  * clearly readable, that is the whole point of showing the buffer at all. */
 static void draw_cell(int y, int x, PieceKind k, int dim)
 {
+    /* piece_color() has no pair for garbage; without this it would fall
+     * through to the empty branch and a blocking row would look open. */
+    if (k == PIECE_GARBAGE)
+    {
+        attron(COLOR_PAIR(CP_GARBAGE));
+        for (int i = 0; i < CELL_W; i++)
+            mvaddch(y, x + i, ACS_CKBOARD);
+        attroff(COLOR_PAIR(CP_GARBAGE));
+        return;
+    }
+
     int cp = piece_color(k);
     if (cp)
     {

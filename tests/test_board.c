@@ -221,6 +221,151 @@ static int test_same_seed_same_game(void)
 
 /* --- harness ------------------------------------------------------------ */
 
+/* --- garbage ------------------------------------------------------------- */
+
+static int test_garbage_lifts_the_stack(void)
+{
+    GameState g;
+    blank(&g, 1);
+    g.board[BOARD_HEIGHT - 1][0] = PIECE_S;      /* marker on the floor */
+
+    CHECK(board_add_garbage(&g, 2) == true, "two rows must fit on an empty board");
+    CHECK(g.board[BOARD_HEIGHT - 3][0] == PIECE_S, "the stack must rise by two");
+
+    for (int r = BOARD_HEIGHT - 2; r < BOARD_HEIGHT; r++)
+        for (int c = 0; c < BOARD_WIDTH; c++) {
+            Cell want = (c == GARBAGE_HOLE_COL) ? PIECE_NONE : PIECE_GARBAGE;
+            CHECK(g.board[r][c] == want, "garbage row has the wrong shape");
+        }
+    return 0;
+}
+
+/* Every row of a batch shares one hole, so plugging that column clears the
+ * lot. This is what makes garbage answerable instead of merely punishing. */
+static int test_garbage_shares_one_hole(void)
+{
+    GameState g;
+    blank(&g, 1);
+
+    CHECK(board_add_garbage(&g, 3) == true, "three rows must fit");
+    CHECK(board_clear_lines(&g) == 0, "garbage must not clear itself");
+
+    for (int r = BOARD_HEIGHT - 3; r < BOARD_HEIGHT; r++)
+        g.board[r][GARBAGE_HOLE_COL] = PIECE_T;
+    CHECK(board_clear_lines(&g) == 3, "filling one column must clear the batch");
+    return 0;
+}
+
+static int test_garbage_can_top_out(void)
+{
+    GameState g;
+    blank(&g, 1);
+    g.board[0][4] = PIECE_Z;                     /* a cell in the very top row */
+
+    CHECK(board_add_garbage(&g, 1) == false,
+          "pushing a locked cell past row 0 must report a top out");
+    return 0;
+}
+
+/*
+ * The realistic way garbage kills.
+ *
+ * Pushing locked cells off the top is hard: there are BOARD_BUFFER_HEIGHT
+ * spare rows above the main field to absorb the lift. What actually happens
+ * first is that the raised stack reaches the spawn zone, and the next piece
+ * has nowhere to appear - the ordinary top-out, reached by a new route.
+ */
+static int test_garbage_kills_by_blocking_spawn(void)
+{
+    GameState g;
+    tetrisbrain_init(&g, 3);
+
+    /* A wall filling the whole main field, column 9 left open so that none of
+     * it clears. The buffer above is still empty. */
+    for (int r = BOARD_HEIGHT - BOARD_MAIN_HEIGHT; r < BOARD_HEIGHT; r++)
+        fill_row(&g, r, 9);
+
+    CHECK(board_add_garbage(&g, 3) == true,
+          "with a clear buffer, 3 rows must not push anything off the top");
+    CHECK(board_spawn_piece(&g, PIECE_O) == false,
+          "the raised stack must leave the next piece nowhere to spawn");
+    return 0;
+}
+
+static int test_garbage_zero_is_a_noop(void)
+{
+    GameState g, before;
+    blank(&g, 1);
+    fill_row(&g, BOARD_HEIGHT - 1, 3);
+    before = g;
+
+    CHECK(board_add_garbage(&g, 0) == true, "zero rows must succeed");
+    CHECK(memcmp(&g, &before, sizeof g) == 0, "zero rows must change nothing");
+    CHECK(board_add_garbage(&g, -2) == true, "negative rows must succeed");
+    CHECK(memcmp(&g, &before, sizeof g) == 0, "negative rows must change nothing");
+    return 0;
+}
+
+/* The falling piece keeps its coordinates while the stack rises under it, so
+ * it has to be lifted or it ends up embedded in the new rows. */
+static int test_garbage_lifts_the_falling_piece(void)
+{
+    GameState g;
+    blank(&g, 1);
+    CHECK(board_spawn_piece(&g, PIECE_O) == true, "spawn an O");
+
+    Piece step = g.active;
+    for (step.y = g.active.y + 1; !board_collides(&g, step); step.y++)
+        g.active.y = step.y;
+    int landed = g.active.y;
+
+    CHECK(board_add_garbage(&g, 2) == true, "two rows must fit");
+    CHECK(g.active.y == landed - 2, "the falling piece must ride up with the stack");
+    CHECK(!board_collides(&g, g.active), "the falling piece must not be buried");
+    return 0;
+}
+
+/*
+ * The attack rule, driven through the public API: N rows cleared at once earn
+ * N-1 rows of garbage, and a single earns nothing.
+ *
+ * Both set up rows that need only columns 3 and 4 - exactly where an O spawns
+ * and exactly its width - so one hard drop completes them.
+ */
+static void need_o_footprint(GameState *g, int rows)
+{
+    for (int r = BOARD_HEIGHT - rows; r < BOARD_HEIGHT; r++)
+        for (int c = 0; c < BOARD_WIDTH; c++)
+            g->board[r][c] = (c == 3 || c == 4) ? PIECE_NONE : PIECE_T;
+}
+
+static int test_single_earns_no_garbage(void)
+{
+    GameState g;
+    tetrisbrain_init(&g, 7);
+    need_o_footprint(&g, 1);
+    CHECK(board_spawn_piece(&g, PIECE_O) == true, "spawn an O");
+
+    tetrisbrain_input(&g, MOVE_HARD_DROP);
+    CHECK(g.lines == 1, "the O must complete one row");
+    CHECK(g.garbage_out == 0, "a single must earn no garbage");
+    return 0;
+}
+
+static int test_double_earns_one_garbage_row(void)
+{
+    GameState g;
+    tetrisbrain_init(&g, 7);
+    need_o_footprint(&g, 2);
+    CHECK(board_spawn_piece(&g, PIECE_O) == true, "spawn an O");
+    CHECK(g.garbage_out == 0, "nothing earned before the drop");
+
+    tetrisbrain_input(&g, MOVE_HARD_DROP);
+    CHECK(g.lines == 2, "the O must complete both rows");
+    CHECK(g.garbage_out == 1, "a double must earn one garbage row");
+    return 0;
+}
+
 static void run(const char *name, int (*fn)(void))
 {
     tests_run++;
@@ -250,6 +395,14 @@ int main(void)
     run("spawn fails when blocked", test_spawn_fails_when_blocked);
     run("hard drops eventually top out", test_repeated_hard_drops_top_out);
     run("same seed gives the same game", test_same_seed_same_game);
+    run("garbage lifts the stack", test_garbage_lifts_the_stack);
+    run("garbage shares one hole", test_garbage_shares_one_hole);
+    run("garbage can top the board out", test_garbage_can_top_out);
+    run("garbage kills by blocking spawn", test_garbage_kills_by_blocking_spawn);
+    run("zero or negative garbage is a no-op", test_garbage_zero_is_a_noop);
+    run("garbage lifts the falling piece", test_garbage_lifts_the_falling_piece);
+    run("a single earns no garbage", test_single_earns_no_garbage);
+    run("a double earns one garbage row", test_double_earns_one_garbage_row);
 
     printf("%d/%d passed\n", tests_run - tests_failed, tests_run);
     return tests_failed == 0 ? 0 : 1;

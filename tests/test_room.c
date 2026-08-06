@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 
@@ -354,23 +355,105 @@ static int t_start_twice_ignored(void) {
 
 /* ---- GARBAGE ------------------------------------------------------------ */
 
-static int t_garbage_skips_sender(void) {
+/*
+ * One attack lands on exactly ONE opponent - not the sender, and not everyone.
+ * Fanning out would multiply an attack by the size of the room.
+ */
+static int t_garbage_hits_one_opponent(void) {
     Sess a, b, c;
     int room = join(&a, 130, 0);        CHECK(room > 0, "a join");
     CHECK(join(&b, 131, room) == room, "b join");
     CHECK(join(&c, 132, room) == room, "c join");
-    drain(&a);
+    op(&a, ADMIN_START, 0, 0, 0);
+    drain(&a); drain(&b); drain(&c);
 
     op(&a, ADMIN_GARBAGE, 0, 4, 0);
 
     AdminMsg gb, gc;
-    CHECK(recv_type(&b, &gb, ADMIN_RECV_GARBAGE, 200) == 0, "b should receive garbage");
-    CHECK(recv_type(&c, &gc, ADMIN_RECV_GARBAGE, 200) == 0, "c should receive garbage");
-    CHECK(gb.type == ADMIN_RECV_GARBAGE, "type should be RECV_GARBAGE");
-    CHECK(gb.lines == 4 && gc.lines == 4, "line count must survive the hop");
+    int hit_b = (recv_type(&b, &gb, ADMIN_RECV_GARBAGE, 0) == 0);
+    int hit_c = (recv_type(&c, &gc, ADMIN_RECV_GARBAGE, 0) == 0);
+    CHECK(hit_b + hit_c == 1, "exactly one opponent must receive the attack");
+    CHECK((hit_b ? gb.lines : gc.lines) == 4, "line count must survive the hop");
     CHECK(quiet_but_standings(&a), "the attacker must NOT receive its own garbage");
 
     sess_close(&a); sess_close(&b); sess_close(&c);
+    return 0;
+}
+
+/*
+ * The target is drawn per attack, so over many attacks both opponents get
+ * some. Guards against a "random" pick that is really fixed on whoever joined
+ * first. 24 rounds: a one-sided run by chance is about 1 in 8 million.
+ */
+static int t_garbage_target_varies(void) {
+    enum { ROUNDS = 24 };
+    Sess a, b, c;
+    int room = join(&a, 135, 0);        CHECK(room > 0, "a join");
+    CHECK(join(&b, 136, room) == room, "b join");
+    CHECK(join(&c, 137, room) == room, "c join");
+    op(&a, ADMIN_START, 0, 0, 0);
+    drain(&a); drain(&b); drain(&c);
+
+    /*
+     * Read each attack back before sending the next. Do NOT batch these: the
+     * admin's ends are non-blocking, so a burst that outruns the socketpair
+     * buffer is wedged and DROPPED, and the count comes up short. The buffer
+     * is ~208K on Linux but ~8K on macOS, so batching passes on one and fails
+     * on the other. op() is synchronous, so this costs nothing.
+     */
+    AdminMsg g;
+    int hb = 0, hc = 0;
+    for (int i = 0; i < ROUNDS; i++) {
+        op(&a, ADMIN_GARBAGE, 0, 1, 0);
+        if      (recv_type(&b, &g, ADMIN_RECV_GARBAGE, 0) == 0) hb++;
+        else if (recv_type(&c, &g, ADMIN_RECV_GARBAGE, 0) == 0) hc++;
+    }
+    CHECK(hb + hc == ROUNDS, "every attack must land on somebody");
+    CHECK(hb > 0 && hc > 0, "the target must vary between opponents");
+
+    sess_close(&a); sess_close(&b); sess_close(&c);
+    return 0;
+}
+
+/*
+ * A player who has already topped out is not a target - an attack routed to
+ * them would just evaporate while a live opponent got off free.
+ */
+static int t_garbage_skips_finished_players(void) {
+    enum { ROUNDS = 8 };
+    Sess a, b, c;
+    int room = join(&a, 138, 0);        CHECK(room > 0, "a join");
+    CHECK(join(&b, 139, room) == room, "b join");
+    CHECK(join(&c, 140, room) == room, "c join");
+    op(&a, ADMIN_START, 0, 0, 0);
+    op(&b, ADMIN_GAMEOVER, 0, 0, 500);      /* b is out; a and c play on */
+    drain(&a); drain(&b); drain(&c);
+
+    /* Drained each round, not batched - see t_garbage_target_varies. */
+    AdminMsg g;
+    int hc = 0;
+    for (int i = 0; i < ROUNDS; i++) {
+        op(&a, ADMIN_GARBAGE, 0, 2, 0);
+        if (recv_type(&c, &g, ADMIN_RECV_GARBAGE, 0) == 0) hc++;
+    }
+    CHECK(hc == ROUNDS, "every attack must reach the one live opponent");
+    CHECK(quiet_but_standings(&b), "a finished player must not receive garbage");
+
+    sess_close(&a); sess_close(&b); sess_close(&c);
+    return 0;
+}
+
+/* Nobody to attack: the send must vanish quietly rather than bounce back. */
+static int t_garbage_alone_in_room(void) {
+    Sess a;
+    int room = join(&a, 141, 0);        CHECK(room > 0, "a join");
+    op(&a, ADMIN_START, 0, 0, 0);
+    drain(&a);
+
+    op(&a, ADMIN_GARBAGE, 0, 3, 0);
+    CHECK(quiet_but_standings(&a), "garbage with no opponent must go nowhere");
+
+    sess_close(&a);
     return 0;
 }
 
@@ -378,6 +461,8 @@ static int t_garbage_nonpositive_dropped(void) {
     Sess a, b;
     int room = join(&a, 133, 0);        CHECK(room > 0, "a join");
     CHECK(join(&b, 134, room) == room, "b join");
+    op(&a, ADMIN_START, 0, 0, 0);
+    drain(&a); drain(&b);
 
     op(&a, ADMIN_GARBAGE, 0, 0, 0);
     CHECK(quiet_but_standings(&b), "0 lines of garbage must not be forwarded");
@@ -484,6 +569,48 @@ static int t_rematch_after_round(void) {
     CHECK(res2.winner == 0, "a won this round; last round's scores must not carry over");
 
     sess_close(&a); sess_close(&b);
+    return 0;
+}
+
+/* ---- a session that stops draining -------------------------------------- */
+
+/*
+ * A client that never reads its socketpair must be reported, not waited for.
+ *
+ * tetrisd makes the admin's ends non-blocking so that one stuck session cannot
+ * stall the single thread routing every room; room.c then records the fd for
+ * the admin to close. This case reproduces that by opening a session the same
+ * way tetrisd does - non-blocking on room.c's side - and never reading it.
+ *
+ * If the fix regressed, this case does not fail: it HANGS, which is precisely
+ * the bug. That is why it is worth having.
+ */
+static int t_wedged_session_is_reported(void) {
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0, "socketpair");
+    CHECK(fcntl(sp[0], F_SETFL, O_NONBLOCK) == 0, "non-blocking, as tetrisd does");
+
+    Sess w = { .rx = sp[0], .tx = sp[1] };
+    client_add(w.rx, 400);
+    op(&w, ADMIN_JOIN, 0, 0, 0);
+
+    /*
+     * Never read w.tx. Each score change republishes the scoreboard to the
+     * room, so the buffer fills after a few hundred messages - the socketpair
+     * holds ~400 of them.
+     */
+    int wedged = -1;
+    for (int i = 1; i <= 4000 && wedged < 0; i++) {
+        op(&w, ADMIN_SCORE, 0, i, i * 10);
+        wedged = client_take_wedged();
+    }
+
+    CHECK(wedged == w.rx, "the stuck session should have been reported");
+    CHECK(client_take_wedged() == -1, "and reported only once");
+
+    client_close(w.rx);
+    close(w.rx);
+    close(w.tx);
     return 0;
 }
 
@@ -884,12 +1011,17 @@ int main(void) {
     RUN(t_start_owner_only);
     RUN(t_start_twice_ignored);
 
-    RUN(t_garbage_skips_sender);
+    RUN(t_garbage_hits_one_opponent);
+    RUN(t_garbage_target_varies);
+    RUN(t_garbage_skips_finished_players);
+    RUN(t_garbage_alone_in_room);
     RUN(t_garbage_nonpositive_dropped);
 
     RUN(t_gameover_waits_for_all);
     RUN(t_gameover_twice_is_safe);
     RUN(t_rematch_after_round);
+
+    RUN(t_wedged_session_is_reported);
 
     RUN(t_roster_reaches_everyone);
     RUN(t_roster_follows_ownership);

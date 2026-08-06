@@ -113,6 +113,17 @@ typedef struct
  * so a bare write() could tear a message in half and desynchronise the reader
  * for the rest of the session's life. Loop until all of it is out.
  */
+/* The fd is non-blocking and the peer is not draining it. */
+#define ADMINMSG_WOULDBLOCK (-2)
+
+/*
+ * Write one whole message. 0 = sent, -1 = peer gone, ADMINMSG_WOULDBLOCK = the
+ * peer is not draining (only reachable on the admin's non-blocking ends).
+ *
+ * A caller seeing ADMINMSG_WOULDBLOCK must CLOSE, not skip the message: some
+ * bytes of the record may already be in the pipe, and abandoning the rest
+ * leaves the reader mid-struct and the stream silently desynced.
+ */
 static inline int adminmsg_write(int fd, const AdminMsg *m)
 {
     const unsigned char *p = (const unsigned char *)m;
@@ -129,6 +140,8 @@ static inline int adminmsg_write(int fd, const AdminMsg *m)
         }
         if (n < 0 && errno == EINTR)
             continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return ADMINMSG_WOULDBLOCK;
         return -1; /* peer closed, or an error we cannot resume from */
     }
     return 0;
