@@ -38,8 +38,7 @@ typedef void (*rc_directive_fn)(const char *key, const char *value, void *ctx);
  * file, so most directives belong to somebody else and applying none of them
  * is ordinary - but a reader pointed at a path that does not exist applies
  * none of them too, keeps every built-in default, and runs to completion
- * looking healthy on a configuration nobody wrote. That is ADR 0003 finding 3;
- * rc_load_root() in libcommon/root.h is the form that also resolves the path.
+ * looking healthy on a configuration nobody wrote. That is ADR 0003 finding 3.
  */
 int rc_load(const char *path, rc_directive_fn fn, void *ctx);
 

@@ -9,7 +9,8 @@ This file carries only the five things that are genuinely tabular or cross-cutti
 
 Reasoning is not repeated here.
 Every decision links to the ticket that took it, and the tickets are the archive.
-[ADR 0001](adr/0001-tetrislogd-stays-on-piperunner.md), [ADR 0002](adr/0002-starting-the-shared-socketrunner.md) and [ADR 0003](adr/0003-resolving-the-project-root.md) already record the runner topology, the launcher and root resolution; nothing below restates them.
+[ADR 0001](adr/0001-tetrislogd-stays-on-piperunner.md) and [ADR 0002](adr/0002-starting-the-shared-socketrunner.md) record the runner topology and launcher.
+[ADR 0003](adr/0003-resolving-the-project-root.md) records why the proposed shared root helper was rejected.
 
 ## Status codes
 
@@ -184,8 +185,9 @@ No game is interrupted, because no session holds a connection while playing.
 
 Three namespaces, one validator each.
 `rc_load()` returns a directive count or `-1` and is `warn_unused_result` under `-Werror=unused-result`, so "missing file" and "no directives for me" stop being the same answer and a reader cannot decline to look.
-Path-valued keys are resolved against the project root by `tetrish_path()`, so a relative value means "relative to the root" rather than "relative to however this process was started".
-Root resolution is [ADR 0003](adr/0003-resolving-the-project-root.md).
+`bin/session` reads `.tetrishrc` from its working directory.
+Relative path-valued keys use that directory unchanged.
+The supported `dspawn2` launch path preserves the project root as the working directory.
 
 An unknown or unparseable key **refuses to start** rather than keeping a default.
 Keeping a default after an operator has demonstrably tried to set something else is the same silent-wrong-configuration bug as a missing file, scoped to one line.
@@ -224,7 +226,7 @@ The key exists because `iters` is stored per row specifically so the count can b
 
 **Not a key: the JWT secret path.**
 `<root>/auth/jwt_secret`, a compile-time constant.
-`auth/private_key.pem` and `auth/server_signed.crt` are the same, resolved by `tetrish_path()`.
+`auth/private_key.pem` and `auth/server_signed.crt` use the same `$TETRISD_ROOT` or working-directory convention in `bin/session`.
 
 ### `db_` keys libtetrisauth reads
 

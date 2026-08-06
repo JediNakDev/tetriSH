@@ -89,13 +89,11 @@
 #define TEST_ROOT "var/auth_test"
 #define TEST_SECRET_PATH TEST_ROOT "/auth/jwt_secret"
 
-/* Section B and C build a whole project root, because tauth_login() resolves
- * <root>/.tetrishrc and <root>/auth/jwt_secret for itself and a test that
- * pointed it at the repo's real config would be testing the developer's
- * machine. */
+/* Section B and C build an isolated working directory. Each child chdirs into
+ * it before tauth_login(), so relative auth paths cannot touch the developer's
+ * real .tetrishrc or auth/jwt_secret. */
 #define WIRE_ROOT "var/auth_wire"
 #define WIRE_RC WIRE_ROOT "/.tetrishrc"
-#define WIRE_MARKER WIRE_ROOT "/sample.tetrishrc"
 #define WIRE_SECRET WIRE_ROOT "/auth/jwt_secret"
 #define WIRE_DB WIRE_ROOT "/db"
 #define WIRE_SOCK WIRE_ROOT "/run/tetrisdb.sock"
@@ -375,7 +373,6 @@ static int write_file(const char *path, const void *data, size_t len,
 
 static void wire_reset(void) {
   (void)unlink(WIRE_RC);
-  (void)unlink(WIRE_MARKER);
   (void)unlink(WIRE_SECRET);
   (void)unlink(WIRE_DB "/catalog.txt");
   (void)unlink(WIRE_DB "/user.dat");
@@ -387,8 +384,9 @@ static void wire_reset(void) {
   (void)rmdir(WIRE_ROOT);
 }
 
-/* Build the root: the marker that makes tetrish_root() accept it, a 32-byte
- * 0600 secret, and the directories .tetrishrc's relative paths resolve into. */
+/* Build an isolated working directory with a 32-byte 0600 secret and the
+ * relative paths each child uses. The child chdirs here before tauth_login(),
+ * so no case can touch the repo's own .tetrishrc or auth/jwt_secret. */
 static int wire_setup(void) {
   unsigned char secret[32];
 
@@ -399,8 +397,6 @@ static int wire_setup(void) {
   (void)mkdir(WIRE_DB, 0700);
 
   memset(secret, 0x2b, sizeof secret);
-  if (write_file(WIRE_MARKER, "# marker\n", 9, 0600) != 0)
-    return -1;
   return write_file(WIRE_SECRET, secret, sizeof secret, 0600);
 }
 
@@ -481,7 +477,8 @@ static int drive(const wire_case_t *w) {
     session_t sh;
 
     close(sv[0]);
-    setenv("TETRISD_ROOT", WIRE_ROOT, 1);
+    if (chdir(WIRE_ROOT) != 0)
+      _exit(250);
     alarm(WATCHDOG_SECS);
     fake_session(&sh, sv[1]);
     _exit(w->child(&sh));
@@ -1225,7 +1222,8 @@ static int race_once(const char *name) {
       for (int j = 0; j < i; j++)
         close(sv[j][0]);
       close(sv[i][0]);
-      setenv("TETRISD_ROOT", WIRE_ROOT, 1);
+      if (chdir(WIRE_ROOT) != 0)
+        _exit(250);
       alarm(WATCHDOG_SECS);
       fake_session(&sh, sv[i][1]);
       _exit(tauth_login(&sh) == TAUTH_OK ? 0 : 1);

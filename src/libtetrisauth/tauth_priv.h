@@ -39,20 +39,20 @@
 /* === authconf.c: the .tetrishrc values this library reads ================= */
 
 /*
- * The five keys bin/session takes out of <root>/.tetrishrc. Three are
+ * The five keys bin/session takes out of .tetrishrc. Three are
  * libtetrisauth's own and two are the launcher's, read here because the login
  * path is the other end of them - the full tables and their owners are in
  * docs/libtetrisauth.md.
  *
- * db_sock is already joined against the project root, so it is the path to
- * connect() to and not the value as written.
+ * db_sock is the value as written. Relative paths use bin/session's working
+ * directory, which dspawn2 preserves as the project root.
  */
 typedef struct {
   int max_attempts;       /* auth_max_attempts,  1..100          */
   int token_ttl;          /* auth_token_ttl,     60..31536000 s  */
   int pbkdf2_iters;       /* auth_pbkdf2_iters,  1..10000000     */
   int db_timeout_ms;      /* db_timeout,         100..60000 ms   */
-  char db_sock[PATH_MAX]; /* db_ipc, resolved against the root   */
+  char db_sock[PATH_MAX]; /* db_ipc, used as written             */
 } auth_conf_t;
 
 /*

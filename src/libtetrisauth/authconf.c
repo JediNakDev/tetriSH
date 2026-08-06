@@ -30,7 +30,7 @@
 #include <sys/un.h>
 
 #include "libcommon/logmsg.h"
-#include "libcommon/root.h"
+#include "libcommon/rc.h"
 
 #include "tauth_priv.h"
 
@@ -53,7 +53,7 @@ static auth_conf_t g_conf = {
     .token_ttl = CONF_TOKEN_TTL,
     .pbkdf2_iters = CONF_PBKDF2_ITERS,
     .db_timeout_ms = CONF_DB_TIMEOUT_MS,
-    .db_sock = CONF_DB_IPC, /* relative until a load resolves it */
+    .db_sock = CONF_DB_IPC,
 };
 
 /* Set by the first load that produced usable values, and never cleared. */
@@ -125,18 +125,14 @@ static void apply(const char *key, const char *value, void *ctx) {
     return;
   }
   if (strcmp(key, "db_ipc") == 0) {
-    /* Joined against the root first, then measured against sun_path, because
-     * the length that matters is the one connect() will see and a relative
-     * value is shorter than what it becomes. */
-    char joined[PATH_MAX];
     struct sockaddr_un probe;
 
-    if (tetrish_path(joined, sizeof joined, value) != 0 ||
-        strlen(joined) >= sizeof probe.sun_path) {
+    if (value[0] == '\0' || strlen(value) >= sizeof probe.sun_path ||
+        strlen(value) >= sizeof st->conf.db_sock) {
       note_bad(st, key, value);
       return;
     }
-    snprintf(st->conf.db_sock, sizeof st->conf.db_sock, "%s", joined);
+    snprintf(st->conf.db_sock, sizeof st->conf.db_sock, "%s", value);
     return;
   }
 }
@@ -151,34 +147,19 @@ int auth_conf_load(void) {
   memset(&st, 0, sizeof st);
   st.conf = g_conf;
 
-  /* The default is relative, so it needs the same join the rc value gets. Done
-   * before the read so that a file with no db_ipc line still ends up with an
-   * absolute path, and so that an unresolvable root fails here rather than at
-   * connect() time with a confusing message. */
-  char joined[PATH_MAX];
-  if (tetrish_path(joined, sizeof joined, CONF_DB_IPC) != 0) {
-    log_send(LOG_ERROR,
-             "auth: cannot resolve the project root; LOGIN and REGISTER will "
-             "answer 500 until $TETRISD_ROOT or the working directory names a "
-             "tetriSH checkout. GUEST is unaffected");
-    return -1;
-  }
-  snprintf(st.conf.db_sock, sizeof st.conf.db_sock, "%s", joined);
-
-  int applied = rc_load_root(apply, &st);
+  int applied = rc_load(RC_PATH, apply, &st);
   if (applied < 0) {
     log_send(LOG_ERROR,
-             "auth: %s/" RC_PATH " could not be read; LOGIN and REGISTER will "
-             "answer 500 and the attempt counter runs on %d. GUEST is "
-             "unaffected",
-             tetrish_root(), g_conf.max_attempts);
+             "auth: %s could not be read; LOGIN and REGISTER will answer 500 "
+             "and the attempt counter runs on %d. GUEST is unaffected",
+             RC_PATH, g_conf.max_attempts);
     return -1;
   }
   if (st.defect[0] != '\0') {
     log_send(LOG_ERROR,
-             "auth: %s/" RC_PATH ": unusable value (%s); LOGIN and REGISTER "
-             "answer 500 until it is corrected. GUEST is unaffected",
-             tetrish_root(), st.defect);
+             "auth: %s: unusable value (%s); LOGIN and REGISTER answer 500 "
+             "until it is corrected. GUEST is unaffected",
+             RC_PATH, st.defect);
     return -1;
   }
 
@@ -189,9 +170,9 @@ int auth_conf_load(void) {
    * on" - one line, greppable, naming every resolved value rather than only
    * the ones that differ from a default (#60 decision 9). */
   log_send(LOG_INFO,
-           "auth: %s/" RC_PATH " (%d directives): max_attempts=%d "
-           "token_ttl=%d pbkdf2_iters=%d db_ipc=%s db_timeout=%d",
-           tetrish_root(), applied, g_conf.max_attempts, g_conf.token_ttl,
+           "auth: %s (%d directives): max_attempts=%d token_ttl=%d "
+           "pbkdf2_iters=%d db_ipc=%s db_timeout=%d",
+           RC_PATH, applied, g_conf.max_attempts, g_conf.token_ttl,
            g_conf.pbkdf2_iters, g_conf.db_sock, g_conf.db_timeout_ms);
   return 0;
 }

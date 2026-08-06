@@ -1,6 +1,6 @@
 CC      := cc
 # -Werror=unused-result, and only that one, is deliberate (#60 decision 2):
-# rc_load() and rc_load_root() are warn_unused_result, so "a reader forgot to
+# rc_load() is warn_unused_result, so "a reader forgot to
 # check whether the config file was found" is a build failure rather than a
 # code review that has to happen every time. Targeted rather than blanket
 # -Werror, so the existing -Wall -Wextra warnings stay warnings.
@@ -64,8 +64,8 @@ rc:
 #
 # Every one of these is a wildcard, which is what keeps the parallel Phase 4
 # sessions off this file: jwt.c (#53), secret.c (#58) and tauth.c (#55) all
-# land in src/libtetrisauth/ with no rule to add, and so do libtetrisdb's
-# tdb_socket_t (#44) and libcommon's root.c (#60).
+# land in src/libtetrisauth/ with no rule to add, as does libtetrisdb's
+# tdb_socket_t (#44).
 #
 # A wildcard per directory, because % does not recurse: jwt_helper/ is one, and
 # libtetrisdb splits its two contracts into pipe/ (a child process and a lossy
