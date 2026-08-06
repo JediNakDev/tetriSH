@@ -137,11 +137,12 @@ invariants below come from it and are correctness requirements, not style.
 it drops statements rather than stall a daemon, and reading a result after
 startup is not supported.** That is the right contract for logging and the
 wrong one for anything a user is waiting on. The opposite contract lives in
-the same library as a separate type, `tdb_conn_t` - one connection to the
+the same library as a separate type, `tdb_socket_t` - one connection to the
 shared `SocketRunner`, blocking, with a deadline and a readable result. If you
 need an answer rather than a best-effort write, read
-`include/libtetrisdb/conn.h` instead of this section; the two share the wire
-and nothing else.
+`include/libtetrisdb/socket.h` instead of this section; the two share the wire
+and nothing else. (`include/libtetrisdb/runner.h` starts the runner that path
+connects to, but that is `bin/tetrisdb`'s job once per machine, not yours.)
 
 ## The two invariants
 
@@ -203,9 +204,16 @@ Get the schema right before you have data, because there is no migration path.
 ## Step 3: create the table before starting the child
 
 ```c
+#include "libtetrisdb/schema.h"   /* tdb_ensure_table, tdb_quote  */
+#include "libtetrisdb/pipe.h"     /* tdb_t and everything below   */
+
 if (tdb_ensure_table(GAME_DB_DIR, GAME_DB_TABLE, GAME_DB_SCHEMA) < 0)
     /* report and carry on without the database */;
 ```
+
+Two headers, because creating a table and quoting a literal are not about a
+transport: they are equally true for the socket path in
+`include/libtetrisdb/socket.h`, so they do not live in either transport's header.
 
 Idempotent: an existing table is left completely alone, including its data.
 It must happen **before** `tdb_start()`, because `PipeRunner` reads the catalog

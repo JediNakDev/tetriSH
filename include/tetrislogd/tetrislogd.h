@@ -16,7 +16,7 @@
 #include <limits.h>
 
 #include "libcommon/logmsg.h"
-#include "libtetrisdb/tetrisdb.h"
+#include "libtetrisdb/pipe.h"
 
 /* What the daemon was asked to do. Owned by main, borrowed by the sink.
  * Fixed buffers (not const char *) so config.c can overwrite a field in
@@ -30,7 +30,7 @@ typedef struct {
     /* Mirroring into SimpleDB. Off by default: the file sink is the source
      * of truth and must keep working on a machine with no JVM, so the
      * database is something an operator opts into. When on, tetrislogd is
-     * the sole owner of the "log" table (libtetrisdb/tetrisdb.h, invariant
+     * the sole owner of the "log" table (libtetrisdb/pipe.h, invariant
      * 2) - no other process may read or write it while the daemon runs. */
     int         db_enable;
     tdb_opts_t  db;

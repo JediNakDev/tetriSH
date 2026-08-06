@@ -1,22 +1,25 @@
 /*
- * proc.c - the PipeRunner child process, and starting and stopping it.
+ * pipe/proc.c - the PipeRunner child process, and starting and stopping it.
  *
  * The protocol (db/docs/c-daemon-integration.md, section 3) is strictly
  * half-duplex: one statement in, one response block out, in lock-step, with
  * no request ids. That makes it a hard error for two threads to be in here at
- * once, and db.c is what guarantees they are not.
+ * once, and pipe/queue.c is what guarantees they are not.
  *
- * The protocol itself is in wire.c, shared with conn.c, because SocketRunner
+ * The protocol itself is in wire.c, shared with socket/socket.c, because SocketRunner
  * speaks exactly the same one. What is left here is everything that is about a
  * CHILD PROCESS rather than about the protocol: fork, exec, the startup
  * handshake, and the two ways to end it.
  *
  * Nothing here passes a deadline. That is this transport's contract, not an
  * omission: the child is ours, its lifetime is the daemon's, and a wedged one
- * is handled by db.c respawning it rather than by a clock.
+ * is handled by pipe/queue.c respawning it rather than by a clock.
  */
 
-#include "internal.h"
+#include "proc.h"
+
+#include "../jvm.h"
+#include "libtetrisdb/schema.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -47,7 +50,14 @@ int tdb_proc_spawn(tdb_proc_t *p, const tdb_opts_t *opts) {
     return -1;
   }
 
-  snprintf(catalog, sizeof(catalog), "%s/catalog.txt", opts->dir);
+  /* Ask before forking. Without this the same two failures - no jar, no java -
+   * arrive as "never reported ready" after a fork and a handshake wait, which
+   * names neither. Shared with the SocketRunner's launcher (ADR 0001), so the
+   * message is identical wherever a runner fails to start. */
+  if (tdb_jvm_check(opts->java, opts->jar) < 0)
+    return -1;
+
+  tdb_catalog_path(catalog, sizeof(catalog), opts->dir);
 
   if (pipe(to_child) < 0) {
     fprintf(stderr, "tetrisdb: pipe: %s\n", strerror(errno));
@@ -128,7 +138,7 @@ int tdb_proc_exec(tdb_proc_t *p, const char *sql, char *body, size_t body_cap) {
    * statement failed" on purpose: this transport's caller is the lossy
    * logging queue, which has no transaction to re-run and nothing a retry
    * would repair. The read path that does care keeps them apart - see
-   * tdb_status_t in libtetrisdb/conn.h. */
+   * tdb_status_t in libtetrisdb/socket.h. */
   switch (tdb_wire_response(&p->out, body, body_cap, TDB_NO_DEADLINE)) {
   case TDB_OK:
     return 1;

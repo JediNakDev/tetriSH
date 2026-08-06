@@ -1,14 +1,20 @@
-#ifndef LIBTETRISDB_H
-#define LIBTETRISDB_H
+#ifndef LIBTETRISDB_PIPE_H
+#define LIBTETRISDB_PIPE_H
 
 /*
- * tetrisdb.h - SimpleDB access for a tetriSH daemon.
+ * pipe.h - a SimpleDB table a daemon owns outright, written best-effort.
  *
- * SimpleDB (db/) is a Java library with no server: the only way to reach it
- * from C is to run simpledb.PipeRunner as a child process and speak a
- * line-oriented request/response protocol over its stdin/stdout. This module
- * is that child, its pipes, and the single thread allowed to touch them,
- * behind an interface whose whole surface is "hand me a statement".
+ * SimpleDB (db/) is a Java library with no server, so reaching it from C means
+ * running a runner process and speaking a line-oriented request/response
+ * protocol to it. This module runs simpledb.PipeRunner as a CHILD, over its
+ * stdin/stdout, and is that child, its pipes, and the single thread allowed to
+ * touch them, behind an interface whose whole surface is "hand me a
+ * statement".
+ *
+ * IT NEVER BLOCKS, NEVER FAILS LOUDLY, AND CANNOT READ. If you need an answer
+ * rather than a best-effort write, this is the wrong header: libtetrisdb/socket.h
+ * is one connection to the shared SocketRunner, blocking, with a deadline and a
+ * readable result. The two share the wire and nothing else.
  *
  * Two constraints from db/docs/c-daemon-integration.md are not style
  * preferences but correctness requirements, and both are met here rather than
@@ -61,29 +67,6 @@ typedef struct {
 void tdb_opts_default(tdb_opts_t *opts);
 
 /*
- * Ensure a table exists, creating it if it does not.
- *
- * SimpleDB's SQL parser has no CREATE TABLE: a table is a line in catalog.txt
- * naming its columns plus a <name>.dat heap file beside it. Creating one is
- * therefore a filesystem operation, and it must happen before tdb_start(),
- * because PipeRunner reads the catalog once at startup and never again.
- *
- * schema is the column list as it appears inside the catalog's parentheses,
- * e.g. "id int, pid int, ts int, status string, msg string". If the catalog
- * already carries a line for name, this call leaves it completely alone - it
- * does not compare or migrate the schema, so changing an existing table's
- * columns is a manual operation (edit catalog.txt, delete the .dat).
- *
- * A newly created .dat gets one empty page, not zero bytes: a zero-byte heap
- * file can be inserted into but not scanned (a read of it aborts with
- * "Failed to read page 0"), and a table nobody has written to yet should
- * still answer a query with no rows.
- *
- * Returns 0 if the table exists on return, -1 on failure (message on stderr).
- */
-int tdb_ensure_table(const char *dir, const char *name, const char *schema);
-
-/*
  * Spawn the PipeRunner child, wait for its startup handshake, and start the
  * worker thread. Returns NULL on failure (message on stderr), in which case
  * no child is left behind.
@@ -112,20 +95,6 @@ tdb_t *tdb_start(const tdb_opts_t *opts, const char *probe, char *body,
  */
 int tdb_submit(tdb_t *db, const char *sql);
 
-/*
- * Quote a string for use as a SQL literal: copies src into dst wrapped in
- * single quotes, doubling any quote inside it, and truncating so the result
- * fits dst (cap includes the terminating NUL).
- *
- * This is what keeps sender-supplied text from breaking out of its literal
- * and appending statements of its own. Note the doubling survives into
- * storage - SimpleDB's parser accepts '' as an escape but does not collapse
- * it back to one quote on read, so a stored message shows both.
- *
- * Returns dst.
- */
-char *tdb_quote(char *dst, size_t cap, const char *src);
-
 /* Statements dropped since tdb_start(): queue full, or submitted during
  * shutdown. Non-zero means the table is missing records. */
 unsigned long tdb_dropped(tdb_t *db);
@@ -137,8 +106,15 @@ unsigned long tdb_errors(tdb_t *db);
 
 /*
  * Drain whatever is already queued, shut the child down cleanly by closing
- * its stdin (the only shutdown path that flushes dirty pages), reap it, and
- * free the handle. Safe to call with NULL.
+ * its stdin, reap it, and free the handle. Safe to call with NULL.
+ *
+ * Closing stdin is the only shutdown THIS CHILD offers that flushes dirty
+ * pages: PipeRunner flushes and exits 0 on EOF and installs no shutdown hook,
+ * so signalling it instead loses whatever has not been written. That is a fact
+ * about this transport and NOT about SimpleDB - SocketRunner does flush on
+ * SIGTERM, from a shutdown hook. An earlier version of this comment said "the
+ * only shutdown path that flushes dirty pages" without that scope, and both
+ * ADR 0001 and ADR 0002 recorded it as a claim to correct here.
  *
  * The final counters are written to dropped and errors (either may be NULL),
  * because the handle is gone by the time this returns and the drain itself
@@ -149,4 +125,4 @@ unsigned long tdb_errors(tdb_t *db);
  */
 void tdb_stop(tdb_t *db, unsigned long *dropped, unsigned long *errors);
 
-#endif /* LIBTETRISDB_H */
+#endif /* LIBTETRISDB_PIPE_H */

@@ -13,10 +13,11 @@
  * forever.
  */
 
-#include "internal.h"
+#include "wire.h"
 
 #include <errno.h>
 #include <poll.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>

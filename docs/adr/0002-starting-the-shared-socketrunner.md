@@ -81,8 +81,8 @@ ADR 0001 does not make that mistake, and this finding strengthens it.
 It had already argued that the durability angle was insurance against a case `tetrislogd` does not create, and it explicitly moved the decision onto failure behaviour rather than onto what reaches disk.
 Its two load-bearing reasons, the flight recorder not sharing a failure domain with the engine and fire-and-forget having to learn to reconnect and to time out, are untouched, and they were the right things to decide on.
 
-`include/libtetrisdb/tetrisdb.h` describes closing stdin as "the only shutdown path that flushes dirty pages".
-That should be corrected where it stands.
+`include/libtetrisdb/pipe.h` describes closing stdin as "the only shutdown path that flushes dirty pages".
+That should be corrected where it stands. *(Done: corrected in `include/libtetrisdb/pipe.h`, renamed from `tetrisdb.h`.)*
 It is true of `PipeRunner`'s transport and misleading as a statement about SimpleDB.
 
 ## Amendment: step 4b, the JWT secret ([#58](https://github.com/JediNakDev/tetriSH/issues/58))
@@ -117,6 +117,21 @@ Two costs, stated:
 The rc line is sequenced between `dspawn2 tetrislogd` and `dspawn2 tetrisd`, not `dspawn`, which is the daemoniser this project stopped using.
 And `start` and `check` gain a preflight refusal: on a missing or unresolvable `.tetrishrc`, on an unparseable value, and on any unknown `db_*` or `auth_*` key.
 `tetrisdb start` is the validator for both namespaces because it already links both libraries and runs before `tetrisd` with a human watching.
+
+## Implementation note: steps 6 to 8 live in libtetrisdb
+
+Added while building the query path (#44), and recorded here because the step list above reads as though `bin/tetrisdb` writes all of it.
+
+`tdb_runner_spawn()` and `tdb_runner_wait()` in [`include/libtetrisdb/runner.h`](../../include/libtetrisdb/runner.h) own the argv, the fork, the `setsid`, and the readiness poll.
+The launcher keeps everything that is true of a tetriSH installation rather than of starting a runner: the lock, the `log`-table refusal, the semaphore, `tdb_ensure_table()`, `tauth_secret_provision()`, the socket unlink, the exit codes and the report.
+
+The deciding reason is ADR 0001's condition for accepting two runners at all - resolving and validating the `java`/jar pair belongs in `libtetrisdb`, shared with `tdb_start()`, so the version trap has one home.
+Keeping the spawn in the launcher would have put one of the two spawn paths outside the library and given that trap two homes again.
+
+Two consequences worth carrying:
+
+- The lock from step 1 reaches the JVM because `tdb_runner_spawn()` closes nothing but the standard descriptors, so the caller's lock fd must not be `FD_CLOEXEC` and must not be fd 0, 1 or 2.
+- `tests/test_db.c` starts its runner through the same two functions rather than its own `fork`/`exec`, so the argv the tests exercise is the argv the launcher will use.
 
 ## Revisit if
 

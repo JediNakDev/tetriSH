@@ -65,15 +65,20 @@ rc:
 # Every one of these is a wildcard, which is what keeps the parallel Phase 4
 # sessions off this file: jwt.c (#53), secret.c (#58) and tauth.c (#55) all
 # land in src/libtetrisauth/ with no rule to add, and so do libtetrisdb's
-# tdb_conn_t (#44) and libcommon's root.c (#60).
-# Two wildcards: jwt_helper/ is a subdirectory and the top-level one does not
-# recurse into it.
+# tdb_socket_t (#44) and libcommon's root.c (#60).
+#
+# A wildcard per directory, because % does not recurse: jwt_helper/ is one, and
+# libtetrisdb splits its two contracts into pipe/ (a child process and a lossy
+# queue) and socket/ (one connection under a deadline, and the launcher for the
+# runner it talks to), with the files they share left at the top level.
 LIBTETRISAUTH_SRCS  := $(wildcard src/libtetrisauth/*.c) \
                        $(wildcard src/libtetrisauth/jwt_helper/*.c)
 LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
 LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
-LIBTETRISDB_SRCS    := $(wildcard src/libtetrisdb/*.c)
+LIBTETRISDB_SRCS    := $(wildcard src/libtetrisdb/*.c) \
+                       $(wildcard src/libtetrisdb/pipe/*.c) \
+                       $(wildcard src/libtetrisdb/socket/*.c)
 LIBCOMMON_SRCS      := $(wildcard src/libcommon/*.c)
 LIBTETRISUI_SRCS         := $(wildcard src/libtetrisui/*.c)
 

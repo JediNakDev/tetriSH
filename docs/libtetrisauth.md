@@ -148,8 +148,12 @@ Steps 4 and 4b are libtetrisauth's; the rest is the launcher's and is recorded i
 4. `tdb_ensure_table(db_dir, TETRISAUTH_DB_TABLE, TETRISAUTH_DB_SCHEMA)`.
 5. `tauth_secret_provision(root, ...)`. Refuse the start if the secret is unusable.
 6. Unlink the socket path, safe only because step 1 proved no runner owns this directory.
-7. Fork, `setsid`, stderr appended to `var/log/tetrisdb.err`, exec the JVM.
-8. Poll `connect()` until it succeeds, the child dies, or about 10 s elapse. Report, exit 0 or 1.
+7. Fork, `setsid`, stderr appended to `var/log/tetrisdb.err`, exec the JVM - `tdb_runner_spawn()`, which takes the already-opened stderr fd and inherits the step 1 lock into the child.
+8. Poll `connect()` until it succeeds, the child dies, or about 10 s elapse - `tdb_runner_wait()`. Report, exit 0 or 1.
+
+Steps 7 and 8 are `include/libtetrisdb/runner.h`'s, not the launcher's own code.
+Only the mechanics moved: the lock, the catalog refusal, the semaphore, the provisioning, the socket unlink, the exit codes and the operator's report are all still `bin/tetrisdb`'s, because they are true of a tetriSH installation rather than of starting a runner.
+The reason for the split is [ADR 0001](adr/0001-tetrislogd-stays-on-piperunner.md)'s: resolving and validating the `java`/jar pair is shared with `tdb_start()`, so the version trap has one home rather than two.
 
 **Why the ordering is correct by construction rather than by convention.**
 SimpleDB reads `catalog.txt` once at runner startup and never again, so `user` must exist before the JVM starts.

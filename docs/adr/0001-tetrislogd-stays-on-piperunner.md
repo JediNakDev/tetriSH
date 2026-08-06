@@ -21,7 +21,7 @@ Two JVMs over one `catalog.txt` and one set of `.dat` files is the corruption ca
 "It already works, and migrating is churn" is not a reason, and this ADR exists so that it does not survive as one.
 
 Neither does durability, which is the reason the module header implies.
-`include/libtetrisdb/tetrisdb.h` describes closing `PipeRunner`'s stdin as "the only shutdown path that flushes dirty pages".
+`include/libtetrisdb/pipe.h` describes closing `PipeRunner`'s stdin as "the only shutdown path that flushes dirty pages".
 That is insurance against a case `tetrislogd` does not create:
 
 - `Parser` auto-commits every statement submitted outside an explicit `BEGIN` (`db/src/java/simpledb/Parser.java:546`).
@@ -72,7 +72,7 @@ Resolving and validating the `java` and jar pair belongs in `libtetrisdb`, share
   Whatever launches the shared runner should refuse to start if it is pointed at `var/db_log`, because the two are separate today only by convention.
 - Nothing fire-and-forget ever touches the socket.
   The blocking request and response auth path is the only socket client, and it is allowed to fail loudly, because failing loudly is what produces the guest fallback.
-- `tetrisdb.h`'s claim about stdin close being the only flushing shutdown path should be corrected where it stands.
+- `pipe.h`'s claim about stdin close being the only flushing shutdown path should be corrected where it stands. *(Done: corrected in `include/libtetrisdb/pipe.h`, which was renamed from `tetrisdb.h` when the library grew a second contract.)*
   It is true of the transport and misleading about durability.
 
 ## Revisit if

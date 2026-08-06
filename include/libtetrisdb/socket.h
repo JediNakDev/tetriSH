@@ -1,22 +1,22 @@
-#ifndef LIBTETRISDB_CONN_H
-#define LIBTETRISDB_CONN_H
+#ifndef LIBTETRISDB_SOCKET_H
+#define LIBTETRISDB_SOCKET_H
 
 /*
  * conn.h - one connection to the shared SocketRunner, for a caller that needs
  * an answer.
  *
- * This is the opposite contract to tetrisdb.h's, in the same library and
+ * This is the opposite contract to pipe.h's, in the same library and
  * deliberately not behind the same type. tdb_t is "the daemon's database": a
  * PipeRunner child, a lossy queue, a worker thread, never blocks, never fails
  * loudly, drops rather than stalls. That is correct for logging and wrong for
  * a login, because a dropped login has no rendering for a user sitting in a
  * modal screen.
  *
- * tdb_conn_t is ONE CONNECTION, opened when a statement is ready and closed
+ * tdb_socket_t is ONE CONNECTION, opened when a statement is ready and closed
  * when the exchange resolves, in a process that also has a game to run. It
  * blocks, it fails loudly, and it answers within a deadline.
  *
- * Rejected: one handle with a mode flag. Every sentence in tetrisdb.h about
+ * Rejected: one handle with a mode flag. Every sentence in pipe.h about
  * blocking, failure and threading would become conditional on how the handle
  * was built, and that header's present value is that those sentences are flat
  * statements. Also rejected: a separate library, which would duplicate the
@@ -34,7 +34,7 @@
  * error, no greeting, nothing to poll for - and the deadline is what turns
  * that invisible hang into an ordinary error return.
  *
- * The deadline starts at tdb_conn_open() and covers connect, the greeting and
+ * The deadline starts at tdb_socket_open() and covers connect, the greeting and
  * every subsequent statement on the connection. It lives here rather than in
  * the caller because it has to cover the connect and the greeting, which the
  * caller cannot see. A caller's retry loop therefore cannot outrun it: the
@@ -51,7 +51,7 @@
  *
  * ONE STATEMENT PER CALL, AND RETRY IS THE CALLER'S
  *
- * tdb_conn_exec() sends one statement and returns one outcome. A transaction
+ * tdb_socket_exec() sends one statement and returns one outcome. A transaction
  * is four ordinary statements in order on one connection ("set transaction
  * read write;", the work, "commit;"), and needs nothing from this API: a
  * connection is owned by one operation in one process, so no one else's
@@ -78,14 +78,14 @@
 /* One connection: the socket, its line buffer, and the deadline. Opaque, and
  * owned by ONE thread in ONE process for its whole life - the protocol has no
  * request ids, so two writers would interleave on the wire. */
-typedef struct tdb_conn tdb_conn_t;
+typedef struct tdb_socket tdb_socket_t;
 
 /* How to reach the runner. Fixed buffer so an rc-file overlay can rewrite the
  * path in place, matching tdb_opts_t. */
 typedef struct {
     char sock[PATH_MAX]; /* SocketRunner's unix socket (the db_ipc rc key) */
     int  timeout_ms;     /* whole-exchange deadline; 0 = the 2000 ms default */
-} tdb_conn_opts_t;
+} tdb_socket_opts_t;
 
 /*
  * Seed *opts with the built-in defaults: var/run/tetrisdb.sock and 2000 ms.
@@ -95,16 +95,16 @@ typedef struct {
  * where its root is. Always call this before overlaying rc-file values, so a
  * key the file omits still has a usable value.
  */
-void tdb_conn_opts_default(tdb_conn_opts_t *opts);
+void tdb_socket_opts_default(tdb_socket_opts_t *opts);
 
 /*
  * The outcome of one statement.
  *
  * TDB_TIMEOUT and TDB_IO are TERMINAL FOR THE CONNECTION: the exchange was
  * abandoned mid-response, so the next statement's reply cannot be told from
- * this one's leftovers. Once either is returned, every later tdb_conn_exec()
+ * this one's leftovers. Once either is returned, every later tdb_socket_exec()
  * on that connection returns the same value without touching the socket, and
- * the only thing left to do is tdb_conn_close().
+ * the only thing left to do is tdb_socket_close().
  */
 typedef enum {
     TDB_OK = 0,  /* <<END ok>>: the statement succeeded              */
@@ -124,14 +124,14 @@ typedef enum {
  * second error vocabulary next to tdb_status_t for no decision it can make.
  *
  * THIS IS WHERE THE CLOCK STARTS. opts->timeout_ms bounds everything from here
- * to tdb_conn_close(), not each statement separately.
+ * to tdb_socket_close(), not each statement separately.
  *
  * PER-OPERATION LIFETIME. Open when a statement is ready, close when the
  * exchange resolves. Never hold one across a wait for client input and never
  * for the rest of a round: a connection is one of the runner's --sessions
  * slots, and holding it idle queues somebody else's login behind it.
  */
-tdb_conn_t *tdb_conn_open(const tdb_conn_opts_t *opts);
+tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts);
 
 /*
  * Send one statement (ending in ';') and read its whole response.
@@ -152,7 +152,7 @@ tdb_conn_t *tdb_conn_open(const tdb_conn_opts_t *opts);
  * only place text arrives from outside; this is the backstop that keeps a
  * caller-built statement from silently desynchronising the connection.
  */
-tdb_status_t tdb_conn_exec(tdb_conn_t *c, const char *sql, char *body,
+tdb_status_t tdb_socket_exec(tdb_socket_t *c, const char *sql, char *body,
                            size_t cap);
 
 /*
@@ -164,7 +164,7 @@ tdb_status_t tdb_conn_exec(tdb_conn_t *c, const char *sql, char *body,
  * mid-transaction cannot wedge anyone else. There is deliberately no
  * "rollback and reuse" - the connection is the transaction's scope.
  */
-void tdb_conn_close(tdb_conn_t *c);
+void tdb_socket_close(tdb_socket_t *c);
 
 /*
  * The rows in a select reply's body: how many, and the fields of one.
@@ -212,4 +212,4 @@ int tdb_row_count(const char *body);
 int tdb_row_fields(const char *body, int row, const char *f[], size_t len[],
                    int max);
 
-#endif /* LIBTETRISDB_CONN_H */
+#endif /* LIBTETRISDB_SOCKET_H */

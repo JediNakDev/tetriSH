@@ -46,7 +46,7 @@
  * could not be tested against a literal string with no JVM running.
  */
 
-#include "libtetrisdb/conn.h"
+#include "libtetrisdb/socket.h"
 
 #include <stddef.h>
 #include <string.h>

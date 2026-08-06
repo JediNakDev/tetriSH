@@ -7,7 +7,8 @@
  * PipeRunner starts, because it reads the catalog once and never rereads it.
  */
 
-#include "libtetrisdb/tetrisdb.h"
+#include "libtetrisdb/schema.h"
+#include "libtetrisdb/pipe.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,6 +31,10 @@ void tdb_opts_default(tdb_opts_t *opts) {
   snprintf(opts->jar, sizeof(opts->jar), "%s", TDB_DEFAULT_JAR);
   snprintf(opts->java, sizeof(opts->java), "%s", TDB_DEFAULT_JAVA);
   opts->queue_cap = TDB_DEFAULT_QCAP;
+}
+
+void tdb_catalog_path(char *dst, size_t cap, const char *dir) {
+  snprintf(dst, cap, "%s/catalog.txt", dir != NULL ? dir : "");
 }
 
 /*
@@ -149,7 +154,7 @@ int tdb_ensure_table(const char *dir, const char *name, const char *schema) {
   if (mkdir_p(dir) < 0)
     return -1;
 
-  snprintf(catalog, sizeof(catalog), "%s/catalog.txt", dir);
+  tdb_catalog_path(catalog, sizeof(catalog), dir);
   snprintf(dat, sizeof(dat), "%s/%s.dat", dir, name);
 
   /* The heap file first: a catalog line naming a .dat that does not exist

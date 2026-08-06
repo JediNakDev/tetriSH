@@ -1,7 +1,7 @@
 /*
- * conn.c - one connection to the shared SocketRunner, under a deadline.
+ * socket/socket.c - one connection to the shared SocketRunner, under a deadline.
  *
- * The contract and the reasoning are in include/libtetrisdb/conn.h. What is
+ * The contract and the reasoning are in include/libtetrisdb/socket.h. What is
  * here is the mechanics: connect, greeting, one statement at a time, close.
  *
  * The socket is non-blocking for its whole life and every wait goes through
@@ -12,11 +12,14 @@
  * runner is alive, the socket is connected, and nothing ever arrives.
  */
 
-#include "internal.h"
+/* wire.h, not pipe.h: this path has no child process, no queue and no tdb_t,
+ * and taking only the shared header is what keeps it that way. */
+#include "../wire.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -33,13 +36,13 @@
  * for - anything else on the wire means we are not talking to a runner. */
 #define TDB_READY "<<READY>>"
 
-struct tdb_conn {
+struct tdb_socket {
   tdb_wire_t wire;      /* the socket, and its line buffer */
   long long  deadline;  /* absolute monotonic ms; set at open */
   tdb_status_t failed;  /* TDB_OK, or the terminal status this conn is stuck on */
 };
 
-void tdb_conn_opts_default(tdb_conn_opts_t *opts) {
+void tdb_socket_opts_default(tdb_socket_opts_t *opts) {
   snprintf(opts->sock, sizeof(opts->sock), "%s", TDB_DEFAULT_SOCK);
   opts->timeout_ms = TDB_DEFAULT_TIMEOUT_MS;
 }
@@ -133,13 +136,13 @@ static int connect_deadline(const char *path, long long deadline) {
   return fd;
 }
 
-tdb_conn_t *tdb_conn_open(const tdb_conn_opts_t *opts) {
+tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts) {
   if (opts == NULL || opts->sock[0] == '\0') {
-    fprintf(stderr, "tetrisdb: no socket path set (see tdb_conn_opts_t.sock)\n");
+    fprintf(stderr, "tetrisdb: no socket path set (see tdb_socket_opts_t.sock)\n");
     return NULL;
   }
 
-  tdb_conn_t *c = calloc(1, sizeof(*c));
+  tdb_socket_t *c = calloc(1, sizeof(*c));
   if (c == NULL) {
     fprintf(stderr, "tetrisdb: out of memory\n");
     return NULL;
@@ -174,7 +177,7 @@ tdb_conn_t *tdb_conn_open(const tdb_conn_opts_t *opts) {
   return c;
 }
 
-tdb_status_t tdb_conn_exec(tdb_conn_t *c, const char *sql, char *body,
+tdb_status_t tdb_socket_exec(tdb_socket_t *c, const char *sql, char *body,
                            size_t cap) {
   if (body != NULL && cap > 0)
     body[0] = '\0';
@@ -206,7 +209,7 @@ tdb_status_t tdb_conn_exec(tdb_conn_t *c, const char *sql, char *body,
   return st;
 }
 
-void tdb_conn_close(tdb_conn_t *c) {
+void tdb_socket_close(tdb_socket_t *c) {
   if (c == NULL)
     return;
 

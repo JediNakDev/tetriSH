@@ -37,8 +37,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "libtetrisdb/conn.h"
-#include "libtetrisdb/tetrisdb.h"
+#include "libtetrisdb/socket.h"
+#include "libtetrisdb/pipe.h"
+#include "libtetrisdb/runner.h"
+#include "libtetrisdb/schema.h"
 
 #define TEST_DIR "var/db_test"
 #define TEST_JAR "db/dist/simpledb.jar"
@@ -79,7 +81,7 @@ static void run(const char *name, int (*fn)(void)) {
  * every runner started from there - is deliberately NOT removed. A tetrislogd
  * started by hand could be using it right now, and deleting a live daemon's
  * WAL to tidy a test is a worse trade than the residue. What the residue costs
- * is explained at start_runner(), which sidesteps it with --no-recover.
+ * is explained at test_runner_opts(), which sidesteps it with recover = 0.
  */
 static void reset_dir(void) {
   (void)unlink(TEST_DIR "/catalog.txt");
@@ -221,7 +223,7 @@ static int test_quote_truncates_safely(void) {
 /* === B. The select-reply parser === */
 
 /*
- * Bodies exactly as tdb_conn_exec() hands them over: the lines above the
+ * Bodies exactly as tdb_socket_exec() hands them over: the lines above the
  * marker, joined by '\n', with no trailing newline.
  *
  * Copied from a live runner rather than from Query.java, narration included -
@@ -349,6 +351,11 @@ static int listen_unix(const char *path) {
   if (fd < 0)
     return -1;
 
+  /* The scratch directory is whatever the previous case left, and one of them
+   * ends by removing it. Depending on case order for a directory to exist is
+   * the kind of coupling that fails only when someone reorders main(). */
+  (void)mkdir(TEST_DIR, 0755);
+
   (void)unlink(path);
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
@@ -411,24 +418,24 @@ static void stop_peer(pid_t pid, int lfd) {
   (void)unlink(TEST_SOCK);
 }
 
-static void test_conn_opts(tdb_conn_opts_t *opts) {
-  tdb_conn_opts_default(opts);
+static void test_socket_opts(tdb_socket_opts_t *opts) {
+  tdb_socket_opts_default(opts);
   snprintf(opts->sock, sizeof(opts->sock), "%s", TEST_SOCK);
   opts->timeout_ms = TEST_TIMEOUT_MS;
 }
 
 /* A missing socket is the runner being down, which must fail immediately
  * rather than after the deadline: there is nothing to wait for. */
-static int test_conn_open_without_a_runner(void) {
-  tdb_conn_opts_t opts;
+static int test_socket_open_without_a_runner(void) {
+  tdb_socket_opts_t opts;
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   (void)unlink(TEST_SOCK);
-  CHECK(tdb_conn_open(&opts) == NULL, "opened a connection to nothing");
+  CHECK(tdb_socket_open(&opts) == NULL, "opened a connection to nothing");
 
-  tdb_conn_opts_default(&opts);
+  tdb_socket_opts_default(&opts);
   opts.sock[0] = '\0';
-  CHECK(tdb_conn_open(&opts) == NULL, "opened with no socket path set");
+  CHECK(tdb_socket_open(&opts) == NULL, "opened with no socket path set");
   return 0;
 }
 
@@ -438,17 +445,17 @@ static int test_conn_open_without_a_runner(void) {
  * a full --sessions pool. Without a deadline this is an invisible, unbounded
  * hang inside a session process.
  */
-static int test_conn_open_gives_up_without_a_greeting(void) {
-  tdb_conn_opts_t opts;
+static int test_socket_open_gives_up_without_a_greeting(void) {
+  tdb_socket_opts_t opts;
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   int lfd = listen_unix(TEST_SOCK);
   CHECK(lfd >= 0, "cannot listen on the test socket");
 
   alarm(WATCHDOG_SECS);
-  tdb_conn_t *c = tdb_conn_open(&opts);
+  tdb_socket_t *c = tdb_socket_open(&opts);
   alarm(0);
-  tdb_conn_close(c);
+  tdb_socket_close(c);
   stop_peer(0, lfd);
 
   CHECK(c == NULL, "a connection with no greeting was accepted");
@@ -458,23 +465,23 @@ static int test_conn_open_gives_up_without_a_greeting(void) {
 /* The deadline spans the connection, not each statement, and an expired one
  * stays expired: a caller's retry loop cannot outrun it. */
 static int test_exec_deadline_is_sticky(void) {
-  tdb_conn_opts_t opts;
+  tdb_socket_opts_t opts;
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   int lfd = listen_unix(TEST_SOCK);
   CHECK(lfd >= 0, "cannot listen on the test socket");
   pid_t peer = fork_peer(lfd, PEER_GREETS_ONLY);
 
   alarm(WATCHDOG_SECS);
-  tdb_conn_t *c = tdb_conn_open(&opts);
+  tdb_socket_t *c = tdb_socket_open(&opts);
   CHECK(c != NULL, "greeting was not accepted");
 
   char body[64] = "stale";
-  tdb_status_t first = tdb_conn_exec(c, "select 1 from log;", body, sizeof(body));
-  tdb_status_t second = tdb_conn_exec(c, "select 1 from log;", NULL, 0);
+  tdb_status_t first = tdb_socket_exec(c, "select 1 from log;", body, sizeof(body));
+  tdb_status_t second = tdb_socket_exec(c, "select 1 from log;", NULL, 0);
   alarm(0);
 
-  tdb_conn_close(c);
+  tdb_socket_close(c);
   stop_peer(peer, lfd);
 
   CHECK(first == TDB_TIMEOUT, "a silent runner did not time out");
@@ -490,20 +497,20 @@ static int test_exec_deadline_is_sticky(void) {
  * describes - a client that silently drops writes.
  */
 static int test_retry_is_not_an_error(void) {
-  tdb_conn_opts_t opts;
+  tdb_socket_opts_t opts;
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   int lfd = listen_unix(TEST_SOCK);
   CHECK(lfd >= 0, "cannot listen on the test socket");
   pid_t peer = fork_peer(lfd, PEER_RETRY);
 
   alarm(WATCHDOG_SECS);
-  tdb_conn_t *c = tdb_conn_open(&opts);
+  tdb_socket_t *c = tdb_socket_open(&opts);
   CHECK(c != NULL, "greeting was not accepted");
-  tdb_status_t st = tdb_conn_exec(c, "insert into log values (1);", NULL, 0);
+  tdb_status_t st = tdb_socket_exec(c, "insert into log values (1);", NULL, 0);
   alarm(0);
 
-  tdb_conn_close(c);
+  tdb_socket_close(c);
   stop_peer(peer, lfd);
 
   CHECK(st == TDB_RETRY, "<<END retry>> was not reported as TDB_RETRY");
@@ -513,21 +520,21 @@ static int test_retry_is_not_an_error(void) {
 /* A rejected statement is the runner's answer, not a broken connection: the
  * body comes back and the caller may keep using the connection. */
 static int test_error_marker_carries_its_body(void) {
-  tdb_conn_opts_t opts;
+  tdb_socket_opts_t opts;
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   int lfd = listen_unix(TEST_SOCK);
   CHECK(lfd >= 0, "cannot listen on the test socket");
   pid_t peer = fork_peer(lfd, PEER_ERROR);
 
   char body[64];
   alarm(WATCHDOG_SECS);
-  tdb_conn_t *c = tdb_conn_open(&opts);
+  tdb_socket_t *c = tdb_socket_open(&opts);
   CHECK(c != NULL, "greeting was not accepted");
-  tdb_status_t st = tdb_conn_exec(c, "select 1 from nope;", body, sizeof(body));
+  tdb_status_t st = tdb_socket_exec(c, "select 1 from nope;", body, sizeof(body));
   alarm(0);
 
-  tdb_conn_close(c);
+  tdb_socket_close(c);
   stop_peer(peer, lfd);
 
   CHECK(st == TDB_ERROR, "a rejected statement was not TDB_ERROR");
@@ -538,21 +545,21 @@ static int test_error_marker_carries_its_body(void) {
 /* A runner that dies mid-exchange is TDB_IO, and the caller finds out rather
  * than waiting out the deadline for it. */
 static int test_hangup_is_reported(void) {
-  tdb_conn_opts_t opts;
+  tdb_socket_opts_t opts;
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   int lfd = listen_unix(TEST_SOCK);
   CHECK(lfd >= 0, "cannot listen on the test socket");
   pid_t peer = fork_peer(lfd, PEER_HANGS_UP);
 
   alarm(WATCHDOG_SECS);
-  tdb_conn_t *c = tdb_conn_open(&opts);
+  tdb_socket_t *c = tdb_socket_open(&opts);
   CHECK(c != NULL, "greeting was not accepted");
-  tdb_status_t st = tdb_conn_exec(c, "select 1 from log;", NULL, 0);
-  tdb_status_t again = tdb_conn_exec(c, "select 1 from log;", NULL, 0);
+  tdb_status_t st = tdb_socket_exec(c, "select 1 from log;", NULL, 0);
+  tdb_status_t again = tdb_socket_exec(c, "select 1 from log;", NULL, 0);
   alarm(0);
 
-  tdb_conn_close(c);
+  tdb_socket_close(c);
   stop_peer(peer, lfd);
 
   CHECK(st == TDB_IO, "a dead runner was not reported as TDB_IO");
@@ -566,21 +573,21 @@ static int test_hangup_is_reported(void) {
  * reply on the connection off by one. Refused before it reaches the wire.
  */
 static int test_newline_statement_is_refused(void) {
-  tdb_conn_opts_t opts;
+  tdb_socket_opts_t opts;
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   int lfd = listen_unix(TEST_SOCK);
   CHECK(lfd >= 0, "cannot listen on the test socket");
   pid_t peer = fork_peer(lfd, PEER_GREETS_ONLY);
 
   alarm(WATCHDOG_SECS);
-  tdb_conn_t *c = tdb_conn_open(&opts);
+  tdb_socket_t *c = tdb_socket_open(&opts);
   CHECK(c != NULL, "greeting was not accepted");
   /* If this were sent, the peer's silence would make it TDB_TIMEOUT. */
-  tdb_status_t st = tdb_conn_exec(c, "select 1 from log;\ndrop;", NULL, 0);
+  tdb_status_t st = tdb_socket_exec(c, "select 1 from log;\ndrop;", NULL, 0);
   alarm(0);
 
-  tdb_conn_close(c);
+  tdb_socket_close(c);
   stop_peer(peer, lfd);
 
   CHECK(st == TDB_ERROR, "a two-statement line was sent to the runner");
@@ -687,11 +694,12 @@ static int test_bad_sql_is_counted(void) {
 }
 
 /*
- * Spawn a real SocketRunner over TEST_DIR. Its own stderr is discarded: it
- * reports "listening on ..." there, and per-connection output goes to the
- * connection, so nothing on it belongs in the test's output.
+ * How the tests start a runner: through the library, exactly as bin/tetrisdb
+ * will. That is deliberate rather than convenient - a hand-rolled fork/exec
+ * here would drift from the argv the launcher actually uses, and then these
+ * cases would prove nothing about it.
  *
- * --no-recover is the one option that is load-bearing rather than tuning.
+ * recover = 0 is the one field that is load-bearing rather than tuning.
  * SimpleDB's write-ahead log is a file called "log" in the CURRENT DIRECTORY,
  * shared by every runner ever started from the repo root, while this table is
  * created fresh for each case - so the startup recovery pass replays a
@@ -699,43 +707,13 @@ static int test_bad_sql_is_counted(void) {
  * back wrong in a way that looks like a parser bug. There is nothing
  * legitimate for a table created seconds ago to recover.
  */
-static pid_t start_runner(void) {
-  pid_t pid = fork();
-  if (pid != 0)
-    return pid;
-
-  int null_fd = open("/dev/null", O_WRONLY);
-  if (null_fd >= 0) {
-    dup2(null_fd, STDOUT_FILENO);
-    dup2(null_fd, STDERR_FILENO);
-  }
-  execlp("java", "java", "-cp", TEST_JAR, "simpledb.SocketRunner",
-         TEST_DIR "/catalog.txt", TEST_SOCK, "--sessions=4", "--no-recover",
-         (char *)NULL);
-  _exit(127);
-}
-
-/* Wait until the runner accepts a connection. The socket file exists between
- * bind() and listen(), so the only reliable readiness signal is a connect that
- * succeeds - which is also exactly what ADR 0002's step 8 does. */
-static int wait_for_runner(int secs) {
-  struct sockaddr_un addr;
-
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", TEST_SOCK);
-
-  for (int i = 0; i < secs * 10; i++) {
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd >= 0) {
-      int ok = connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0;
-      close(fd);
-      if (ok)
-        return 0;
-    }
-    usleep(100000);
-  }
-  return -1;
+static void test_runner_opts(tdb_runner_opts_t *opts) {
+  tdb_runner_opts_default(opts);
+  snprintf(opts->dir, sizeof(opts->dir), "%s", TEST_DIR);
+  snprintf(opts->jar, sizeof(opts->jar), "%s", TEST_JAR);
+  snprintf(opts->ipc, sizeof(opts->ipc), "%s", TEST_SOCK);
+  opts->sessions = 4;
+  opts->recover = 0;
 }
 
 static void stop_runner(pid_t pid) {
@@ -748,45 +726,95 @@ static void stop_runner(pid_t pid) {
 /* Run fn against a freshly created table and a live runner, and take the
  * runner down afterwards whichever way fn went. */
 static int with_runner(int (*fn)(void)) {
+  tdb_runner_opts_t opts;
+
   reset_dir();
   CHECK(tdb_ensure_table(TEST_DIR, "log", TEST_SCHEMA) == 0, "create failed");
 
-  pid_t pid = start_runner();
-  CHECK(pid > 0, "cannot fork a runner");
+  test_runner_opts(&opts);
+  pid_t pid = tdb_runner_spawn(&opts, -1);
+  CHECK(pid > 0, "cannot spawn a runner");
 
-  int rc = wait_for_runner(20);
+  int rc = tdb_runner_wait(TEST_SOCK, pid, 20000);
   if (rc == 0)
     rc = fn();
   else
-    fprintf(stderr, "    FAIL: SocketRunner never accepted a connection\n");
+    fprintf(stderr, "    FAIL: the runner never accepted a connection\n");
 
   stop_runner(pid);
   return rc;
+}
+
+/*
+ * The launcher's own failure modes, none of which need a JVM: a runner that
+ * cannot start must say which of the two things is missing, and must not leave
+ * a child behind for the caller to reap.
+ */
+static int test_runner_refuses_before_forking(void) {
+  tdb_runner_opts_t opts;
+
+  test_runner_opts(&opts);
+  opts.dir[0] = '\0';
+  CHECK(tdb_runner_spawn(&opts, -1) < 0, "spawned with no data directory");
+
+  test_runner_opts(&opts);
+  snprintf(opts.jar, sizeof(opts.jar), "%s", "db/dist/does-not-exist.jar");
+  CHECK(tdb_runner_spawn(&opts, -1) < 0, "spawned with a missing jar");
+
+  test_runner_opts(&opts);
+  snprintf(opts.java, sizeof(opts.java), "%s", "definitely-not-a-java-binary");
+  CHECK(tdb_runner_spawn(&opts, -1) < 0, "spawned with an unrunnable java");
+
+  /* The catalog is read once at startup, so a runner started before the
+   * tables exist serves a database with no tables in it until it restarts. */
+  reset_dir();
+  test_runner_opts(&opts);
+  CHECK(tdb_runner_spawn(&opts, -1) < 0, "spawned with no catalog");
+  return 0;
+}
+
+/* Waiting on a socket nobody is serving must end, and end quickly when the
+ * child is already gone rather than sitting out the whole timeout. */
+static int test_runner_wait_gives_up(void) {
+  (void)unlink(TEST_SOCK);
+
+  alarm(WATCHDOG_SECS);
+  CHECK(tdb_runner_wait(TEST_SOCK, -1, 200) < 0, "waited on nothing and won");
+
+  /* A child that exits immediately: the wait must notice the death, not the
+   * deadline, so the exit status can be reported. */
+  pid_t pid = fork();
+  CHECK(pid >= 0, "cannot fork");
+  if (pid == 0)
+    _exit(3);
+  CHECK(tdb_runner_wait(TEST_SOCK, pid, 20000) < 0, "a dead child looked up");
+  alarm(0);
+  return 0;
 }
 
 /* Insert, read back, and check that a rejected statement leaves the
  * connection usable - the runner's answer to a bad statement is an answer,
  * not a broken session. */
 static int conn_queries(void) {
-  tdb_conn_opts_t opts;
+  tdb_socket_opts_t opts;
   char body[1024];
   const char *f[2];
   size_t len[2];
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   opts.timeout_ms = 5000; /* a cold JVM's first statement is not fast */
 
-  tdb_conn_t *c = tdb_conn_open(&opts);
+  tdb_socket_t *c = tdb_socket_open(&opts);
   CHECK(c != NULL, "cannot connect to the runner");
 
-  CHECK(tdb_conn_exec(c, "insert into log values (1, 7, 7, 'INFO', 'one');",
+  CHECK(tdb_socket_exec(c, "insert into log values (1, 7, 7, 'INFO', 'one');",
                       NULL, 0) == TDB_OK,
         "insert failed");
-  CHECK(tdb_conn_exec(c, "insert into log values (2, 7, 8, 'WARN', 'two');",
+  CHECK(tdb_socket_exec(c, "insert into log values (2, 7, 8, 'WARN', 'two');",
                       NULL, 0) == TDB_OK,
         "insert failed");
 
-  CHECK(tdb_conn_exec(c, "select id, msg from log;", body, sizeof(body)) ==
+  CHECK(tdb_socket_exec(c, "select id, msg from log;", body, sizeof(body)) ==
             TDB_OK,
         "select failed");
   CHECK(tdb_row_count(body) == 2, "select did not return two rows");
@@ -796,19 +824,19 @@ static int conn_queries(void) {
   /* A select that matches nothing is the login path's "no such user": it must
    * read as zero rows, which is a 404, and never as no table at all, which is
    * a 500. The distinction is invisible in a body until something reads it. */
-  CHECK(tdb_conn_exec(c, "select id from log where msg = 'nobody';", body,
+  CHECK(tdb_socket_exec(c, "select id from log where msg = 'nobody';", body,
                       sizeof(body)) == TDB_OK,
         "select matching nothing failed");
   CHECK(tdb_row_count(body) == 0, "an empty result did not read as zero rows");
 
-  CHECK(tdb_conn_exec(c, "select * from nosuchtable;", body, sizeof(body)) ==
+  CHECK(tdb_socket_exec(c, "select * from nosuchtable;", body, sizeof(body)) ==
             TDB_ERROR,
         "a bad statement was not TDB_ERROR");
-  CHECK(tdb_conn_exec(c, "select id from log;", body, sizeof(body)) == TDB_OK,
+  CHECK(tdb_socket_exec(c, "select id from log;", body, sizeof(body)) == TDB_OK,
         "the connection did not survive a rejected statement");
   CHECK(tdb_row_count(body) == 2, "row count changed after a bad statement");
 
-  tdb_conn_close(c);
+  tdb_socket_close(c);
   return 0;
 }
 
@@ -818,45 +846,45 @@ static int conn_queries(void) {
  * registration: commit is the account, rollback is the 409.
  */
 static int conn_transactions(void) {
-  tdb_conn_opts_t opts;
+  tdb_socket_opts_t opts;
   char body[1024];
 
-  test_conn_opts(&opts);
+  test_socket_opts(&opts);
   opts.timeout_ms = 5000;
 
-  tdb_conn_t *c = tdb_conn_open(&opts);
+  tdb_socket_t *c = tdb_socket_open(&opts);
   CHECK(c != NULL, "cannot connect to the runner");
 
-  CHECK(tdb_conn_exec(c, "set transaction read write;", NULL, 0) == TDB_OK,
+  CHECK(tdb_socket_exec(c, "set transaction read write;", NULL, 0) == TDB_OK,
         "cannot open a transaction");
-  CHECK(tdb_conn_exec(c, "insert into log values (1, 1, 1, 'INFO', 'kept');",
+  CHECK(tdb_socket_exec(c, "insert into log values (1, 1, 1, 'INFO', 'kept');",
                       NULL, 0) == TDB_OK,
         "insert in transaction failed");
-  CHECK(tdb_conn_exec(c, "commit;", NULL, 0) == TDB_OK, "commit failed");
+  CHECK(tdb_socket_exec(c, "commit;", NULL, 0) == TDB_OK, "commit failed");
 
-  CHECK(tdb_conn_exec(c, "set transaction read write;", NULL, 0) == TDB_OK,
+  CHECK(tdb_socket_exec(c, "set transaction read write;", NULL, 0) == TDB_OK,
         "cannot open a second transaction");
-  CHECK(tdb_conn_exec(c, "insert into log values (2, 2, 2, 'INFO', 'gone');",
+  CHECK(tdb_socket_exec(c, "insert into log values (2, 2, 2, 'INFO', 'gone');",
                       NULL, 0) == TDB_OK,
         "insert in transaction failed");
-  CHECK(tdb_conn_exec(c, "rollback;", NULL, 0) == TDB_OK, "rollback failed");
-  tdb_conn_close(c);
+  CHECK(tdb_socket_exec(c, "rollback;", NULL, 0) == TDB_OK, "rollback failed");
+  tdb_socket_close(c);
 
   /* A second connection, because the point is what the runner kept, not what
    * this session remembers. */
-  c = tdb_conn_open(&opts);
+  c = tdb_socket_open(&opts);
   CHECK(c != NULL, "cannot reconnect to the runner");
-  CHECK(tdb_conn_exec(c, "select id from log;", body, sizeof(body)) == TDB_OK,
+  CHECK(tdb_socket_exec(c, "select id from log;", body, sizeof(body)) == TDB_OK,
         "select failed");
-  tdb_conn_close(c);
+  tdb_socket_close(c);
 
   CHECK(tdb_row_count(body) == 1,
         "the committed row is missing or the rolled-back one survived");
   return 0;
 }
 
-static int test_conn_queries(void) { return with_runner(conn_queries); }
-static int test_conn_transactions(void) { return with_runner(conn_transactions); }
+static int test_socket_queries(void) { return with_runner(conn_queries); }
+static int test_socket_transactions(void) { return with_runner(conn_transactions); }
 
 int main(void) {
   printf("test_db\n");
@@ -877,10 +905,14 @@ int main(void) {
   run("reports a row with more fields than expected",
       test_rows_reports_extra_fields);
 
+  run("refuses to start a runner it cannot start", 
+      test_runner_refuses_before_forking);
+  run("gives up waiting for a runner that is not coming",
+      test_runner_wait_gives_up);
   run("fails at once when no runner is listening",
-      test_conn_open_without_a_runner);
+      test_socket_open_without_a_runner);
   run("gives up on a connection that is never greeted",
-      test_conn_open_gives_up_without_a_greeting);
+      test_socket_open_gives_up_without_a_greeting);
   run("keeps returning TDB_TIMEOUT once the deadline has passed",
       test_exec_deadline_is_sticky);
   run("reports a deadlock abort as TDB_RETRY, not an error",
@@ -896,8 +928,8 @@ int main(void) {
     run("counts a rejected statement and keeps going",
         test_bad_sql_is_counted);
     run("reads rows over a socket and survives a bad statement",
-        test_conn_queries);
-    run("commits and rolls back across statements", test_conn_transactions);
+        test_socket_queries);
+    run("commits and rolls back across statements", test_socket_transactions);
   } else {
     /*
      * TETRISH_REQUIRE_RUNNER=1 turns this skip into a failure, for a CI job
