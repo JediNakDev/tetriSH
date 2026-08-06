@@ -260,8 +260,12 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
         case ADMIN_RECV_GARBAGE:
             /* Only mid-round: a late attack must not disturb a finished board
              * or one waiting to start. Pushed straight out so the player sees
-             * the rows arrive rather than on the next tick. */
-            if (s->session.phase == SESSION_PLAYING) {
+             * the rows arrive rather than on the next tick.
+             *
+             * game_over is checked as well as the phase: the phase only flips
+             * on the next tick, leaving a window in which a dead board would
+             * still take a hit and shift under the GAME OVER banner. */
+            if (s->session.phase == SESSION_PLAYING && !s->game.game_over) {
                 if (!board_add_garbage(&s->game, m->lines))
                     s->game.game_over = true;
                 session_push_game(s, sh);

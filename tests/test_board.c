@@ -267,6 +267,31 @@ static int test_garbage_can_top_out(void)
     return 0;
 }
 
+/*
+ * The realistic way garbage kills.
+ *
+ * Pushing locked cells off the top is hard: there are BOARD_BUFFER_HEIGHT
+ * spare rows above the main field to absorb the lift. What actually happens
+ * first is that the raised stack reaches the spawn zone, and the next piece
+ * has nowhere to appear - the ordinary top-out, reached by a new route.
+ */
+static int test_garbage_kills_by_blocking_spawn(void)
+{
+    GameState g;
+    tetrisbrain_init(&g, 3);
+
+    /* A wall filling the whole main field, column 9 left open so that none of
+     * it clears. The buffer above is still empty. */
+    for (int r = BOARD_HEIGHT - BOARD_MAIN_HEIGHT; r < BOARD_HEIGHT; r++)
+        fill_row(&g, r, 9);
+
+    CHECK(board_add_garbage(&g, 3) == true,
+          "with a clear buffer, 3 rows must not push anything off the top");
+    CHECK(board_spawn_piece(&g, PIECE_O) == false,
+          "the raised stack must leave the next piece nowhere to spawn");
+    return 0;
+}
+
 static int test_garbage_zero_is_a_noop(void)
 {
     GameState g, before;
@@ -373,6 +398,7 @@ int main(void)
     run("garbage lifts the stack", test_garbage_lifts_the_stack);
     run("garbage shares one hole", test_garbage_shares_one_hole);
     run("garbage can top the board out", test_garbage_can_top_out);
+    run("garbage kills by blocking spawn", test_garbage_kills_by_blocking_spawn);
     run("zero or negative garbage is a no-op", test_garbage_zero_is_a_noop);
     run("garbage lifts the falling piece", test_garbage_lifts_the_falling_piece);
     run("a single earns no garbage", test_single_earns_no_garbage);
