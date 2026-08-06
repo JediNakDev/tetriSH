@@ -203,9 +203,9 @@ $(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c \
 $(BIN_DIR)/test_rc: tests/test_rc.c src/tetrislogd/config.c $(BIN_DIR)/tetrislogd $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_rc.c src/tetrislogd/config.c -o $@ $(LDFLAGS) -ltetrisauth -ltetrisdb -lcommon
 
-# Public launcher seam: execs bin/tetrisdb start against isolated working
-# directories. Most cases script the java boundary; the real-runner case
-# visibly skips when java or db/dist/simpledb.jar is unavailable.
+# Public CLI seam: execs bin/tetrisdb start, check and stop against isolated
+# working directories. Most cases script the java boundary; the real-runner
+# case visibly skips when java or db/dist/simpledb.jar is unavailable.
 $(BIN_DIR)/test_tetrisdb: tests/test_tetrisdb.c $(BIN_DIR)/tetrisdb $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_tetrisdb.c -o $@ -lpthread
 

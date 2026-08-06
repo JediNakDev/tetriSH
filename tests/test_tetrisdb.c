@@ -1,10 +1,11 @@
-/* Integration tests for the public `bin/tetrisdb start` seam.
+/* Integration tests for the public `bin/tetrisdb` CLI seam.
  *
  * Most cases use this test binary as a scripted java executable. `-version`
  * succeeds, while the SocketRunner-shaped invocation binds the configured
  * socket only after checking every pre-exec prerequisite an end user depends
- * on. The final section starts the real jar and visibly skips when java or the
- * jar is unavailable.
+ * on. The tests then drive check and stop against that process. The final
+ * section starts the real jar and visibly skips when java or the jar is
+ * unavailable.
  *
  * Run from the repo root: make bin/test_tetrisdb && ./bin/test_tetrisdb */
 
@@ -34,6 +35,7 @@ static char test_binary[PATH_MAX];
 static char launcher[PATH_MAX];
 static char repo_root[PATH_MAX];
 static volatile sig_atomic_t runner_stop;
+static volatile sig_atomic_t runner_fd = -1;
 
 #define CHECK(cond, msg)                                                       \
   do {                                                                         \
@@ -90,6 +92,8 @@ static int slurp(const char *path, char *buf, size_t cap) {
 static void on_term(int sig) {
   (void)sig;
   runner_stop = 1;
+  if (runner_fd >= 0)
+    close((int)runner_fd);
 }
 
 static int fake_runner_preflight(const char *catalog, const char *ipc) {
@@ -170,6 +174,7 @@ static int run_fake_java(int argc, char **argv) {
   sigaction(SIGTERM, &sa, NULL);
 
   runner_stop = 0;
+  runner_fd = fd;
   while (!runner_stop) {
     int client = accept(fd, NULL, NULL);
     if (client >= 0)
@@ -177,6 +182,7 @@ static int run_fake_java(int argc, char **argv) {
     else if (errno != EINTR)
       break;
   }
+  runner_fd = -1;
   close(fd);
   unlink(argv[5]);
   return 0;
@@ -222,8 +228,8 @@ static int make_fixture(char *root, size_t cap) {
   return write_text(path, rc, 0600);
 }
 
-static int run_start(const char *root, int fail_runner, char *output,
-                     size_t output_cap) {
+static int run_cli(const char *root, const char *verb, int fail_runner,
+                   char *output, size_t output_cap) {
   int pipefd[2];
   if (pipe(pipefd) != 0)
     return -1;
@@ -245,7 +251,7 @@ static int run_start(const char *root, int fail_runner, char *output,
       setenv("TETRISH_FAKE_RUNNER_FAIL", "1", 1);
     else
       unsetenv("TETRISH_FAKE_RUNNER_FAIL");
-    execl(launcher, launcher, "start", (char *)NULL);
+    execl(launcher, launcher, verb, (char *)NULL);
     _exit(127);
   }
 
@@ -268,6 +274,11 @@ static int run_start(const char *root, int fail_runner, char *output,
     ;
   alarm(0);
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+}
+
+static int run_start(const char *root, int fail_runner, char *output,
+                     size_t output_cap) {
+  return run_cli(root, "start", fail_runner, output, output_cap);
 }
 
 static pid_t fixture_pid(const char *root) {
@@ -359,6 +370,46 @@ static int test_start_succeeds_after_ordered_preflight(void) {
   CHECK(strstr(text, "user (") != NULL, "user table was not provisioned");
 
   stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_start_check_stop_check_and_restart(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char output[4096];
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+
+  CHECK(run_cli(root, "check", 0, output, sizeof output) == 0, output);
+  CHECK(strstr(output, "configuration:") != NULL,
+        "check did not print configuration state");
+  CHECK(strstr(output, "secret: usable") != NULL,
+        "check did not print secret state");
+  CHECK(strstr(output, "runner: reachable") != NULL,
+        "check did not print runner state");
+
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) == 0, output);
+  CHECK(strstr(output, "stopped") != NULL, "stop was not reported");
+
+  char socket_path[PATH_MAX];
+  snprintf(socket_path, sizeof socket_path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(access(socket_path, F_OK) != 0,
+        "shutdown hook did not remove the socket");
+
+  CHECK(run_cli(root, "check", 0, output, sizeof output) != 0,
+        "check reported stopped auth as usable");
+  CHECK(strstr(output, "runner: unavailable") != NULL,
+        "stopped runner state was not reported");
+
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) == 0, output);
+  CHECK(strstr(output, "already stopped") != NULL,
+        "a second stop was not reported as already stopped");
+
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  CHECK(socket_reachable(socket_path), "runner did not restart after stop");
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) == 0, output);
+
   cleanup_fixture(root);
   return 0;
 }
@@ -580,6 +631,171 @@ static int test_child_startup_failure_releases_lock(void) {
   return 0;
 }
 
+static int test_malformed_live_lockfile_signals_nothing(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char output[4096];
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  pid_t pid = fixture_pid(root);
+  CHECK(pid > 0, "runner pid was not recorded");
+
+  char lock_path[PATH_MAX];
+  snprintf(lock_path, sizeof lock_path, "%s/var/db/.runner.lock", root);
+  int fd = open(lock_path, O_WRONLY | O_TRUNC);
+  CHECK(fd >= 0, "open live lockfile");
+  char malformed[80];
+  int prefix = snprintf(malformed, sizeof malformed, "%ld", (long)pid);
+  malformed[prefix] = '\0';
+  memcpy(malformed + prefix + 1, "junk", 4);
+  CHECK(write_all(fd, malformed, (size_t)prefix + 5) == 0,
+        "write malformed live lockfile");
+  close(fd);
+
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) != 0,
+        "stop accepted a lockfile with trailing binary data");
+  CHECK(strstr(output, "malformed") != NULL,
+        "malformed lockfile was not reported distinctly");
+  CHECK(kill(pid, 0) == 0, "stop signaled a pid parsed from malformed data");
+  char socket_path[PATH_MAX];
+  snprintf(socket_path, sizeof socket_path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(socket_reachable(socket_path),
+        "stop unlinked a live runner's socket after malformed pid data");
+
+  stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_check_is_read_only_and_missing_secret_is_unusable(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char socket_path[PATH_MAX];
+  snprintf(socket_path, sizeof socket_path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(write_text(socket_path, "stale\n", 0600) == 0,
+        "create stale socket marker");
+
+  char output[4096];
+  CHECK(run_cli(root, "check", 0, output, sizeof output) != 0,
+        "check accepted a missing JWT secret");
+  CHECK(strstr(output, "configuration:") != NULL,
+        "check did not report valid configuration");
+  CHECK(strstr(output, "secret: unusable") != NULL,
+        "check did not report the missing secret");
+  CHECK(strstr(output, "runner: unavailable") != NULL,
+        "check did not report the unavailable runner");
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/auth/jwt_secret", root);
+  CHECK(access(path, F_OK) != 0, "check provisioned the missing secret");
+  snprintf(path, sizeof path, "%s/var/db", root);
+  CHECK(access(path, F_OK) != 0, "check created the database directory");
+  CHECK(access(socket_path, F_OK) == 0, "check unlinked stale socket state");
+
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_check_rejects_invalid_configuration_without_changes(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/.tetrishrc", root);
+  int fd = open(path, O_WRONLY | O_APPEND);
+  CHECK(fd >= 0, "open fixture config");
+  const char *bad = "auth_typo = 1\n";
+  CHECK(write_all(fd, bad, strlen(bad)) == 0, "append unknown auth key");
+  close(fd);
+
+  char output[4096];
+  CHECK(run_cli(root, "check", 0, output, sizeof output) != 0,
+        "check accepted invalid configuration");
+  CHECK(strstr(output, "invalid directive") != NULL,
+        "check did not report invalid configuration");
+  snprintf(path, sizeof path, "%s/auth/jwt_secret", root);
+  CHECK(access(path, F_OK) != 0,
+        "invalid check provisioned the missing secret");
+  snprintf(path, sizeof path, "%s/var/db", root);
+  CHECK(access(path, F_OK) != 0,
+        "invalid check created the database directory");
+
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_stale_lockfile_never_supplies_a_pid_to_signal(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/var/db", root);
+  CHECK(mkdir(path, 0700) == 0, "create database directory");
+  snprintf(path, sizeof path, "%s/var/db/.runner.lock", root);
+  char pid_text[64];
+  snprintf(pid_text, sizeof pid_text, "%ld\n", (long)getpid());
+  CHECK(write_text(path, pid_text, 0600) == 0, "write stale lockfile");
+
+  char output[4096];
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) != 0,
+        "stop accepted stale lock state");
+  CHECK(strstr(output, "stale runner state") != NULL,
+        "stale lock state was not reported distinctly");
+  CHECK(kill(getpid(), 0) == 0, "stop signaled a pid from an unlocked file");
+
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_unreadable_lockfile_reports_permission_failure(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/var/db", root);
+  CHECK(mkdir(path, 0700) == 0, "create database directory");
+  snprintf(path, sizeof path, "%s/var/db/.runner.lock", root);
+  CHECK(write_text(path, "12345\n", 0600) == 0, "write lockfile");
+  CHECK(chmod(path, 0000) == 0, "remove lockfile permissions");
+
+  char output[4096];
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) != 0,
+        "stop accepted an unreadable lockfile");
+  CHECK(strstr(output, "permission") != NULL,
+        "lockfile permission failure was not reported distinctly");
+
+  CHECK(chmod(path, 0600) == 0, "restore lockfile permissions");
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_stop_timeout_does_not_escalate_to_sigkill(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char output[4096];
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  pid_t pid = fixture_pid(root);
+  CHECK(pid > 0, "runner pid was not recorded");
+  CHECK(kill(pid, SIGSTOP) == 0, "pause runner before stop");
+
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) != 0,
+        "stop succeeded before the shutdown hook ran");
+  CHECK(strstr(output, "timeout") != NULL,
+        "shutdown timeout was not reported distinctly");
+  CHECK(kill(pid, 0) == 0, "stop escalated a shutdown timeout to SIGKILL");
+  char socket_path[PATH_MAX];
+  snprintf(socket_path, sizeof socket_path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(access(socket_path, F_OK) == 0,
+        "stop unlinked a live runner's socket after timing out");
+
+  CHECK(kill(pid, SIGCONT) == 0, "resume runner after timeout");
+  stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
 static int java_runs(void) {
   pid_t pid = fork();
   if (pid < 0)
@@ -640,7 +856,17 @@ static int test_real_runner_starts_through_cli(void) {
         "duplicate real start replaced the recorded pid");
   CHECK(socket_reachable(path),
         "duplicate real start unlinked the live runner socket");
-  stop_fixture_runner(root);
+
+  CHECK(run_cli(root, "check", 0, output, sizeof output) == 0, output);
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) == 0, output);
+  CHECK(access(path, F_OK) != 0,
+        "real runner shutdown hook did not remove its socket");
+  CHECK(run_cli(root, "check", 0, output, sizeof output) != 0,
+        "check accepted a stopped real runner");
+
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  CHECK(socket_reachable(path), "real runner did not restart after stop");
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) == 0, output);
   cleanup_fixture(root);
   return 0;
 }
@@ -657,6 +883,8 @@ int main(int argc, char **argv) {
   (void)sem_unlink(REG_SEM);
   run("start provisions everything before the runner binds",
       test_start_succeeds_after_ordered_preflight);
+  run("start, check, stop, check, and restart through the CLI",
+      test_start_check_stop_check_and_restart);
   run("a duplicate start preserves the live runner",
       test_duplicate_start_preserves_live_runner);
   run("invalid configuration changes no startup state",
@@ -671,6 +899,18 @@ int main(int argc, char **argv) {
       test_loose_secret_refuses_before_socket_unlink);
   run("a child startup failure is reported and releases the lock",
       test_child_startup_failure_releases_lock);
+  run("a malformed live lockfile never supplies a pid to signal",
+      test_malformed_live_lockfile_signals_nothing);
+  run("check is read-only and rejects a missing secret",
+      test_check_is_read_only_and_missing_secret_is_unusable);
+  run("check rejects invalid configuration without changing state",
+      test_check_rejects_invalid_configuration_without_changes);
+  run("an unlocked stale lockfile never supplies a pid to signal",
+      test_stale_lockfile_never_supplies_a_pid_to_signal);
+  run("an unreadable lockfile reports a permission failure",
+      test_unreadable_lockfile_reports_permission_failure);
+  run("a shutdown timeout never escalates to SIGKILL",
+      test_stop_timeout_does_not_escalate_to_sigkill);
 
   if (real_jar_exists() && java_runs()) {
     run("runner: the real jar starts through bin/tetrisdb start",
