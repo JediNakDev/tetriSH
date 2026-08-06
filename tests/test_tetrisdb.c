@@ -1,0 +1,694 @@
+/* Integration tests for the public `bin/tetrisdb start` seam.
+ *
+ * Most cases use this test binary as a scripted java executable. `-version`
+ * succeeds, while the SocketRunner-shaped invocation binds the configured
+ * socket only after checking every pre-exec prerequisite an end user depends
+ * on. The final section starts the real jar and visibly skips when java or the
+ * jar is unavailable.
+ *
+ * Run from the repo root: make bin/test_tetrisdb && ./bin/test_tetrisdb */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define TEST_JAR "db/dist/simpledb.jar"
+#define REG_SEM "/tetrish_register"
+#define WATCHDOG_SECS 20
+
+static int tests_run;
+static int tests_failed;
+static char test_binary[PATH_MAX];
+static char launcher[PATH_MAX];
+static char repo_root[PATH_MAX];
+static volatile sig_atomic_t runner_stop;
+
+#define CHECK(cond, msg)                                                       \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__, __LINE__);      \
+      return -1;                                                               \
+    }                                                                          \
+  } while (0)
+
+static void run(const char *name, int (*fn)(void)) {
+  printf("  %s\n", name);
+  tests_run++;
+  if (fn() != 0)
+    tests_failed++;
+}
+
+static int write_all(int fd, const void *buf, size_t len) {
+  const char *p = buf;
+  while (len > 0) {
+    ssize_t n = write(fd, p, len);
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      return -1;
+    }
+    p += (size_t)n;
+    len -= (size_t)n;
+  }
+  return 0;
+}
+
+static int write_text(const char *path, const char *text, mode_t mode) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+  if (fd < 0)
+    return -1;
+  int rc = write_all(fd, text, strlen(text));
+  if (close(fd) != 0)
+    rc = -1;
+  return rc;
+}
+
+static int slurp(const char *path, char *buf, size_t cap) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return -1;
+  ssize_t n = read(fd, buf, cap - 1);
+  close(fd);
+  if (n < 0)
+    return -1;
+  buf[n] = '\0';
+  return 0;
+}
+
+static void on_term(int sig) {
+  (void)sig;
+  runner_stop = 1;
+}
+
+static int fake_runner_preflight(const char *catalog, const char *ipc) {
+  char text[1024];
+  if (slurp(catalog, text, sizeof text) != 0 ||
+      strstr(text, "user (id int, name string, salt string, digest string, "
+                   "iters int, created_at int)") == NULL)
+    return 20;
+
+  char db_dir[PATH_MAX];
+  snprintf(db_dir, sizeof db_dir, "%s", catalog);
+  char *slash = strrchr(db_dir, '/');
+  if (slash == NULL)
+    return 21;
+  *slash = '\0';
+
+  char lock_path[PATH_MAX];
+  snprintf(lock_path, sizeof lock_path, "%s/.runner.lock", db_dir);
+  int lock_fd = open(lock_path, O_RDWR);
+  if (lock_fd < 0)
+    return 22;
+  errno = 0;
+  if (flock(lock_fd, LOCK_EX | LOCK_NB) == 0 ||
+      (errno != EWOULDBLOCK && errno != EAGAIN)) {
+    close(lock_fd);
+    return 23;
+  }
+  close(lock_fd);
+
+  struct stat st;
+  if (stat("auth/jwt_secret", &st) != 0 || !S_ISREG(st.st_mode) ||
+      (st.st_mode & 0777) != 0600 || st.st_size != 32)
+    return 24;
+
+  sem_t *sem = sem_open(REG_SEM, 0);
+  if (sem == SEM_FAILED)
+    return 25;
+  int sem_ok = sem_trywait(sem) == 0;
+  if (sem_ok)
+    sem_post(sem);
+  sem_close(sem);
+  if (!sem_ok)
+    return 26;
+
+  if (lstat(ipc, &st) == 0 || errno != ENOENT)
+    return 27;
+  return 0;
+}
+
+static int run_fake_java(int argc, char **argv) {
+  if (argc == 2 && strcmp(argv[1], "-version") == 0)
+    return 0;
+  if (argc < 7 || strcmp(argv[1], "-cp") != 0 ||
+      strcmp(argv[3], "simpledb.SocketRunner") != 0)
+    return 19;
+
+  if (getenv("TETRISH_FAKE_RUNNER_FAIL") != NULL)
+    return 42;
+
+  int rc = fake_runner_preflight(argv[4], argv[5]);
+  if (rc != 0)
+    return rc;
+
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof addr);
+  addr.sun_family = AF_UNIX;
+  snprintf(addr.sun_path, sizeof addr.sun_path, "%s", argv[5]);
+
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0 || bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 ||
+      listen(fd, 8) != 0)
+    return 28;
+
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = on_term;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGTERM, &sa, NULL);
+
+  runner_stop = 0;
+  while (!runner_stop) {
+    int client = accept(fd, NULL, NULL);
+    if (client >= 0)
+      close(client);
+    else if (errno != EINTR)
+      break;
+  }
+  close(fd);
+  unlink(argv[5]);
+  return 0;
+}
+
+static int make_fixture(char *root, size_t cap) {
+  snprintf(root, cap, "/tmp/tetrish-tetrisdb-XXXXXX");
+  if (mkdtemp(root) == NULL)
+    return -1;
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/auth", root);
+  if (mkdir(path, 0700) != 0)
+    return -1;
+  snprintf(path, sizeof path, "%s/var", root);
+  if (mkdir(path, 0700) != 0)
+    return -1;
+  snprintf(path, sizeof path, "%s/var/log", root);
+  if (mkdir(path, 0700) != 0)
+    return -1;
+  snprintf(path, sizeof path, "%s/var/run", root);
+  if (mkdir(path, 0700) != 0)
+    return -1;
+
+  char jar[PATH_MAX];
+  snprintf(jar, sizeof jar, "%s/fake.jar", root);
+  if (write_text(jar, "fake\n", 0600) != 0)
+    return -1;
+
+  char rc[4096];
+  snprintf(rc, sizeof rc,
+           "db_dir = var/db\n"
+           "db_ipc = var/run/tetrisdb.sock\n"
+           "db_sessions = 4\n"
+           "db_jar = %s\n"
+           "db_java = %s\n"
+           "db_timeout = 2000\n"
+           "auth_max_attempts = 5\n"
+           "auth_token_ttl = 604800\n"
+           "auth_pbkdf2_iters = 1000\n",
+           jar, test_binary);
+  snprintf(path, sizeof path, "%s/.tetrishrc", root);
+  return write_text(path, rc, 0600);
+}
+
+static int run_start(const char *root, int fail_runner, char *output,
+                     size_t output_cap) {
+  int pipefd[2];
+  if (pipe(pipefd) != 0)
+    return -1;
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(pipefd[0]);
+    close(pipefd[1]);
+    return -1;
+  }
+  if (pid == 0) {
+    close(pipefd[0]);
+    dup2(pipefd[1], STDOUT_FILENO);
+    dup2(pipefd[1], STDERR_FILENO);
+    close(pipefd[1]);
+    if (chdir(root) != 0)
+      _exit(126);
+    if (fail_runner)
+      setenv("TETRISH_FAKE_RUNNER_FAIL", "1", 1);
+    else
+      unsetenv("TETRISH_FAKE_RUNNER_FAIL");
+    execl(launcher, launcher, "start", (char *)NULL);
+    _exit(127);
+  }
+
+  close(pipefd[1]);
+  alarm(WATCHDOG_SECS);
+  size_t used = 0;
+  while (used + 1 < output_cap) {
+    ssize_t n = read(pipefd[0], output + used, output_cap - used - 1);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      break;
+    used += (size_t)n;
+  }
+  close(pipefd[0]);
+  output[used] = '\0';
+
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+    ;
+  alarm(0);
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+}
+
+static pid_t fixture_pid(const char *root) {
+  char path[PATH_MAX];
+  char text[64];
+  snprintf(path, sizeof path, "%s/var/db/.runner.lock", root);
+  if (slurp(path, text, sizeof text) != 0)
+    return -1;
+  return (pid_t)strtol(text, NULL, 10);
+}
+
+static void stop_fixture_runner(const char *root) {
+  pid_t pid = fixture_pid(root);
+  if (pid > 0)
+    kill(pid, SIGTERM);
+
+  char lock_path[PATH_MAX];
+  snprintf(lock_path, sizeof lock_path, "%s/var/db/.runner.lock", root);
+  struct timespec pause = {.tv_sec = 0, .tv_nsec = 10000000};
+  for (int i = 0; i < 1000; i++) {
+    int fd = open(lock_path, O_RDWR);
+    if (fd >= 0) {
+      if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        close(fd);
+        return;
+      }
+      close(fd);
+    }
+    nanosleep(&pause, NULL);
+  }
+  if (pid > 0)
+    kill(pid, SIGKILL);
+}
+
+static void cleanup_fixture(const char *root) {
+  static const char *const files[] = {
+      ".tetrishrc",          "fake.jar",          "log",
+      "auth/jwt_secret",     "var/db/catalog.txt", "var/db/user.dat",
+      "var/db/.runner.lock", "var/log/tetrisdb.err",
+      "var/run/tetrisdb.sock",
+  };
+  char path[PATH_MAX];
+
+  for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+    snprintf(path, sizeof path, "%s/%s", root, files[i]);
+    (void)unlink(path);
+  }
+  snprintf(path, sizeof path, "%s/var/db", root);
+  (void)rmdir(path);
+  snprintf(path, sizeof path, "%s/var/log", root);
+  (void)rmdir(path);
+  snprintf(path, sizeof path, "%s/var/run", root);
+  (void)rmdir(path);
+  snprintf(path, sizeof path, "%s/var", root);
+  (void)rmdir(path);
+  snprintf(path, sizeof path, "%s/auth", root);
+  (void)rmdir(path);
+  (void)rmdir(root);
+}
+
+static int socket_reachable(const char *path) {
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof addr);
+  addr.sun_family = AF_UNIX;
+  snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
+
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0)
+    return 0;
+  int reached = connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0;
+  close(fd);
+  return reached;
+}
+
+static int test_start_succeeds_after_ordered_preflight(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char output[4096];
+  int status = run_start(root, 0, output, sizeof output);
+  CHECK(status == 0, output);
+  CHECK(strstr(output, "started") != NULL, "success was not reported");
+  CHECK(fixture_pid(root) > 0, "runner pid was not recorded");
+
+  char catalog[PATH_MAX];
+  snprintf(catalog, sizeof catalog, "%s/var/db/catalog.txt", root);
+  char text[1024];
+  CHECK(slurp(catalog, text, sizeof text) == 0, "catalog was not created");
+  CHECK(strstr(text, "user (") != NULL, "user table was not provisioned");
+
+  stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_duplicate_start_preserves_live_runner(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char output[4096];
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  pid_t first = fixture_pid(root);
+  CHECK(first > 0, "first runner pid was not recorded");
+
+  char socket_path[PATH_MAX];
+  snprintf(socket_path, sizeof socket_path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(socket_reachable(socket_path), "first runner is not reachable");
+
+  int status = run_start(root, 0, output, sizeof output);
+  CHECK(status != 0, "duplicate start succeeded");
+  CHECK(strstr(output, "locked") != NULL, "duplicate refusal did not name lock");
+  CHECK(fixture_pid(root) == first, "duplicate start replaced the recorded pid");
+  CHECK(socket_reachable(socket_path),
+        "duplicate start unlinked the live runner's socket");
+
+  stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_invalid_config_changes_nothing(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/.tetrishrc", root);
+  int rc_fd = open(path, O_WRONLY | O_APPEND);
+  CHECK(rc_fd >= 0, "open fixture config");
+  CHECK(write_all(rc_fd, "db_sessions = 0\n", strlen("db_sessions = 0\n")) ==
+            0,
+        "append invalid config");
+  close(rc_fd);
+
+  snprintf(path, sizeof path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(write_text(path, "stale\n", 0600) == 0, "create stale socket marker");
+
+  (void)sem_unlink(REG_SEM);
+  sem_t *wedged = sem_open(REG_SEM, O_CREAT | O_EXCL, 0600, 1);
+  CHECK(wedged != SEM_FAILED, "create wedged semaphore");
+  CHECK(sem_wait(wedged) == 0, "wedge semaphore");
+
+  char output[4096];
+  int status = run_start(root, 0, output, sizeof output);
+  CHECK(status != 0, "invalid configuration started a runner");
+  CHECK(strstr(output, "invalid directive") != NULL,
+        "configuration refusal was not reported");
+
+  snprintf(path, sizeof path, "%s/var/db", root);
+  CHECK(access(path, F_OK) != 0, "invalid config created the database directory");
+  snprintf(path, sizeof path, "%s/auth/jwt_secret", root);
+  CHECK(access(path, F_OK) != 0, "invalid config provisioned a secret");
+  snprintf(path, sizeof path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(access(path, F_OK) == 0, "invalid config unlinked the socket marker");
+  CHECK(sem_trywait(wedged) != 0 && errno == EAGAIN,
+        "invalid config reset the registration semaphore");
+
+  sem_close(wedged);
+  (void)sem_unlink(REG_SEM);
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_log_table_collision_stops_preflight(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/var/db", root);
+  CHECK(mkdir(path, 0700) == 0, "create database directory");
+  snprintf(path, sizeof path, "%s/var/db/catalog.txt", root);
+  CHECK(write_text(path, "log (id int, msg string)\n", 0600) == 0,
+        "create colliding catalog");
+  snprintf(path, sizeof path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(write_text(path, "stale\n", 0600) == 0, "create stale socket marker");
+
+  (void)sem_unlink(REG_SEM);
+  sem_t *wedged = sem_open(REG_SEM, O_CREAT | O_EXCL, 0600, 1);
+  CHECK(wedged != SEM_FAILED, "create wedged semaphore");
+  CHECK(sem_wait(wedged) == 0, "wedge semaphore");
+
+  char output[4096];
+  int status = run_start(root, 0, output, sizeof output);
+  CHECK(status != 0, "log-table collision started a runner");
+  CHECK(strstr(output, "table 'log'") != NULL,
+        "log-table collision was not reported");
+  CHECK(sem_trywait(wedged) != 0 && errno == EAGAIN,
+        "collision reset the registration semaphore");
+  snprintf(path, sizeof path, "%s/var/db/user.dat", root);
+  CHECK(access(path, F_OK) != 0, "collision created the user table");
+  snprintf(path, sizeof path, "%s/auth/jwt_secret", root);
+  CHECK(access(path, F_OK) != 0, "collision provisioned a secret");
+  snprintf(path, sizeof path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(access(path, F_OK) == 0, "collision unlinked the socket marker");
+
+  sem_close(wedged);
+  (void)sem_unlink(REG_SEM);
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_missing_jar_refuses_before_fork(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/.tetrishrc", root);
+  int rc_fd = open(path, O_WRONLY | O_APPEND);
+  CHECK(rc_fd >= 0, "open fixture config");
+  const char *missing = "db_jar = /definitely/missing/simpledb.jar\n";
+  CHECK(write_all(rc_fd, missing, strlen(missing)) == 0,
+        "append missing jar config");
+  close(rc_fd);
+
+  char output[4096];
+  int status = run_start(root, 0, output, sizeof output);
+  CHECK(status != 0, "missing jar started a runner");
+  CHECK(strstr(output, "cannot read /definitely/missing/simpledb.jar") != NULL,
+        "missing jar refusal was not reported");
+  snprintf(path, sizeof path, "%s/var/db/user.dat", root);
+  CHECK(access(path, F_OK) == 0,
+        "launch prerequisite was checked before ordered provisioning");
+  snprintf(path, sizeof path, "%s/auth/jwt_secret", root);
+  CHECK(access(path, F_OK) == 0,
+        "launch prerequisite was checked before secret provisioning");
+  snprintf(path, sizeof path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(access(path, F_OK) != 0, "missing jar left a socket behind");
+  CHECK(fixture_pid(root) <= 0, "missing jar recorded a child pid");
+
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_start_recovers_wedged_semaphore(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  (void)sem_unlink(REG_SEM);
+  sem_t *old = sem_open(REG_SEM, O_CREAT | O_EXCL, 0600, 1);
+  CHECK(old != SEM_FAILED, "create old semaphore");
+  CHECK(sem_wait(old) == 0, "wedge old semaphore");
+  sem_close(old);
+
+  char output[4096];
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+
+  sem_t *fresh = sem_open(REG_SEM, 0);
+  CHECK(fresh != SEM_FAILED, "recreated semaphore is missing");
+  CHECK(sem_trywait(fresh) == 0, "recreated semaphore is still wedged");
+  CHECK(sem_post(fresh) == 0, "restore recreated semaphore");
+  sem_close(fresh);
+
+  stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_loose_secret_refuses_before_socket_unlink(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/auth/jwt_secret", root);
+  CHECK(write_text(path, "0123456789abcdef0123456789abcdef", 0600) == 0,
+        "create secret fixture");
+  CHECK(chmod(path, 0644) == 0, "loosen secret permissions");
+  snprintf(path, sizeof path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(write_text(path, "stale\n", 0600) == 0, "create stale socket marker");
+
+  char output[4096];
+  int status = run_start(root, 0, output, sizeof output);
+  CHECK(status != 0, "loose secret started a runner");
+  CHECK(strstr(output, "group- or other-accessible") != NULL,
+        "secret refusal did not name the permission defect");
+
+  snprintf(path, sizeof path, "%s/auth/jwt_secret", root);
+  struct stat st;
+  CHECK(stat(path, &st) == 0 && (st.st_mode & 0777) == 0644,
+        "start repaired a secret it must refuse");
+  snprintf(path, sizeof path, "%s/var/db/user.dat", root);
+  CHECK(access(path, F_OK) == 0, "secret check ran before table provisioning");
+  snprintf(path, sizeof path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(access(path, F_OK) == 0, "secret refusal unlinked the socket marker");
+  CHECK(fixture_pid(root) <= 0, "secret refusal recorded a child pid");
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int test_child_startup_failure_releases_lock(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char output[4096];
+  int status = run_start(root, 1, output, sizeof output);
+  CHECK(status != 0, "dead child was reported as a successful start");
+  CHECK(strstr(output, "status 42") != NULL,
+        "child exit status was not reported");
+
+  char socket_path[PATH_MAX];
+  snprintf(socket_path, sizeof socket_path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(access(socket_path, F_OK) != 0,
+        "failed child left a socket behind");
+  CHECK(fixture_pid(root) <= 0,
+        "failed child remained recorded as the lock owner");
+
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  CHECK(socket_reachable(socket_path),
+        "lock from failed child blocked the recovery start");
+  stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
+static int java_runs(void) {
+  pid_t pid = fork();
+  if (pid < 0)
+    return 0;
+  if (pid == 0) {
+    int null_fd = open("/dev/null", O_WRONLY);
+    if (null_fd >= 0) {
+      dup2(null_fd, STDOUT_FILENO);
+      dup2(null_fd, STDERR_FILENO);
+    }
+    execlp("java", "java", "-version", (char *)NULL);
+    _exit(127);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+    ;
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static int real_jar_exists(void) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/%s", repo_root, TEST_JAR);
+  return access(path, R_OK) == 0;
+}
+
+static int test_real_runner_starts_through_cli(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char jar[PATH_MAX];
+  snprintf(jar, sizeof jar, "%s/%s", repo_root, TEST_JAR);
+  char rc[4096];
+  snprintf(rc, sizeof rc,
+           "db_dir = var/db\n"
+           "db_ipc = var/run/tetrisdb.sock\n"
+           "db_sessions = 4\n"
+           "db_jar = %s\n"
+           "db_java = java\n"
+           "db_timeout = 2000\n"
+           "auth_max_attempts = 5\n"
+           "auth_token_ttl = 604800\n"
+           "auth_pbkdf2_iters = 1000\n",
+           jar);
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/.tetrishrc", root);
+  CHECK(write_text(path, rc, 0600) == 0, "write real-runner config");
+
+  char output[4096];
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  snprintf(path, sizeof path, "%s/var/run/tetrisdb.sock", root);
+  CHECK(socket_reachable(path), "real runner socket is not reachable");
+  pid_t first = fixture_pid(root);
+  CHECK(first > 0, "real runner pid was not recorded");
+
+  CHECK(run_start(root, 0, output, sizeof output) != 0,
+        "real runner did not inherit the directory lock");
+  CHECK(fixture_pid(root) == first,
+        "duplicate real start replaced the recorded pid");
+  CHECK(socket_reachable(path),
+        "duplicate real start unlinked the live runner socket");
+  stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && (strcmp(argv[1], "-version") == 0 ||
+                   strcmp(argv[1], "-cp") == 0))
+    return run_fake_java(argc, argv);
+
+  CHECK(realpath(argv[0], test_binary) != NULL, "resolve test binary");
+  CHECK(getcwd(repo_root, sizeof repo_root) != NULL, "get repository root");
+  snprintf(launcher, sizeof launcher, "%s/bin/tetrisdb", repo_root);
+
+  (void)sem_unlink(REG_SEM);
+  run("start provisions everything before the runner binds",
+      test_start_succeeds_after_ordered_preflight);
+  run("a duplicate start preserves the live runner",
+      test_duplicate_start_preserves_live_runner);
+  run("invalid configuration changes no startup state",
+      test_invalid_config_changes_nothing);
+  run("a log-table collision stops before provisioning",
+      test_log_table_collision_stops_preflight);
+  run("a missing jar refuses before the child is forked",
+      test_missing_jar_refuses_before_fork);
+  run("start recovers a semaphore left wedged at zero",
+      test_start_recovers_wedged_semaphore);
+  run("a loose secret refuses before socket unlink and spawn",
+      test_loose_secret_refuses_before_socket_unlink);
+  run("a child startup failure is reported and releases the lock",
+      test_child_startup_failure_releases_lock);
+
+  if (real_jar_exists() && java_runs()) {
+    run("runner: the real jar starts through bin/tetrisdb start",
+        test_real_runner_starts_through_cli);
+  } else {
+    printf("  (skipping tetrisdb runner test: %s)\n",
+           !real_jar_exists() ? "no " TEST_JAR " - run `ant dist` in db/"
+                              : "java did not run");
+    if (getenv("TETRISH_REQUIRE_RUNNER") != NULL) {
+      fprintf(stderr,
+              "    FAIL: TETRISH_REQUIRE_RUNNER is set and the tetrisdb "
+              "runner test could not run\n");
+      tests_run++;
+      tests_failed++;
+    }
+  }
+  (void)sem_unlink(REG_SEM);
+
+  printf("%d test(s), %d failed\n", tests_run, tests_failed);
+  return tests_failed == 0 ? 0 : 1;
+}

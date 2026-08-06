@@ -203,6 +203,12 @@ $(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c \
 $(BIN_DIR)/test_rc: tests/test_rc.c src/tetrislogd/config.c $(BIN_DIR)/tetrislogd $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_rc.c src/tetrislogd/config.c -o $@ $(LDFLAGS) -ltetrisauth -ltetrisdb -lcommon
 
+# Public launcher seam: execs bin/tetrisdb start against isolated working
+# directories. Most cases script the java boundary; the real-runner case
+# visibly skips when java or db/dist/simpledb.jar is unavailable.
+$(BIN_DIR)/test_tetrisdb: tests/test_tetrisdb.c $(BIN_DIR)/tetrisdb $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_tetrisdb.c -o $@ -lpthread
+
 # Grid rules, garbage included. Pure logic - linked against the brain sources
 # rather than the .a, so it builds and runs even when the rest of the tree does
 # not (no OpenSSL, no htttp, no ncurses).
@@ -269,7 +275,7 @@ $(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl \
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_tetrisdb \
       $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
@@ -277,6 +283,7 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd
 	./$(BIN_DIR)/test_rc
+	./$(BIN_DIR)/test_tetrisdb
 	./$(BIN_DIR)/test_ctl
 	./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
