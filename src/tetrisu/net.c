@@ -16,10 +16,14 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <openssl/crypto.h> /* OPENSSL_cleanse - scrub the typed password */
 
 #include "tetrisu/client.h"
 #include "tetrisu/mock.h"
 #include "libhtttp/htttp.h"
+#include "libtetrisauth/authstatus.h" /* AUTH_STATUS_COUNTS - the one predicate
+                                       * both sides of the wire implement; a
+                                       * macro, so this costs no link edge */
 
 /* The server dispatches on METHOD alone and ignores the path (session.c
  * session_dispatch). htttp still requires a syntactically valid one, so send
@@ -78,11 +82,28 @@ int client_connect(Client *c, const char *ip, int port, const char *ca_path)
     return 0;
 }
 
+/* "No connection implies the auth count is zero" (#57), enforced on the exit
+ * edge - client_connect()'s memset is the entry edge. Shared by
+ * client_disconnect() and client_service()'s CLI_EV_DISCONNECT arm, so a
+ * Client that outlives its socket never keeps counting for a connection the
+ * server has already forgotten. reconnect_ok is deliberately NOT cleared
+ * here: main()'s reconnect loop (#61) reads it before calling
+ * client_disconnect(), and the next client_connect()/client_mock_init()
+ * memset clears it moments later regardless. */
+static void clear_auth(Client *c)
+{
+    c->auth_fails = 0;
+    c->auth_pending = AUTH_NONE;
+    c->auth_reply = AUTH_NONE;
+    c->auth_reply_was_401 = false;
+}
+
 void client_disconnect(Client *c)
 {
     if (c->mock)
     {
         c->phase = CLI_DISCONNECTED;
+        clear_auth(c);
         return;
     }
     if (c->fd >= 0)
@@ -92,6 +113,7 @@ void client_disconnect(Client *c)
         c->fd = -1;
     }
     c->phase = CLI_DISCONNECTED;
+    clear_auth(c);
 }
 
 int client_fd(const Client *c)
@@ -185,13 +207,92 @@ int client_hold(Client *c)
     return c->mock ? 0 : send_cmd(c, "HOLD", NULL, 0);
 }
 
+/* --- auth ------------------------------------------------------------- */
+
+/* LOGIN/REGISTER body, per libtetrisauth's contract: "username\npassword",
+ * split at the first LF, so the password charset is unconstrained by
+ * construction and only the username may not contain one. 15 + 1 + 128 is
+ * the largest legal pair (#47); comfortably below that is enough headroom
+ * for a client that also enforces the allowlist before ever calling this. */
+#define AUTH_BODY_MAX 256
+
+static int send_auth(Client *c, AuthMethod method, const char *wire_method,
+                     const char *username, const char *password)
+{
+    c->auth_pending = method;
+    if (c->mock)
+        return mock_auth(c, method); /* credentials NOT passed - #62 */
+
+    char body[AUTH_BODY_MAX];
+    int n = snprintf(body, sizeof body, "%s\n%s", username, password);
+    int rc = (n < 0 || (size_t)n >= sizeof body)
+                 ? -1
+                 : send_cmd(c, wire_method, (const uint8_t *)body, (uint32_t)n);
+    /* The typed password lived here, on our own stack, for exactly this
+     * call - scrub it on every exit rather than let it wait for the frame
+     * that reuses this stack slot to overwrite it. */
+    OPENSSL_cleanse(body, sizeof body);
+    return rc;
+}
+
+int client_login(Client *c, const char *username, const char *password)
+{
+    return send_auth(c, AUTH_LOGIN, "LOGIN", username, password);
+}
+
+int client_register(Client *c, const char *username, const char *password)
+{
+    return send_auth(c, AUTH_REGISTER, "REGISTER", username, password);
+}
+
+int client_guest(Client *c)
+{
+    c->auth_pending = AUTH_GUEST;
+    if (c->mock)
+        return mock_auth(c, AUTH_GUEST);
+    return send_cmd(c, "GUEST", NULL, 0);
+}
+
 /* --- receive ------------------------------------------------------------- */
 
-ClientEvent client_service(Client *c)
+/*
+ * Decide what an auth reply MEANS: does it count toward the cap, does it
+ * clear auth_pending, is it a success. Shared by both backends (#62) - a
+ * backend's whole job is to hand back a status, and this is the only place
+ * that reads AUTH_STATUS_COUNTS() or compares against 401, so mock.c cannot
+ * become a second copy of #56's rule even by accident.
+ */
+static ClientEvent fold_auth_reply(Client *c)
 {
-    if (c->mock)
-        return mock_service(c);
+    AuthMethod method = c->auth_pending;
+    c->auth_pending = AUTH_NONE;
+    c->auth_reply = method;
 
+    int status = c->last_reject;
+    if (AUTH_STATUS_COUNTS(status))
+    {
+        c->auth_fails++;
+        /* Only a 401 - never a 404 - is followed by the server's shutdown()
+         * (#55, #61): a wrong password burns the connection, a nonexistent
+         * user does not. auth_reply_was_401 exists to let the NEXT
+         * client_service() call recognise that specific disconnect. */
+        if (status == 401)
+            c->auth_reply_was_401 = true;
+    }
+
+    if (status >= 200 && status < 300)
+        return CLI_EV_AUTH_OK;
+    return CLI_EV_REJECT;
+}
+
+/* Real backend's receive body. Renamed from client_service (#62): the mock
+ * backend used to short-circuit past this function entirely
+ * (`if (c->mock) return mock_service(c);`), which is exactly where a mock
+ * that answered auth would have had to duplicate the counting arm above.
+ * Now both backends produce a ClientEvent and client_service() is the only
+ * thing that interprets one. */
+static ClientEvent net_service(Client *c)
+{
     uint32_t len = sizeof c->rxbuf;
     int rc = session_recv(&c->sh, c->rxbuf, &len);
 
@@ -210,15 +311,19 @@ ClientEvent client_service(Client *c)
      * The server sends BOTH shapes, so try both.
      *
      * State updates are pushed as requests (UPD_GAME / UPD_SESSION /
-     * UPD_RESULT) because they are unsolicited. Refusals come back as
-     * responses, because they answer a command we just sent. Responses are
-     * tried first: a status line is unambiguous, whereas a response would not
-     * parse as a request anyway.
+     * UPD_RESULT) because they are unsolicited. Refusals - and now auth
+     * replies - come back as responses, because they answer a command we
+     * just sent. Responses are tried first: a status line is unambiguous,
+     * whereas a response would not parse as a request anyway.
      */
     htttp_response_t res;
     if (htttp_parse_response(c->rxbuf, len, &res) == HTTTP_OK)
     {
         c->last_reject = res.status;
+        /* An auth reply is folded by client_service(), not here (#62) - this
+         * function's job stops at "here is the status that arrived". */
+        if (c->auth_pending != AUTH_NONE)
+            return CLI_EV_AUTH_REPLY;
         return CLI_EV_REJECT;
     }
 
@@ -319,6 +424,29 @@ ClientEvent client_service(Client *c)
     }
 
     return CLI_EV_NONE; /* unknown method: not ours to judge */
+}
+
+ClientEvent client_service(Client *c)
+{
+    /* Captured before this call's own frame is processed, so it answers
+     * "was the LAST client_service() call's event a counted auth 401" -
+     * exactly the fact a cap-exhaustion POLLHUP needs and cannot carry
+     * itself (#61). Cleared unconditionally: it is good for one call only. */
+    bool possible_cap = c->auth_reply_was_401;
+    c->auth_reply_was_401 = false;
+
+    ClientEvent ev = c->mock ? mock_service(c) : net_service(c);
+
+    if (ev == CLI_EV_AUTH_REPLY)
+        ev = fold_auth_reply(c);
+
+    if (ev == CLI_EV_DISCONNECT)
+    {
+        c->reconnect_ok = possible_cap;
+        clear_auth(c); /* "no connection implies zero" (#57), exit edge */
+    }
+
+    return ev;
 }
 
 const char *client_phase_str(ClientPhase p)

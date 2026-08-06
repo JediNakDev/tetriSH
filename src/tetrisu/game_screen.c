@@ -210,6 +210,16 @@ ScreenResult screen_game(Client *c)
 
             case CLI_EV_NONE:
                 break;
+
+            case CLI_EV_AUTH_OK:
+            case CLI_EV_AUTH_REPLY:
+                /* Nothing sends LOGIN/REGISTER/GUEST mid-game - the auth
+                 * screens (#50) run once, before this one is ever reached,
+                 * and CLI_EV_AUTH_REPLY never escapes client_service() in
+                 * the first place (#62). Listed rather than defaulted so a
+                 * future ClientEvent value fails this build, not silently
+                 * falls through. */
+                break;
             }
         }
 

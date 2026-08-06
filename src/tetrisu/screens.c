@@ -110,27 +110,45 @@ ScreenResult screen_connect(Client *c, const char *host, int port,
 
 ScreenResult screen_main_menu(Client *c) {
   for (;;) {
-    const char *items[] = {
-        "Create a new room  (JOIN 0)",
-        "Join a room by id",
-        "Quit",
-    };
-    int sel = tetrisui_menu("tetrisu - lobby", items, 3,
+    /* Mirrors tauth_offer()'s own precondition (#55): 409 unless
+     * SESSION_IDLE with room_id == ROOM_NONE. The server still enforces
+     * this - a drifted copy here just means a 409 credential_flow() already
+     * renders correctly (#57 section 2) - so this is an affordance, not a
+     * mechanism. */
+    bool can_upgrade =
+        c->phase == CLI_CONNECTED &&
+        (!c->have_session || c->session.room_id == ROOM_NONE);
+
+    const char *items[4];
+    int n = 0;
+    items[n++] = "Create a new room  (JOIN 0)";
+    items[n++] = "Join a room by id";
+    int upgrade_idx = -1;
+    if (can_upgrade) {
+      upgrade_idx = n;
+      items[n++] = "Log in / register";
+    }
+    int quit_idx = n;
+    items[n++] = "Quit";
+
+    int sel = tetrisui_menu("tetrisu - lobby", items, n,
                             "Up/Down move  Enter select  q quit");
-    switch (sel) {
-    case 0:
+    if (sel < 0 || sel == quit_idx)
+      return SCR_QUIT;
+    if (sel == 0) {
       if (client_join(c, 0) != 0) {
         say("Join failed", "Could not send JOIN to the server.");
         return SCR_DISCONNECTED;
       }
       return SCR_OK;
-    case 1:
+    }
+    if (sel == 1)
       return screen_join_room(c) == SCR_OK ? SCR_OK : SCR_BACK;
-    case 2:
-    case -1:
-      return SCR_QUIT;
-    default:
-      break;
+    if (sel == upgrade_idx) {
+      ScreenResult r = screen_auth_upgrade(c);
+      if (r == SCR_DISCONNECTED)
+        return SCR_DISCONNECTED;
+      continue; /* SCR_AUTH_OK or SCR_BACK: redraw the lobby menu either way */
     }
   }
 }

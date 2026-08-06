@@ -25,12 +25,37 @@
 #define NOT_OWNER_MS 5000
 #define DISCONNECT_MS 4000
 
+/* ~ #44's real ~2s database deadline, so MOCK_DBDOWN's "checking..." state is
+ * actually seen rather than resolving before a frame is drawn. */
+#define DBDOWN_DELAY_MS 2000
+
+/* MOCK_CAPDROP's "second LOGIN" cue. Deliberately not a mirror of
+ * auth_max_attempts - #57 deleted the client's copy of that key on purpose,
+ * and this must not smuggle it back. A demo timing, same family as
+ * NOT_OWNER_MS: chosen small so the drop is two keystrokes away. */
+#define CAPDROP_LOGINS_BEFORE_DROP 2
+
 static MockScenario g_scenario = MOCK_NORMAL;
 
 /* A refusal the backend owes the caller, delivered on the next mock_service()
  * so it arrives as an event rather than as a return value from the send call -
  * which is how the real client receives it from the wire. */
 static int g_pending_reject = 0;
+
+/* --- auth mocking (#62) ---------------------------------------------------
+ *
+ * A reply (or a faked drop) mock_auth() owes the caller, delivered on a
+ * later mock_service() once g_auth_due arrives - never synchronously, so the
+ * auth screens' poll-shaped wait is exercised under --mock exactly as it
+ * will be against a real server.
+ */
+static bool g_auth_pending; /* a reply/drop is owed                       */
+static bool g_auth_drop;    /* deliver CLI_EV_DISCONNECT, not a status    */
+static int  g_auth_status;  /* the status to deliver, when !g_auth_drop   */
+static long g_auth_due;     /* now_ms() at which it becomes deliverable   */
+static int  g_capdrop_logins; /* LOGIN attempts this connection has made,
+                               * under MOCK_CAPDROP only - a scenario cue,
+                               * not a mirror of the server's counter      */
 
 /* Wall clock in ms. CLOCK_MONOTONIC so that changing the system time mid-demo
  * cannot make the game appear to freeze or fast-forward. */
@@ -58,6 +83,71 @@ void client_mock_init(Client *c)
     c->phase = CLI_CONNECTED;
     c->last_winner = -1;
     g_next_tick = g_auto_start = g_die_at = 0;
+    g_auth_pending = false;
+    g_auth_drop = false;
+    g_auth_status = 0;
+    g_auth_due = 0;
+    g_capdrop_logins = 0;
+    /* g_scenario is untouched: it is fixed for the process's whole lifetime
+     * by argv (#62), including across a mock reconnect (#61). */
+}
+
+int mock_auth(Client *c, AuthMethod m)
+{
+    (void)c;
+    long now = now_ms();
+    int status = 200;
+    long delay = 0;
+    bool drop = false;
+
+    switch (g_scenario)
+    {
+    case MOCK_BADPASS:
+        if (m == AUTH_LOGIN)
+            status = 401;
+        break;
+    case MOCK_NOUSER:
+        if (m == AUTH_LOGIN)
+            status = 404;
+        break;
+    case MOCK_TAKEN:
+        if (m == AUTH_REGISTER)
+            status = 409;
+        break;
+    case MOCK_DBDOWN:
+        /* GUEST opens no database connection at all (#52 Invariant A), so
+         * unlike LOGIN/REGISTER it is not delayed and cannot fail. */
+        if (m != AUTH_GUEST)
+        {
+            status = 500;
+            delay = DBDOWN_DELAY_MS;
+        }
+        break;
+    case MOCK_CONFLICT:
+        status = 409;
+        break;
+    case MOCK_CAPDROP:
+        if (m == AUTH_LOGIN)
+        {
+            g_capdrop_logins++;
+            if (g_capdrop_logins >= CAPDROP_LOGINS_BEFORE_DROP)
+                drop = true;
+            else
+                status = 401;
+        }
+        break;
+    case MOCK_NORMAL:
+    case MOCK_SLOW_START:
+    case MOCK_NOT_OWNER:
+    case MOCK_DISCONNECT:
+        break; /* every method 200s on the first attempt - #62 */
+    }
+
+    g_auth_pending = true;
+    g_auth_drop = drop;
+    g_auth_status = status;
+    g_auth_due = now + delay;
+    return 0;
 }
 
 int mock_join(Client *c, uint8_t room_id)
@@ -83,6 +173,16 @@ int mock_join(Client *c, uint8_t room_id)
         g_die_at = now + DISCONNECT_MS;
         break;
     case MOCK_NORMAL:
+    case MOCK_BADPASS:
+    case MOCK_NOUSER:
+    case MOCK_TAKEN:
+    case MOCK_DBDOWN:
+    case MOCK_CONFLICT:
+    case MOCK_CAPDROP:
+        /* The six auth scenarios (#62) only script mock_auth()'s replies -
+         * an auth scenario's job ends at the lobby, and every one of them
+         * answers every method 200 on the first attempt, so a JOIN under
+         * one of them behaves exactly like MOCK_NORMAL. */
         break;
     }
     return 0;
@@ -145,6 +245,21 @@ ClientEvent mock_service(Client *c)
         return CLI_EV_REJECT;
     }
 
+    if (g_auth_pending && now >= g_auth_due)
+    {
+        g_auth_pending = false;
+        if (g_auth_drop)
+        {
+            c->phase = CLI_DISCONNECTED;
+            return CLI_EV_DISCONNECT;
+        }
+        c->last_reject = g_auth_status;
+        /* Folded by client_service()'s fold_auth_reply(), same as the real
+         * backend's response arm - mock.c never compares against 401 or
+         * touches AUTH_STATUS_COUNTS() itself (#62). */
+        return CLI_EV_AUTH_REPLY;
+    }
+
     if (g_die_at != 0 && now >= g_die_at)
     {
         g_die_at = 0;
@@ -181,6 +296,12 @@ int mock_next_timeout_ms(const Client *c)
      * serviced at once rather than after the next tick or timer. */
     if (g_pending_reject != 0)
         return 0;
+
+    if (g_auth_pending)
+    {
+        long d = g_auth_due - now;
+        return d < 0 ? 0 : (int)d;
+    }
 
     if (c->phase == CLI_PLAYING)
         next = g_next_tick;

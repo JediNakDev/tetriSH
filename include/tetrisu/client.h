@@ -44,6 +44,21 @@ typedef enum
     CLI_GAME_OVER,
 } ClientPhase;
 
+/* Which of the three libtetrisauth methods a reply is answering, or
+ * AUTH_NONE if none is in flight. Two jobs (#57): it scopes auth_fails to
+ * auth responses (a 401 answering JOIN would be a server bug, not a bad
+ * password), and it is the bit that tells "409, name taken" from "409,
+ * already authenticated" apart - the status line alone cannot, and the
+ * server sends no body to say. Single-slot: safe only because the auth
+ * screens are modal and never have two auth requests outstanding at once. */
+typedef enum
+{
+    AUTH_NONE = 0,
+    AUTH_LOGIN,
+    AUTH_REGISTER,
+    AUTH_GUEST,
+} AuthMethod;
+
 /* What client_service() folded into the Client on this call. */
 typedef enum
 {
@@ -53,6 +68,15 @@ typedef enum
     CLI_EV_RESULT,     /* the round ended; see last_winner                  */
     CLI_EV_REJECT,     /* the server refused a command; see last_reject     */
     CLI_EV_DISCONNECT, /* transport is dead; the caller must stop           */
+    CLI_EV_AUTH_OK,    /* LOGIN/REGISTER/GUEST succeeded (2xx); see auth_reply */
+    /* A backend answered an in-flight auth request, but has not yet decided
+     * success/failure or counted it. Both net_service() and mock_service()
+     * may return this; client_service() folds it into CLI_EV_AUTH_OK or
+     * CLI_EV_REJECT via fold_auth_reply() before returning, so it NEVER
+     * escapes client_service() and no caller of client_service() ever sees
+     * it (#62) - it exists so the counting/2xx-split logic runs once, shared
+     * by both backends, rather than once per backend. */
+    CLI_EV_AUTH_REPLY,
 } ClientEvent;
 
 typedef struct
@@ -89,6 +113,56 @@ typedef struct
     unsigned frames_seen; /* diagnostic: proves pushes are flowing, and
                            * separates "the network is dead" from "the
                            * renderer is slow" without a debugger      */
+
+    /* --- auth, a property of the CONNECTION, not of a screen (#57) ---
+     *
+     * tetrisu is not one connection the way a session process is: one
+     * tetrisu is one USER, and screen_connect()/the reconnect loop (#61)
+     * both call client_connect() more than once in that user's lifetime. A
+     * file-static counter, mirroring the server's shape, would survive a
+     * connection the server has already forgotten. So this lives here, on
+     * Client, and the invariant "no connection implies zero" is enforced on
+     * BOTH edges: client_connect()'s memset zeroes it below, and
+     * client_disconnect() plus the CLI_EV_DISCONNECT arm in client_service()
+     * clear it again on the way out - so a lingering Client never outlives
+     * the connection it counted on. */
+
+    /* Consecutive-for-the-life-of-this-connection refusals that counted
+     * (#56: 401 and 404 count, 400/409/500 do not, nothing ever resets it).
+     * Survives leaving the auth screens and coming back - the mode choice,
+     * or GUEST then a later LOGIN from the lobby - because the server does
+     * not forget either. */
+    int auth_fails;
+
+    /* Which auth method is awaiting a response, AUTH_NONE if none. net.c is
+     * the only writer, set at send time - there is no correlation on this
+     * wire (JOIN/LEAVE/START have no responses at all), so the in-flight
+     * method cannot be recovered from last_reject alone. */
+    AuthMethod auth_pending;
+
+    /* The method the last refusal or success answered, so the screen can
+     * still read it after client_service() has cleared auth_pending.
+     * AUTH_NONE if last_reject/CLI_EV_AUTH_OK did not answer an auth
+     * request. */
+    AuthMethod auth_reply;
+
+    /* Set for exactly one client_service() call: the one immediately after
+     * this call's REJECT was a COUNTED auth 401 (not 404 - the server only
+     * shutdown()s behind a wrong-password 401, never a no-such-user 404).
+     * Captured and cleared at the top of every real client_service() call
+     * (#61), so it answers exactly one question for the NEXT call: "was the
+     * event I am about to fold the very last thing this connection said
+     * before it died?" That is the only way to tell a cap-exhaustion
+     * POLLHUP from every other disconnect - the bit that would prove it
+     * (auth_pending) is already cleared by the time the hangup arrives. */
+    bool auth_reply_was_401;
+
+    /* Latched true only when the call that returns CLI_EV_DISCONNECT finds
+     * auth_reply_was_401 still set from the previous call - i.e. this
+     * disconnect is cap-exhaustion, not a dead route. Meaningless once
+     * phase != CLI_DISCONNECTED. main()'s reconnect loop (#61) is the only
+     * reader. */
+    bool reconnect_ok;
 
     /* Receive buffer. Lives HERE, not on the stack of client_service():
      * htttp parses zero-copy, so req.body points into this array and must
@@ -136,6 +210,19 @@ int client_move(Client *c, int right);   /* 0 left,  1 right      */
 int client_rotate(Client *c, int right); /* 0 left,  1 right      */
 int client_drop(Client *c, int hard);    /* 0 soft,  1 hard       */
 int client_hold(Client *c);
+
+/* --- auth (client -> server, pre-gate) ----------------------------------- */
+/*
+ * The three libtetrisauth methods (#55, #50). Body is "username\npassword"
+ * for LOGIN/REGISTER, empty for GUEST. Sets auth_pending so client_service()
+ * can fold the reply; returns 0 if the frame was sent (or, in mock mode,
+ * accepted), -1 if it could not be. The reply itself arrives later as
+ * CLI_EV_AUTH_OK or CLI_EV_REJECT from client_service() - poll for it, never
+ * block on it (#62): in mock mode there is no fd to block on at all.
+ */
+int client_login(Client *c, const char *username, const char *password);
+int client_register(Client *c, const char *username, const char *password);
+int client_guest(Client *c);
 
 /* --- receive (server -> client) ----------------------------------------- */
 
