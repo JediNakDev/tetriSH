@@ -668,3 +668,90 @@ void client_close(int fd) {
 
     c->fd = -1;   /* free the slot (admin thread closes the fd) */
 }
+
+/* ---- read-only views, for the control plane ----------------------------- */
+
+int client_count(void) {
+    ensure_init();
+    int n = 0;
+    for (int i = 0; i < MAX_SESSIONS; i++)
+        if (g_clients[i].fd >= 0) n++;
+    return n;
+}
+
+int room_count(void) {
+    ensure_init();
+    int n = 0;
+    for (int i = 0; i < MAX_ROOMS; i++)
+        if (g_rooms[i].id != 0) n++;
+    return n;
+}
+
+/*
+ * Owner reported as a player_id rather than a slot index, because that is what
+ * an operator sees in `tetrisctl players` and what a kick has to be addressed
+ * with. r->members[0] is not the owner after a swap-remove reorders that
+ * array, so the flag on the Client is the only trustworthy source.
+ */
+int room_snapshot(RoomInfo *out, int max) {
+    ensure_init();
+    int n = 0;
+
+    for (int i = 0; i < MAX_ROOMS && n < max; i++) {
+        const Room *r = &g_rooms[i];
+        if (r->id == 0) continue;
+
+        out[n].id           = r->id;
+        out[n].phase        = (int)r->phase;
+        out[n].members      = r->count;
+        out[n].owner_player = -1;
+
+        for (int m = 0; m < r->count; m++) {
+            const Client *c = client_find(r->members[m]);
+            if (c && c->state.is_owner) {
+                out[n].owner_player = c->state.player_id;
+                break;
+            }
+        }
+        n++;
+    }
+    return n;
+}
+
+int player_snapshot(PlayerInfo *out, int max) {
+    ensure_init();
+    int n = 0;
+
+    for (int i = 0; i < MAX_SESSIONS && n < max; i++) {
+        const Client *c = &g_clients[i];
+        if (c->fd < 0) continue;
+
+        out[n].room     = c->state.room_id;
+        out[n].player   = c->state.player_id;
+        out[n].pid      = c->pid;
+        out[n].is_owner = c->state.is_owner ? 1 : 0;
+        out[n].score    = c->score;
+        out[n].lines    = c->lines;
+        snprintf(out[n].name, sizeof out[n].name, "%s", c->name);
+        n++;
+    }
+    return n;
+}
+
+int client_fd_by_player(int room_id, int player_id) {
+    ensure_init();
+
+    for (int i = 0; i < MAX_SESSIONS; i++) {
+        const Client *c = &g_clients[i];
+        if (c->fd >= 0 && c->state.room_id == room_id &&
+            c->state.player_id == player_id)
+            return c->fd;
+    }
+    return -1;
+}
+
+pid_t client_pid_of(int fd) {
+    ensure_init();
+    const Client *c = client_find(fd);
+    return c ? c->pid : (pid_t)-1;
+}

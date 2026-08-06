@@ -17,7 +17,7 @@ sent; they never simulate the board.
 | `bin/session`                                        | One process per connected player. Runs the tetrissh handshake, drives that player's board at 20 Hz, talks to the admin thread over a `socketpair`. |
 | `bin/tetrisu`                                        | Player client. ncurses lobby and board renderer.                                                                                                   |
 | `bin/tetrislogd`                                     | Log collector. Reads `AF_UNIX SOCK_DGRAM` datagrams and appends timestamped lines.                                                                 |
-| `bin/tetrisctl`                                      | Admin client.                                                                                                                                      |
+| `bin/tetrisctl`                                      | Admin client. Speaks HTTTP over a local AF_UNIX control socket: status, shutdown, rooms, players, kick.                                             |
 | `./tetrish`                                          | Interactive shell. Built to the repo root, not `bin/`.                                                                                             |
 | `bin/{ld,ldr,find,sys,dcheck,dspawn,dspawn2,backup}` | Standalone system programs, run from the shell via `PATH`. `dspawn2` is `dspawn` for daemons that need the project root or a pidfile.              |
 
@@ -201,6 +201,107 @@ game loop. To report from a new process, see [INTEGRATION.md](INTEGRATION.md).
 
 ---
 
+## Control plane
+
+`tetrisctl` is the admin CLI. It talks to a running `tetrisd` over an AF_UNIX
+socket, never over the public TCP port — so an admin command still gets through
+when the game port is saturated. The two share no socket, no thread and no
+queue.
+
+```
+tetrisctl status                   uptime, session and room counts
+tetrisctl shutdown                 stop the daemon gracefully
+tetrisctl rooms                    one line per active room
+tetrisctl players                  one line per connected session
+tetrisctl kick <room> <player>     disconnect one player
+tetrisctl reload                   accepted, not yet implemented (501)
+
+--json          print the response body verbatim
+--socket PATH   override the resolved socket path
+```
+
+Exit codes: `0` success, `1` the daemon refused (4xx/5xx), `2` usage error,
+`3` could not connect.
+
+```
+$ tetrisctl status
+uptime 4m12s  sessions 3  rooms 1
+
+$ tetrisctl players
+ROOM   PLAYER  PID      OWNER  SCORE    NAME
+1      0       48213    yes    1200     Player 1
+1      1       48219    no     800      Player 2
+
+$ tetrisctl kick 1 1
+kicked room 1 player 1
+```
+
+### Wire format
+
+Plaintext HTTTP inside a 4-byte big-endian length prefix — the same framing
+discipline as `libtetrissh` traffic frames, minus the encryption. The channel is
+local-only by requirement, so there is nothing to encrypt against, and a
+handshake would only add a failure mode to the one command that has to work
+when everything else is broken.
+
+| Method | Path | Success | Errors |
+|--------|------|---------|--------|
+| `STATUS` | `/` | `200` `{uptime,sessions,rooms}` | `500` |
+| `SHUTDOWN` | `/` | `200`, then graceful teardown | — |
+| `ROOMS` | `/` | `200` `[{id,phase,members,owner}]` | `500` |
+| `PLAYERS` | `/` | `200` `[{room,player,pid,owner,score,lines,name}]` | `500` |
+| `KICK` | `/room/<id>/player/<pid>` | `200` | `404` unknown room or player |
+| `RELOAD` | `/` | — | `501` not implemented |
+| anything else | — | — | `400` |
+
+`KICK` is room-scoped because `player_id` is only unique within a room — room 1
+and room 3 both have a player 0, so a bare player id cannot name a target.
+`PLAYERS` prints both fields, so the kick target reads straight off the previous
+command.
+
+A kicked player is sent `ADMIN_REJECT` with reason `403` before its socket is
+closed, so the client shows a refusal rather than an unexplained disconnect.
+
+### How it is wired
+
+`tetrisd` runs a third thread for the control plane, separate from the TCP
+listener. That separation is the whole answer to "the control plane must remain
+available even when the public TCP listener is saturated": different socket,
+different thread, different backlog, no shared queue.
+
+```
+ctl thread    accept -> read frame -> parse HTTTP -> write CtlReq to a pipe
+admin thread  read CtlReq -> read the room tables -> serialise -> reply -> close
+```
+
+Every byte from outside the process is handled on the ctl thread. The admin
+thread — the one routing every game message — receives only a fixed-size,
+already-validated struct, so a slow or hostile control client cannot stall room
+routing.
+
+The socket is created `0600` with the umask narrowed around the `bind`, because
+`bin/dspawn` daemonises with `umask(0)` and would otherwise publish a
+world-writable control plane. On startup a leftover socket file is replaced, but
+anything that is *not* a socket is refused rather than deleted.
+
+### Shutdown
+
+`tetrisctl shutdown`, `SIGTERM` and `SIGINT` all land in one teardown path:
+
+```
+reply 200 -> wake the accepting threads (self-pipe)
+          -> join listener, join ctl thread   (no new sessions can appear)
+          -> close each session fd, SIGTERM, bounded waitpid, SIGKILL stragglers
+          -> unlink the socket -> exit 0
+```
+
+The accepting threads `poll()` a quit pipe alongside their listening socket
+rather than blocking in `accept()`, so there is no lost-wakeup window and no
+race on a closed fd. Both accepting threads are joined *before* teardown begins,
+so nothing can fork a session while the table is being dismantled.
+
+---
+
 ## Configuration
 
 `.tetrishrc` in the working directory, modelled on `sample.tetrishrc`:
@@ -213,8 +314,15 @@ log_ipc   = var/run/tetrislogd.sock
 log_level = debug
 log_send_attempts = 2
 
+ctl_ipc = var/run/tetrisd.ctl
+
 clear
 ```
+
+`ctl_ipc` is the control socket, default `var/run/tetrisd.ctl`. A relative value
+resolves against `$TETRISD_ROOT`, which `tetrish` exports at startup — that is
+what keeps `tetrisd` and `tetrisctl` agreeing on one path even though `bin/dspawn`
+`chdir()`s to `/`. An absolute value is used as-is.
 
 Three independent readers share this one file and ignore keys they do not own:
 the shell's line classifier, `tetrislogd`'s config loader, and `libcommon`'s log
@@ -317,11 +425,13 @@ layout, and none should have to inherit the rules engine.
 make test
 ```
 
-Runs five suites with no network and no server: `libhtttp` grammar including
+Runs six suites with no network and no server: `libhtttp` grammar including
 injection and boundary cases, the tetrissh handshake and framing, the logging
-pipeline end to end, the rules engine, and `libtetrisdb` (table creation, SQL
-quoting, and a round trip through a real `PipeRunner` child; the round-trip
-cases are skipped when java or the jar is missing).
+pipeline end to end, the rules engine, the control plane's verbs (`test_ctl`
+drives `ctl_dispatch` over socketpairs - no fork, no TCP, no handshake), and
+`libtetrisdb` (table creation, SQL quoting, and a round trip through a real
+`PipeRunner` child; the round-trip cases are skipped when java or the jar is
+missing).
 
 Two harnesses sit outside `make test` because they need a live server or a
 terminal: `test_client` (protocol integration, needs a running `tetrisd` and
