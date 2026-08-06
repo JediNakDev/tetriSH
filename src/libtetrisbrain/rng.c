@@ -6,9 +6,11 @@
 
 #include "libtetrisbrain/rng.h"
 
-/* Map a mixed 32-bit value onto a real piece: PIECE_I .. PIECE_L. */
+/* Map a mixed 32-bit value onto a real piece: PIECE_I .. PIECE_L.
+ * The range is PIECE_SPAWNABLE, not PIECE_COUNT: only the kinds below that
+ * marker can be dealt to a player (PIECE_GARBAGE sits above it). */
 static PieceKind piece_from_hash(unsigned h) {
-    unsigned r = (h >> 16) % (unsigned)(PIECE_COUNT - 1);
+    unsigned r = (h >> 16) % (unsigned)(PIECE_SPAWNABLE - 1);
     return (PieceKind)(PIECE_I + r);
 }
 

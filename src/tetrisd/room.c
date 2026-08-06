@@ -495,7 +495,7 @@ static void handle_start(Client *c) {
     room_push_standings(r);
 }
 
-/* GARBAGE(lines): forward as RECV_GARBAGE to every other member of the room. */
+/* GARBAGE(lines): forward as RECV_GARBAGE to one random other member. */
 static void handle_garbage(Client *c, const AdminMsg *msg) {
     if (c->state.room_id == ROOM_NONE) return;
     if (msg->lines <= 0)               return;
@@ -503,14 +503,24 @@ static void handle_garbage(Client *c, const AdminMsg *msg) {
     Room *r = room_find(c->state.room_id);
     if (!r) return;
 
+    /* Gather the eligible targets before choosing. Picking an index into
+     * r->members and re-rolling on a skip would bias toward whoever follows a
+     * skipped slot. Players who already topped out are not targets. */
+    int cand[MAX_ROOM_MEMBERS];
+    int n = 0;
+    for (int i = 0; i < r->count; i++) {
+        if (r->members[i] == c->fd) continue;         /* never the sender */
+        Client *t = client_find(r->members[i]);
+        if (!t || t->state.phase != SESSION_PLAYING) continue;
+        cand[n++] = r->members[i];
+    }
+    if (n == 0) return;                               /* nobody left to hit */
+
     AdminMsg out;
     memset(&out, 0, sizeof out);
     out.type  = ADMIN_RECV_GARBAGE;
     out.lines = msg->lines;
-
-    for (int i = 0; i < r->count; i++)
-        if (r->members[i] != c->fd)              /* everyone but the sender */
-            send_msg(r->members[i], &out);
+    send_msg(cand[gen_seed() % (unsigned)n], &out);
 }
 
 /*

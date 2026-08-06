@@ -6,7 +6,8 @@
  * ints; 1 = filled. dx grows right, dy grows down.
  *
  * TO ADD A NEW PIECE:
- *   1. add its kind to PieceKind in model.h (before PIECE_COUNT).
+ *   1. add its kind to PieceKind in model.h (before PIECE_SPAWNABLE, so the
+ *      generator starts dealing it).
  *   2. add a shape block + a PIECES[] entry below.
  * Nothing else in the engine needs to change; board/render iterate generically.
  *

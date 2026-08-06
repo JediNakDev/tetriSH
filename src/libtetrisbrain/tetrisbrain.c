@@ -31,6 +31,7 @@ void tetrisbrain_init(GameState *g, unsigned seed) {
     g->tick_trigger = GRAVITY_TICKS;
     g->seed      = seed;
     g->game_over = false;
+    g->garbage_out = 0;
 
     /* Fill the queue with the first pieces of the deterministic stream. */
     int len = (int)(sizeof g->next / sizeof g->next[0]);

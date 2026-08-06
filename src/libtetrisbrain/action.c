@@ -64,11 +64,24 @@ bool action_rmove(GameState *g)    { return action_try_move(g, +1, 0); }
 bool action_rrot(GameState *g)     { return action_try_rotate(g, +1); }
 bool action_lrot(GameState *g)     { return action_try_rotate(g, -1); }
 
+/*
+ * Attack earned by clearing `n` rows in one move: a double sends 1 row, a
+ * triple 2, a tetris 3. A single sends nothing.
+ *
+ * Accumulates rather than assigns - the server may not have drained the last
+ * clear yet, and an unsent attack must not be dropped.
+ */
+static void garbage_earn(GameState *g, int n) {
+    if (n >= 2) g->garbage_out += n - 1;
+}
+
 /* After the active piece locks into the board: clear full rows, score them,
- * re-enable hold, and spawn the next piece (top out -> game over). */
+ * bank any garbage they earned, re-enable hold, and spawn the next piece
+ * (top out -> game over). */
 static void post_lock(GameState *g) {
     int n = board_clear_lines(g);
     scoring_add(g, n);
+    garbage_earn(g, n);
     g->hold_used = false;
     if (!spawn_next(g))
         g->game_over = true;
