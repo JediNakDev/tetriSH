@@ -151,10 +151,38 @@ static void room_del_member(Room *r, int fd) {
 
 /* ---- sending ------------------------------------------------------------ */
 
+/*
+ * Sessions whose socketpair filled up, waiting for the admin to close them.
+ * room.c cannot close an fd itself: the admin owns the poll set, and freeing
+ * the number behind its back lets the listener reuse it immediately.
+ */
+#define WEDGED_MAX 16
+static int g_wedged[WEDGED_MAX];
+static int g_wedged_n = 0;
+
+/* Dedup: one broadcast can hit the same bad session several times. */
+static void mark_wedged(int fd) {
+    for (int i = 0; i < g_wedged_n; i++)
+        if (g_wedged[i] == fd) return;
+    if (g_wedged_n < WEDGED_MAX)
+        g_wedged[g_wedged_n++] = fd;
+}
+
+int client_take_wedged(void) {
+    if (g_wedged_n == 0) return -1;
+    int fd = g_wedged[0];
+    for (int i = 1; i < g_wedged_n; i++) g_wedged[i - 1] = g_wedged[i];
+    g_wedged_n--;
+    return fd;
+}
+
 static void send_msg(int fd, const AdminMsg *m) {
-    /* Best-effort: a dead peer is cleaned up via client_close when the admin
-     * thread sees its socketpair hang up. */
-    (void)adminmsg_write(fd, m);
+    /* A full socketpair means this session is finished, not merely slow. The
+     * message cannot just be skipped - a partial write desyncs the stream - so
+     * record the fd and let the admin close it. -1 is left alone: that fd is
+     * about to report POLLHUP and be dropped by the normal path. */
+    if (adminmsg_write(fd, m) == ADMINMSG_WOULDBLOCK)
+        mark_wedged(fd);
 }
 
 /* Push a session its current SessionState (phase / room / owner). */

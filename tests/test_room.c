@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 
@@ -487,6 +488,48 @@ static int t_rematch_after_round(void) {
     return 0;
 }
 
+/* ---- a session that stops draining -------------------------------------- */
+
+/*
+ * A client that never reads its socketpair must be reported, not waited for.
+ *
+ * tetrisd makes the admin's ends non-blocking so that one stuck session cannot
+ * stall the single thread routing every room; room.c then records the fd for
+ * the admin to close. This case reproduces that by opening a session the same
+ * way tetrisd does - non-blocking on room.c's side - and never reading it.
+ *
+ * If the fix regressed, this case does not fail: it HANGS, which is precisely
+ * the bug. That is why it is worth having.
+ */
+static int t_wedged_session_is_reported(void) {
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0, "socketpair");
+    CHECK(fcntl(sp[0], F_SETFL, O_NONBLOCK) == 0, "non-blocking, as tetrisd does");
+
+    Sess w = { .rx = sp[0], .tx = sp[1] };
+    client_add(w.rx, 400);
+    op(&w, ADMIN_JOIN, 0, 0, 0);
+
+    /*
+     * Never read w.tx. Each score change republishes the scoreboard to the
+     * room, so the buffer fills after a few hundred messages - the socketpair
+     * holds ~400 of them.
+     */
+    int wedged = -1;
+    for (int i = 1; i <= 4000 && wedged < 0; i++) {
+        op(&w, ADMIN_SCORE, 0, i, i * 10);
+        wedged = client_take_wedged();
+    }
+
+    CHECK(wedged == w.rx, "the stuck session should have been reported");
+    CHECK(client_take_wedged() == -1, "and reported only once");
+
+    client_close(w.rx);
+    close(w.rx);
+    close(w.tx);
+    return 0;
+}
+
 /* ---- lobby roster ------------------------------------------------------- */
 
 /*
@@ -890,6 +933,8 @@ int main(void) {
     RUN(t_gameover_waits_for_all);
     RUN(t_gameover_twice_is_safe);
     RUN(t_rematch_after_round);
+
+    RUN(t_wedged_session_is_reported);
 
     RUN(t_roster_reaches_everyone);
     RUN(t_roster_follows_ownership);

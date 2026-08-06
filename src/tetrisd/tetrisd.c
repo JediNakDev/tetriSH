@@ -258,6 +258,18 @@ static void *listener_thread(void *arg) {
             continue;
         }
 
+        /*
+         * The admin's end is non-blocking; the session's end (sv[1]) stays
+         * blocking.
+         *
+         * Asymmetric because the two sides have different exposure. The admin
+         * writes to every session in the daemon, so one client that stops
+         * reading would fill its socketpair and block the single thread that
+         * routes for every room. A session has one peer and nothing else to
+         * get on with, so blocking there costs only that session.
+         */
+        fcntl(sv[0], F_SETFL, O_NONBLOCK);
+
         pid_t pid = fork();
         if (pid < 0) {
             perror("fork");
@@ -456,6 +468,22 @@ static void *admin_thread(void *arg) {
             /* r == 0 (session exited) or error -> drop this session */
             drop_session(i);
             i--;                          /* re-check the slot we moved in */
+        }
+
+        /*
+         * (4) sessions that stopped draining their socketpair.
+         *
+         * room.c writes to these fds from inside its broadcasts and cannot
+         * close them - this thread owns the poll set - so it records them and
+         * we do it here, after the scan loop, where compacting g_fds is safe.
+         *
+         * Dropped rather than retried: the admin's ends are non-blocking so
+         * that one stuck client cannot stall routing for every room, and a
+         * peer that has let its buffer fill is not slow, it is gone.
+         */
+        for (int fd = client_take_wedged(); fd >= 0; fd = client_take_wedged()) {
+            int i = session_index(fd);
+            if (i >= 0) drop_session(i);
         }
     }
 
