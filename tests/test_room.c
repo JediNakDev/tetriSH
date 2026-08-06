@@ -394,13 +394,20 @@ static int t_garbage_target_varies(void) {
     op(&a, ADMIN_START, 0, 0, 0);
     drain(&a); drain(&b); drain(&c);
 
-    for (int i = 0; i < ROUNDS; i++)
-        op(&a, ADMIN_GARBAGE, 0, 1, 0);
-
+    /*
+     * Read each attack back before sending the next. Do NOT batch these: the
+     * admin's ends are non-blocking, so a burst that outruns the socketpair
+     * buffer is wedged and DROPPED, and the count comes up short. The buffer
+     * is ~208K on Linux but ~8K on macOS, so batching passes on one and fails
+     * on the other. op() is synchronous, so this costs nothing.
+     */
     AdminMsg g;
     int hb = 0, hc = 0;
-    while (recv_type(&b, &g, ADMIN_RECV_GARBAGE, 0) == 0) hb++;
-    while (recv_type(&c, &g, ADMIN_RECV_GARBAGE, 0) == 0) hc++;
+    for (int i = 0; i < ROUNDS; i++) {
+        op(&a, ADMIN_GARBAGE, 0, 1, 0);
+        if      (recv_type(&b, &g, ADMIN_RECV_GARBAGE, 0) == 0) hb++;
+        else if (recv_type(&c, &g, ADMIN_RECV_GARBAGE, 0) == 0) hc++;
+    }
     CHECK(hb + hc == ROUNDS, "every attack must land on somebody");
     CHECK(hb > 0 && hc > 0, "the target must vary between opponents");
 
@@ -422,12 +429,13 @@ static int t_garbage_skips_finished_players(void) {
     op(&b, ADMIN_GAMEOVER, 0, 0, 500);      /* b is out; a and c play on */
     drain(&a); drain(&b); drain(&c);
 
-    for (int i = 0; i < ROUNDS; i++)
-        op(&a, ADMIN_GARBAGE, 0, 2, 0);
-
+    /* Drained each round, not batched - see t_garbage_target_varies. */
     AdminMsg g;
     int hc = 0;
-    while (recv_type(&c, &g, ADMIN_RECV_GARBAGE, 0) == 0) hc++;
+    for (int i = 0; i < ROUNDS; i++) {
+        op(&a, ADMIN_GARBAGE, 0, 2, 0);
+        if (recv_type(&c, &g, ADMIN_RECV_GARBAGE, 0) == 0) hc++;
+    }
     CHECK(hc == ROUNDS, "every attack must reach the one live opponent");
     CHECK(quiet_but_standings(&b), "a finished player must not receive garbage");
 
