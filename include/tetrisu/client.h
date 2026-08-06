@@ -177,10 +177,9 @@ typedef struct
  *
  * Deliberately NOT SESSION_ERR_IO: libtetrissh returns that for any I/O
  * failure, including a peer that accepts and then closes partway through the
- * handshake - which is exactly what tetrisd does today, because session.c:187
- * still passes a NULL private key. Reusing SESSION_ERR_IO here made the UI
- * report "no route to server" about a server it had just successfully
- * connected to. Kept outside the SESSION_ERR_* range so it cannot collide.
+ * handshake. Reusing SESSION_ERR_IO here made the UI report "no route to
+ * server" about a server it had just successfully connected to. Kept outside
+ * the SESSION_ERR_* range so it cannot collide.
  */
 #define CLIENT_ERR_CONNECT (-100)
 

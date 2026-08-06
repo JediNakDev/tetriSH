@@ -260,6 +260,14 @@ gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
 $(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
+# Same two sources as test_client, but through the mock backend only - no
+# server, no certs, no terminal - so unlike test_client this one DOES run under
+# `make test`. It covers the client half of the attempt rule, which
+# docs/libtetrisauth.md describes as implemented twice and which nothing
+# asserted before.
+$(BIN_DIR)/test_authcount: tests/test_authcount.c src/tetrisu/net.c src/tetrisu/mock.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
 #
 # test_room was built but never run: it has had a rule since before this map,
 # with a comment arguing it is cheap (no crypto, no htttp, no fork), and then
@@ -275,7 +283,7 @@ $(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_tetrisdb \
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authcount \
       $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
@@ -288,6 +296,7 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
 	./$(BIN_DIR)/test_auth
+	./$(BIN_DIR)/test_authcount
 
 .PHONY: start
 start: clean all

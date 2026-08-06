@@ -725,6 +725,21 @@ static int test_check_rejects_invalid_configuration_without_changes(void) {
   return 0;
 }
 
+/*
+ * An unheld lock naming a pid means the runner died without clearing it, which
+ * is what a crash or a SIGKILL leaves behind.
+ *
+ * TWO SEPARATE PROPERTIES, and only the first is about safety: that pid is
+ * never signalled, because without the lock the text has no authority and the
+ * number may since have been recycled onto an unrelated process. This test's
+ * own pid is written in deliberately, so signalling it kills the suite.
+ *
+ * The second is that this is "already stopped" rather than a failure. It was
+ * an error exit until the Phase 4 review, which broke the `tetrisdb stop &&
+ * tetrisdb start` restart docs/libtetrisauth.md documents, at exactly the
+ * moment an operator reaches for it - after a crash - and left the stale pid
+ * in place so every later stop failed the same way.
+ */
 static int test_stale_lockfile_never_supplies_a_pid_to_signal(void) {
   char root[PATH_MAX];
   CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
@@ -738,12 +753,77 @@ static int test_stale_lockfile_never_supplies_a_pid_to_signal(void) {
   CHECK(write_text(path, pid_text, 0600) == 0, "write stale lockfile");
 
   char output[4096];
-  CHECK(run_cli(root, "stop", 0, output, sizeof output) != 0,
-        "stop accepted stale lock state");
-  CHECK(strstr(output, "stale runner state") != NULL,
-        "stale lock state was not reported distinctly");
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) == 0, output);
   CHECK(kill(getpid(), 0) == 0, "stop signaled a pid from an unlocked file");
+  CHECK(strstr(output, "already stopped") != NULL,
+        "a dead runner was not reported as already stopped");
+  CHECK(strstr(output, "died without clearing it") != NULL,
+        "the crash itself was not reported");
 
+  /* The pid is gone, so the directory is back to the state a clean stop
+   * leaves - otherwise every later stop repeats this one. */
+  char text[64];
+  CHECK(slurp(path, text, sizeof text) != 0 || text[0] == '\0',
+        "stop left the stale pid in the lockfile");
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) == 0, output);
+  CHECK(strstr(output, "no runner pid") != NULL,
+        "the second stop did not see a cleared lockfile");
+
+  cleanup_fixture(root);
+  return 0;
+}
+
+/* The whole point of the above, end to end: a runner that was SIGKILLed leaves
+ * a directory that `stop && start` can still restart. */
+static int test_a_killed_runner_can_still_be_stopped_and_restarted(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char output[4096];
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  pid_t pid = fixture_pid(root);
+  CHECK(pid > 0, "runner pid was not recorded");
+
+  /* SIGKILL, so the shutdown hook never runs and the pid is never cleared -
+   * the case a clean stop cannot produce. */
+  CHECK(kill(pid, SIGKILL) == 0, "kill the runner outright");
+  struct timespec pause = {.tv_sec = 0, .tv_nsec = 20000000};
+  for (int i = 0; i < 500 && kill(pid, 0) == 0; i++)
+    nanosleep(&pause, NULL);
+
+  CHECK(run_cli(root, "stop", 0, output, sizeof output) == 0, output);
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  CHECK(fixture_pid(root) > 0, "the restarted runner recorded no pid");
+
+  stop_fixture_runner(root);
+  cleanup_fixture(root);
+  return 0;
+}
+
+/*
+ * start creates the directories it owns.
+ *
+ * The socket path and the runner's stderr file are the launcher's, the same
+ * way the lockfile's directory is - and a missing directory under the socket
+ * surfaced as a Java bind failure that tdb_runner_wait() then reported as the
+ * JDK-version trap, sending the reader somewhere the problem was not.
+ */
+static int test_start_creates_the_directories_it_owns(void) {
+  char root[PATH_MAX];
+  CHECK(make_fixture(root, sizeof root) == 0, "create isolated fixture");
+
+  char run_dir[PATH_MAX], log_dir[PATH_MAX];
+  snprintf(run_dir, sizeof run_dir, "%s/var/run", root);
+  snprintf(log_dir, sizeof log_dir, "%s/var/log", root);
+  CHECK(rmdir(run_dir) == 0, "remove the socket directory");
+  CHECK(rmdir(log_dir) == 0, "remove the runner stderr directory");
+
+  char output[4096];
+  CHECK(run_start(root, 0, output, sizeof output) == 0, output);
+  CHECK(access(run_dir, X_OK) == 0, "start did not create the socket directory");
+  CHECK(access(log_dir, X_OK) == 0, "start did not create the stderr directory");
+
+  stop_fixture_runner(root);
   cleanup_fixture(root);
   return 0;
 }
@@ -907,6 +987,10 @@ int main(int argc, char **argv) {
       test_check_rejects_invalid_configuration_without_changes);
   run("an unlocked stale lockfile never supplies a pid to signal",
       test_stale_lockfile_never_supplies_a_pid_to_signal);
+  run("a killed runner can still be stopped and restarted",
+      test_a_killed_runner_can_still_be_stopped_and_restarted);
+  run("start creates the socket and stderr directories it owns",
+      test_start_creates_the_directories_it_owns);
   run("an unreadable lockfile reports a permission failure",
       test_unreadable_lockfile_reports_permission_failure);
   run("a shutdown timeout never escalates to SIGKILL",

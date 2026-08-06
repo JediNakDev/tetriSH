@@ -8,7 +8,8 @@
  * One-shot, three verbs, not a daemon and not run under dspawn:
  *
  *   tetrisdb start   preflight, spawn the JVM, wait for readiness, report, exit
- *   tetrisdb check   is a runner serving var/db right now?  exit 0/1, one line
+ *   tetrisdb check   is a runner serving var/db right now?  exit 0/1, a short
+ *                    report of the configuration, the secret and the runner
  *   tetrisdb stop    SIGTERM the runner named by the lockfile
  *
  * The two things most easily got wrong, both recorded in ADR 0002:
@@ -104,6 +105,25 @@ static int mkdir_p(const char *path) {
     return -1;
   }
   return 0;
+}
+
+/* The directory holding path, created the same way db_dir's is. The launcher
+ * owns the socket and the runner's stderr file as much as it owns the lock, and
+ * a missing directory under either surfaces far from its cause: the socket's
+ * turns into a Java bind failure that reads like the JDK trap. */
+static int mkdir_parent(const char *path) {
+  char buf[PATH_MAX];
+
+  if (snprintf(buf, sizeof buf, "%s", path) >= (int)sizeof buf) {
+    report(LOG_ERROR, "path is too long: %s", path);
+    return -1;
+  }
+
+  char *slash = strrchr(buf, '/');
+  if (slash == NULL || slash == buf)
+    return 0; /* the working directory, or "/" - both already exist */
+  *slash = '\0';
+  return mkdir_p(buf);
 }
 
 static int runner_lock_path(const char *db_dir, char *path, size_t pathlen) {
@@ -322,10 +342,16 @@ static int start(void) {
     goto fail_locked;
   }
 
+  if (mkdir_parent(opts.ipc) != 0)
+    goto fail_locked;
+
   if (unlink(opts.ipc) != 0 && errno != ENOENT) {
     report(LOG_ERROR, "unlink stale socket %s: %s", opts.ipc, strerror(errno));
     goto fail_locked;
   }
+
+  if (mkdir_parent(RUNNER_ERR_PATH) != 0)
+    goto fail_locked;
 
   int err_fd = open(RUNNER_ERR_PATH, O_WRONLY | O_CREAT | O_APPEND, 0640);
   if (err_fd < 0) {
@@ -482,14 +508,24 @@ static int stop(void) {
     return 1;
   }
 
+  /* Nobody holds the lock, so the runner that pid named is already gone - it
+   * died without running its shutdown hook, because a clean stop clears the
+   * pid on the way out. That is "already stopped" rather than a failure, and
+   * saying otherwise breaks the documented `tetrisdb stop && tetrisdb start`
+   * restart at exactly the moment an operator reaches for it: after a crash.
+   * The pid is CLEARED, NEVER SIGNALLED - without the lock the text has no
+   * authority, and the number may since have been recycled onto an unrelated
+   * process. The crash itself is still reported, because a runner that
+   * vanished is worth seeing in the log. */
   if (unlocked) {
-    report(LOG_ERROR,
-           "stale runner state - %s names pid %ld but no process holds the "
-           "directory lock; not signaling it",
+    report(LOG_INFO,
+           "already stopped - %s named pid %ld but no process holds the "
+           "directory lock, so the runner died without clearing it",
            lock_path, (long)pid);
+    int cleared = clear_pid(fd, lock_path);
     (void)flock(fd, LOCK_UN);
     close(fd);
-    return 1;
+    return cleared == 0 ? 0 : 1;
   }
 
   if (kill(pid, 0) != 0) {

@@ -263,10 +263,15 @@ int tdb_runner_wait(const char *ipc, pid_t pid, int timeout_ms) {
       pid_t r = waitpid(pid, &status, WNOHANG);
       if (r == pid) {
         if (WIFEXITED(status))
+          /* Name causes as possibilities, not as the diagnosis. Several
+           * unrelated failures land here with the same exit status, and a
+           * confident wrong answer sends the reader further from the real one
+           * than no answer would - the runner's own stderr has it. */
           fprintf(stderr, "tetrisdb: the runner exited (status %d) instead of "
-                          "listening on %s. A jar built by a newer JDK than "
-                          "the java on PATH looks exactly like this - check "
-                          "its stderr.\n",
+                          "listening on %s - its stderr says why. A jar built "
+                          "by a newer JDK than the java on PATH looks like "
+                          "this; so does a socket path whose directory does "
+                          "not exist.\n",
                   WEXITSTATUS(status), ipc);
         else
           fprintf(stderr, "tetrisdb: the runner was killed by signal %d "
