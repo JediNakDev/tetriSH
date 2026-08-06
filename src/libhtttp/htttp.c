@@ -602,6 +602,8 @@ const char *htttp_reason(int status)
         return "Too Many Requests";
     case 500:
         return "Internal Server Error";
+    case 501:
+        return "Not Implemented";
     default:
         return NULL;
     }

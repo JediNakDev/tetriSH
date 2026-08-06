@@ -86,6 +86,21 @@ int main(void) {
     return 1;
   }
 
+  /*
+   * Publish the project root to everything the shell launches.
+   *
+   * tetrisd already resolves paths from TETRISD_ROOT and re-exports it, so its
+   * forked sessions agree with it for free. tetrisctl is not a child of
+   * tetrisd but a sibling launched from here, so inheritance down the fork
+   * tree never reaches it - without this, the two ends of the control plane
+   * compute the socket path from different working directories and never meet.
+   *
+   * Set here rather than in each binary because the shell is the one process
+   * that reliably starts in the project root (bin/dspawn chdir()s to /).
+   */
+  if (setenv("TETRISD_ROOT", shell_dir, 1) != 0)
+    perror("setenv TETRISD_ROOT");
+
   process_rc_file(shell_dir);
 
   for (;;) {

@@ -6,6 +6,10 @@ log_ipc   = var/run/tetrislogd.sock
 log_level = debug
 log_send_attempts = 2
 
+# control plane (read by bin/tetrisd and bin/tetrisctl)
+# Relative paths resolve against TETRISD_ROOT, which tetrish exports.
+ctl_ipc = var/run/tetrisd.ctl
+
 # SimpleDB mirroring (read by bin/tetrislogd)
 log_db       = on
 log_db_dir   = var/db_log

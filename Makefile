@@ -114,7 +114,11 @@ $(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS) $(HEADERS)
 # tetrisd and the session binary are two separate programs: tetrisd forks and
 # execs bin/session per client (SESSION_BIN in tetrisd.c), so session.c has its
 # own main() and must not be linked into tetrisd.
-$(BIN_DIR)/tetrisd: src/tetrisd/tetrisd.c src/tetrisd/room.c $(LIBS) $(HEADERS)
+#
+# src/tetrisctl/control_plane.c is the daemon-side half of the control plane - the whole
+# feature lives under src/tetrisctl, but this half runs INSIDE tetrisd as its
+# own thread, so it links here and not into bin/tetrisctl.
+$(BIN_DIR)/tetrisd: src/tetrisd/tetrisd.c src/tetrisd/room.c src/tetrisctl/control_plane.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(BIN_DIR)/session: src/tetrisd/session.c $(LIBS) $(HEADERS)
@@ -123,7 +127,11 @@ $(BIN_DIR)/session: src/tetrisd/session.c $(LIBS) $(HEADERS)
 $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/tetrisctl: $(wildcard src/tetrisctl/*.c) $(LIBS) $(HEADERS)
+# Sources listed explicitly rather than wildcarded: src/tetrisctl also holds
+# control_plane.c, the daemon-side half of the control plane, which reads the room tables
+# and belongs to bin/tetrisd. Wildcarding this directory would pull it into the
+# CLI and fail to link on client_count and friends.
+$(BIN_DIR)/tetrisctl: src/tetrisctl/tetrisctl.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 # One-shot launcher for the shared SocketRunner: preflight, provision, exec the
@@ -191,6 +199,12 @@ $(BIN_DIR)/test_board: tests/test_board.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
 $(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
+# The control plane's verbs, driven over socketpairs like test_room: no fork, no
+# TCP, no handshake. Linked against control_plane.c and room.c directly rather than a .a,
+# because neither is packaged as a library - they are tetrisd's own sources.
+$(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/room.c $(LIB_DIR)/libhtttp.a $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp
+
 # GUI harnesses. Both are interactive (ncurses), so they are NOT part of `test`.
 # Deliberately linked against sources, not the .a libs: no tetrissh/htttp/OpenSSL
 # needed, so these build and run even when the rest of the tree does not.
@@ -240,6 +254,7 @@ $(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
+      $(BIN_DIR)/test_ctl \
       $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
@@ -247,6 +262,7 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd
 	./$(BIN_DIR)/test_rc
+	./$(BIN_DIR)/test_ctl
 	./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
 	./$(BIN_DIR)/test_auth
