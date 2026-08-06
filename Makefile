@@ -175,8 +175,8 @@ $(BIN_DIR)/test_logd: tests/test_logd.c $(LIB_DIR)/libcommon.a $(HEADERS)
 
 # Spawns a real PipeRunner child; skips those cases when java or the jar is
 # missing, so this stays runnable on a machine without a JVM.
-$(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -lpthread
+$(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -lcommon -lpthread
 
 # libtetrisauth's entry point. Section C spawns a real SocketRunner and skips
 # when java or the jar is missing; TETRISH_REQUIRE_RUNNER=1 turns that skip
@@ -198,9 +198,10 @@ $(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c \
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcrypto
 
 # The .tetrishrc surface: sample.tetrishrc against the exported key tables, in
-# both directions, plus root resolution. Linked against libcommon only.
-$(BIN_DIR)/test_rc: tests/test_rc.c $(LIB_DIR)/libcommon.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_rc.c -o $@ $(LDFLAGS) -lcommon
+# both directions, plus defaults, invalid values, namespace ownership, socket
+# bounds and missing files. It links each owning parser at its public seam.
+$(BIN_DIR)/test_rc: tests/test_rc.c src/tetrislogd/config.c $(BIN_DIR)/tetrislogd $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_rc.c src/tetrislogd/config.c -o $@ $(LDFLAGS) -ltetrisauth -ltetrisdb -lcommon
 
 # Grid rules, garbage included. Pure logic - linked against the brain sources
 # rather than the .a, so it builds and runs even when the rest of the tree does
@@ -261,8 +262,8 @@ $(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c
 # It joins now because room.c is about to carry auth's display name, and an
 # untested room.c is not an acceptable place to land that.
 #
-# test_auth, test_jwt and test_rc are STUBS today and print so on every run.
-# They are wired up now so no Phase 4 session has to edit this file.
+# test_auth, test_jwt and test_rc are implemented and run here with the rest of
+# the non-interactive suite.
 #
 .PHONY: test
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \

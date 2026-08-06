@@ -13,12 +13,15 @@
  */
 
 #include "../jvm.h"
+#include "libcommon/limits.h"
+#include "libcommon/rc.h"
 #include "libtetrisdb/runner.h"
 #include "libtetrisdb/schema.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -28,6 +31,7 @@
 
 #define TDB_RUNNER_DEFAULT_JAR "db/dist/simpledb.jar"
 #define TDB_RUNNER_DEFAULT_JAVA "java"
+#define TDB_RUNNER_DEFAULT_DIR "var/db"
 #define TDB_RUNNER_DEFAULT_IPC "var/run/tetrisdb.sock"
 #define TDB_RUNNER_DEFAULT_WAIT_MS 10000
 
@@ -37,13 +41,100 @@
  * BufferPool. Raise --pages with it if transactions ever get larger. */
 #define TDB_RUNNER_DEFAULT_SESSIONS 16
 
+const char *const tdb_rc_keys[] = {
+    "db_dir", "db_ipc", "db_sessions", "db_jar", "db_java", "db_timeout",
+    NULL,
+};
+
+typedef struct {
+  tdb_runner_opts_t opts;
+  char defect[128];
+} runner_conf_t;
+
+static int parse_int(const char *value, long lo, long hi, int *out) {
+  char *end;
+  long n = strtol(value, &end, 10);
+
+  if (end == value || *end != '\0' || n < lo || n > hi)
+    return -1;
+  *out = (int)n;
+  return 0;
+}
+
+static int copy_value(char *dst, size_t cap, const char *value) {
+  size_t len = strlen(value);
+
+  if (len == 0 || len >= cap)
+    return -1;
+  memcpy(dst, value, len + 1);
+  return 0;
+}
+
+static void note_bad(runner_conf_t *conf, const char *key,
+                     const char *value) {
+  if (conf->defect[0] == '\0')
+    snprintf(conf->defect, sizeof(conf->defect), "%s = %s", key, value);
+}
+
+static void apply_rc(const char *key, const char *value, void *ctx) {
+  runner_conf_t *conf = ctx;
+  int ignored;
+
+  if (strcmp(key, "db_dir") == 0) {
+    if (copy_value(conf->opts.dir, sizeof(conf->opts.dir), value) != 0)
+      note_bad(conf, key, value);
+  } else if (strcmp(key, "db_ipc") == 0) {
+    if (copy_value(conf->opts.ipc,
+                   sizeof(((struct sockaddr_un *)0)->sun_path), value) != 0)
+      note_bad(conf, key, value);
+  } else if (strcmp(key, "db_sessions") == 0) {
+    if (parse_int(value, 1, MAX_SESSIONS, &conf->opts.sessions) != 0)
+      note_bad(conf, key, value);
+  } else if (strcmp(key, "db_jar") == 0) {
+    if (copy_value(conf->opts.jar, sizeof(conf->opts.jar), value) != 0)
+      note_bad(conf, key, value);
+  } else if (strcmp(key, "db_java") == 0) {
+    if (copy_value(conf->opts.java, sizeof(conf->opts.java), value) != 0)
+      note_bad(conf, key, value);
+  } else if (strcmp(key, "db_timeout") == 0) {
+    if (parse_int(value, 100, 60000, &ignored) != 0)
+      note_bad(conf, key, value);
+  } else if (strncmp(key, "db_", 3) == 0) {
+    note_bad(conf, key, value);
+  }
+}
+
 void tdb_runner_opts_default(tdb_runner_opts_t *opts) {
-  opts->dir[0] = '\0'; /* see the header: naming it is the caller's call */
+  snprintf(opts->dir, sizeof(opts->dir), "%s", TDB_RUNNER_DEFAULT_DIR);
   snprintf(opts->jar, sizeof(opts->jar), "%s", TDB_RUNNER_DEFAULT_JAR);
   snprintf(opts->java, sizeof(opts->java), "%s", TDB_RUNNER_DEFAULT_JAVA);
   snprintf(opts->ipc, sizeof(opts->ipc), "%s", TDB_RUNNER_DEFAULT_IPC);
   opts->sessions = TDB_RUNNER_DEFAULT_SESSIONS;
   opts->recover = 1;
+}
+
+int tdb_runner_opts_load(const char *rc_path, tdb_runner_opts_t *opts) {
+  if (rc_path == NULL || opts == NULL)
+    return -1;
+
+  runner_conf_t conf;
+  memset(&conf, 0, sizeof(conf));
+  conf.opts = *opts;
+
+  int applied = rc_load(rc_path, apply_rc, &conf);
+  if (applied < 0) {
+    fprintf(stderr, "tetrisdb: cannot read %s: %s\n", rc_path,
+            strerror(errno));
+    return -1;
+  }
+  if (conf.defect[0] != '\0') {
+    fprintf(stderr, "tetrisdb: %s: invalid directive (%s)\n", rc_path,
+            conf.defect);
+    return -1;
+  }
+
+  *opts = conf.opts;
+  return applied;
 }
 
 pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd) {

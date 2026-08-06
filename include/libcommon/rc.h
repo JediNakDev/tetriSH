@@ -40,6 +40,7 @@ typedef void (*rc_directive_fn)(const char *key, const char *value, void *ctx);
  * none of them too, keeps every built-in default, and runs to completion
  * looking healthy on a configuration nobody wrote. That is ADR 0003 finding 3.
  */
-int rc_load(const char *path, rc_directive_fn fn, void *ctx);
+int rc_load(const char *path, rc_directive_fn fn, void *ctx)
+    __attribute__((warn_unused_result));
 
 #endif /* LIBCOMMON_RC_H */

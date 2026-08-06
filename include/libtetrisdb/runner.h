@@ -37,6 +37,11 @@
 #include <limits.h>
 #include <sys/types.h>
 
+/* Complete db_ namespace, kept beside the parser that owns its meaning.
+ * NULL-terminated so validators and drift tests cannot disagree about a
+ * separately maintained count. */
+extern const char *const tdb_rc_keys[];
+
 /* How to start a runner. Fixed buffers so an rc-file overlay can rewrite a
  * field in place, matching tdb_opts_t and tdb_socket_opts_t. */
 typedef struct {
@@ -44,7 +49,7 @@ typedef struct {
     char jar[PATH_MAX];  /* simpledb.jar to put on the classpath          */
     char java[PATH_MAX]; /* java binary, resolved through PATH            */
     char ipc[PATH_MAX];  /* unix socket to bind (the db_ipc rc key)       */
-    int  sessions;       /* concurrent sessions served; 0 = 8, the default */
+    int  sessions;       /* concurrent sessions served; 0 = 16, the default */
     int  recover;        /* run the startup recovery pass; see below      */
 } tdb_runner_opts_t;
 
@@ -52,9 +57,10 @@ typedef struct {
  * Seed *opts with the built-in defaults: db/dist/simpledb.jar, "java",
  * var/run/tetrisdb.sock, 16 sessions, recovery on.
  *
- * dir is left empty for the same reason tdb_opts_default() leaves it empty:
- * two runners over one directory corrupt it, so naming the directory is the
- * caller's decision and an unset one is an error rather than a guess.
+ * Unlike tdb_opts_default(), dir defaults to var/db. The one-shot launcher
+ * protects that directory with an inherited flock and refuses a catalog that
+ * declares tetrislogd's table, so its two guards replace the pipe module's
+ * need to leave ownership unnamed.
  *
  * RECOVERY DEFAULTS ON AND SHOULD STAY ON. SimpleDB flushes a transaction's
  * pages before writing its commit record, so a crash in that window leaves
@@ -66,6 +72,16 @@ typedef struct {
  * onto it. That is a test's problem, not an operator's.
  */
 void tdb_runner_opts_default(tdb_runner_opts_t *opts);
+
+/* Overlay db_ directives from rc_path onto *opts. Other namespaces are
+ * ignored. Returns rc_load()'s directive count, or -1 when the file is
+ * missing, a db_ value is invalid, or an unknown db_ key is present.
+ *
+ * The update is transactional: *opts is unchanged on failure. db_timeout is
+ * validated here even though the launcher does not consume it, because this
+ * module owns the complete db_ namespace and bin/tetrisdb is its validator. */
+int tdb_runner_opts_load(const char *rc_path, tdb_runner_opts_t *opts)
+    __attribute__((warn_unused_result));
 
 /*
  * Fork, detach and exec the runner. Returns its pid, or -1 (message on stderr)

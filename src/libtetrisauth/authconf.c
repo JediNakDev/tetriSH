@@ -4,14 +4,12 @@
  * Phase 4e (#55), key set and behaviour from #60. Contract in tauth_priv.h,
  * tables in docs/libtetrisauth.md.
  *
- * THIS FILE VALIDATES NOTHING ON BEHALF OF THE OPERATOR. bin/session is a
- * reader, not a validator: it does not know the whole db_ namespace, so it
- * cannot tell "misspelled mine" from "correctly spelled somebody else's", and
- * a warning from a process that is already serving a client is noise nobody
- * sees. bin/tetrisdb start owns both namespaces and refuses to start on an
- * unknown key, moments earlier, out of the same file, with a human watching
- * (#60 decision 6). What is here is range checking on the five keys this
- * library actually consumes, at the moment each value is seen.
+ * The session reader validates only the five values it consumes. It does not
+ * reject unknown keys because it cannot know the whole db_ namespace, and a
+ * warning from a process already serving a client is noise nobody sees.
+ * tauth_rc_validate() is the separate operator-facing adapter used by
+ * bin/tetrisdb start: it owns the complete auth_ namespace and rejects an
+ * unknown key while a human is watching (#60 decision 6).
  *
  * The one thing worth reading twice is the freeze rule, because it looks like
  * caching and is its opposite. A SUCCESS is frozen, so a running session never
@@ -31,6 +29,7 @@
 
 #include "libcommon/logmsg.h"
 #include "libcommon/rc.h"
+#include "libtetrisauth/config.h"
 
 #include "tauth_priv.h"
 
@@ -38,26 +37,27 @@
  *
  * The last two repeat tdb_socket_opts_default()'s, and nothing checks that the
  * two agree - stated plainly rather than left for a reader to discover,
- * because the copies live in different libraries and the disagreement would be
- * silent. They are only reached when .tetrishrc omits the key, and #60 makes
- * `tetrisdb start` refuse a file that does, so the window where they matter is
- * a session started against a config the launcher has not seen. */
-#define CONF_MAX_ATTEMPTS 5
-#define CONF_TOKEN_TTL 604800 /* 7 days */
-#define CONF_PBKDF2_ITERS 600000
+ * because the copies live in different libraries and the disagreement would
+ * be silent when an operator omits either key and accepts its default. The
+ * complete sample names both explicitly, so an installed configuration does
+ * not rely on these copies. */
 #define CONF_DB_TIMEOUT_MS 2000
 #define CONF_DB_IPC "var/run/tetrisdb.sock"
 
 static auth_conf_t g_conf = {
-    .max_attempts = CONF_MAX_ATTEMPTS,
-    .token_ttl = CONF_TOKEN_TTL,
-    .pbkdf2_iters = CONF_PBKDF2_ITERS,
+    .max_attempts = TAUTH_DEFAULT_MAX_ATTEMPTS,
+    .token_ttl = TAUTH_DEFAULT_TOKEN_TTL,
+    .pbkdf2_iters = TAUTH_DEFAULT_PBKDF2_ITERS,
     .db_timeout_ms = CONF_DB_TIMEOUT_MS,
     .db_sock = CONF_DB_IPC,
 };
 
 /* Set by the first load that produced usable values, and never cleared. */
 static int g_frozen;
+
+const char *const tauth_rc_keys[] = {
+    "auth_max_attempts", "auth_token_ttl", "auth_pbkdf2_iters", NULL,
+};
 
 /* What the directive callback is filling in, plus the first thing that went
  * wrong. The callback cannot return a status, so the ctx carries one.
@@ -91,6 +91,22 @@ static void note_bad(conf_load_t *st, const char *key, const char *value) {
     snprintf(st->defect, sizeof st->defect, "%s = %s", key, value);
 }
 
+/* Returns 1 for a recognised usable key, 0 for another namespace, and -1 for
+ * a recognised key whose value is outside its settled range. */
+static int parse_auth(const char *key, const char *value, auth_conf_t *conf) {
+  if (strcmp(key, "auth_max_attempts") == 0)
+    return parse_int(value, 1, 100, &conf->max_attempts) == 0 ? 1 : -1;
+  if (strcmp(key, "auth_token_ttl") == 0)
+    return parse_int(value, 60, 31536000, &conf->token_ttl) == 0 ? 1 : -1;
+  if (strcmp(key, "auth_pbkdf2_iters") == 0) {
+    /* No floor beyond 1, deliberately. Any floor low enough for the test
+     * suite's four-process sweep to run in under a second stops nobody in
+     * production (#60 decision 8). */
+    return parse_int(value, 1, 10000000, &conf->pbkdf2_iters) == 0 ? 1 : -1;
+  }
+  return 0;
+}
+
 /*
  * One directive. Keys that are not ours are skipped in silence, which is most
  * of them - the shell's own lines, tetrislogd's whole namespace, and the db_
@@ -99,23 +115,9 @@ static void note_bad(conf_load_t *st, const char *key, const char *value) {
 static void apply(const char *key, const char *value, void *ctx) {
   conf_load_t *st = ctx;
 
-  if (strcmp(key, "auth_max_attempts") == 0) {
-    if (parse_int(value, 1, 100, &st->conf.max_attempts) != 0)
-      note_bad(st, key, value);
-    return;
-  }
-  if (strcmp(key, "auth_token_ttl") == 0) {
-    if (parse_int(value, 60, 31536000, &st->conf.token_ttl) != 0)
-      note_bad(st, key, value);
-    return;
-  }
-  if (strcmp(key, "auth_pbkdf2_iters") == 0) {
-    /* No floor beyond 1, deliberately. Any floor low enough for the test
-     * suite's four-process sweep to run in under a second stops nobody in
-     * production, so the mitigation is the LOG_INFO line below naming what
-     * this box is actually hashing at, not a number that looks like a guard
-     * (#60 decision 8). */
-    if (parse_int(value, 1, 10000000, &st->conf.pbkdf2_iters) != 0)
+  int auth = parse_auth(key, value, &st->conf);
+  if (auth != 0) {
+    if (auth < 0)
       note_bad(st, key, value);
     return;
   }
@@ -135,6 +137,35 @@ static void apply(const char *key, const char *value, void *ctx) {
     snprintf(st->conf.db_sock, sizeof st->conf.db_sock, "%s", value);
     return;
   }
+}
+
+static void validate_auth(const char *key, const char *value, void *ctx) {
+  conf_load_t *st = ctx;
+  int parsed = parse_auth(key, value, &st->conf);
+
+  if (parsed < 0 || (parsed == 0 && strncmp(key, "auth_", 5) == 0))
+    note_bad(st, key, value);
+}
+
+int tauth_rc_validate(const char *rc_path) {
+  if (rc_path == NULL)
+    return -1;
+
+  conf_load_t st;
+  memset(&st, 0, sizeof(st));
+  st.conf = g_conf;
+
+  int applied = rc_load(rc_path, validate_auth, &st);
+  if (applied < 0) {
+    fprintf(stderr, "tetrisdb: cannot read %s\n", rc_path);
+    return -1;
+  }
+  if (st.defect[0] != '\0') {
+    fprintf(stderr, "tetrisdb: %s: invalid directive (%s)\n", rc_path,
+            st.defect);
+    return -1;
+  }
+  return applied;
 }
 
 const auth_conf_t *auth_conf(void) { return &g_conf; }

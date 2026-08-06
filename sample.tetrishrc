@@ -7,13 +7,17 @@ log_level = debug
 log_send_attempts = 2
 
 # control plane (read by bin/tetrisd and bin/tetrisctl)
-# Relative paths resolve against TETRISD_ROOT, which tetrish exports.
+# Relative paths use the working directory preserved by dspawn2.
 ctl_ipc = var/run/tetrisd.ctl
 
-# the shared SimpleDB runner, on the login path (read by bin/session)
-# Relative paths resolve against the project root, not the working directory.
-db_ipc     = var/run/tetrisdb.sock
-db_timeout = 2000
+# the shared SimpleDB runner (validated by tetrisdb start; db_ipc and
+# db_timeout are also read by bin/session on the login path)
+db_dir      = var/db
+db_ipc      = var/run/tetrisdb.sock
+db_sessions = 16
+db_jar      = db/dist/simpledb.jar
+db_java     = java
+db_timeout  = 2000
 
 # authentication (read by bin/session inside tauth_login)
 # auth_pbkdf2_iters points DOWNWARD: it exists so the count can be raised
@@ -29,5 +33,11 @@ log_db_dir   = var/db_log
 log_db_jar   = db/dist/simpledb.jar
 log_db_java  = java
 log_db_queue = 256
+
+# startup order: logging first, database provisioning synchronously, then the
+# game daemon. dspawn2 preserves this file's working-directory convention.
+dspawn2 tetrislogd
+tetrisdb start
+dspawn2 tetrisd
 
 clear
