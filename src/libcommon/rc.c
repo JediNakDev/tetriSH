@@ -25,12 +25,13 @@ static void rstrip(char *s)
         s[--n] = '\0';
 }
 
-void rc_load(const char *path, rc_directive_fn fn, void *ctx)
+int rc_load(const char *path, rc_directive_fn fn, void *ctx)
 {
     FILE *f = fopen(path, "r");
     if (f == NULL)
-        return; /* no rc file: fn is simply never called */
+        return -1; /* no rc file, which is not the same as no directives */
 
+    int applied = 0;
     char line[PATH_MAX + 64];
     while (fgets(line, sizeof(line), f) != NULL) {
         line[strcspn(line, "\r\n")] = '\0';
@@ -52,7 +53,9 @@ void rc_load(const char *path, rc_directive_fn fn, void *ctx)
         rstrip(value);
 
         fn(key, value, ctx);
+        applied++;
     }
 
     fclose(f);
+    return applied;
 }

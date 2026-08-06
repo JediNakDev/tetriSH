@@ -22,7 +22,7 @@ That matters mechanically: `htttp_serialize_response` silently refuses a status 
 | `400` | Malformed body, empty field, username outside the allowlist, password outside 8..128 at `REGISTER` | Back to the credential form. The client validates locally first, so a `400` from `tetrisu` is a bug in `tetrisu`. |
 | `401` | Wrong password | Back to the form, re-opened on the **password** field. |
 | `404` | No such user | Back to the form, re-opened on the **username** field. |
-| `409` | Duplicate username on `REGISTER`, or authenticating while already signed in or in a room | Separated by the method the client sent, not by the status. See below. |
+| `409` | Duplicate username on `REGISTER`, or any credential offered after the exchange has already resolved | Separated by whether the client has authenticated yet, which it knows. See below. |
 | `500` | Account service unreachable: runner down, socket missing, deadline expired, `.tetrishrc` unreadable, JWT secret unusable | "Could not reach the account service, continuing as a guest", then send `GUEST` and proceed. |
 
 `404` and `401` are deliberately distinguishable, overturning an earlier decision that made both `401` at equal latency ([#47](https://github.com/JediNakDev/tetriSH/issues/47) decision 13).
@@ -39,22 +39,25 @@ Two mechanical consequences, both of which look like bugs to someone who does no
 
 ### The two meanings of `409`
 
-The status line cannot separate them; the method the client sent can, and the client already knows it.
+The status line cannot separate them, but the client never has to guess: it knows whether its pre-auth exchange has resolved, and that is exactly the line the two meanings fall on.
 
-| Method | `409` means |
+| When | `409` means |
 |---|---|
-| `LOGIN`, first auth | Unreachable. `tauth_login()` runs before any state exists to conflict with, so this is a desync. |
-| `LOGIN` or `GUEST`, guest upgrade | State conflict only. Already signed in, or still in a room. |
-| `REGISTER`, first auth | Duplicate username only. |
-| `REGISTER`, guest upgrade | **Either.** The one genuinely ambiguous cell. |
+| Before the exchange resolves (`REGISTER`) | Duplicate username, only ever that. |
+| After the exchange resolves (any of the three) | Already authenticated. Identity is fixed for this connection. |
 
-The ambiguous cell gets a line that is true under both readings, with an exit that resolves both:
+`LOGIN` can never be answered `409` before the exchange resolves, because `tauth_login()` runs before any state exists to conflict with.
+A client that sees one has desynced.
 
-> **Registration refused.** That username is taken, or this connection is already signed in.
-> Try a different name. If it keeps failing, quit and reconnect.
+Identity being fixed for the life of the connection is what removes the ambiguity, and it is not free.
+A player who chose guest, or who was dropped to guest by a `500`, cannot become an account without reconnecting, and [#61](https://github.com/JediNakDev/tetriSH/issues/61) records that `tetrisu` has no reconnect - so today that means quitting the client.
+The recovery line is therefore an instruction rather than a hedge:
 
-"Pick another name" alone is not an acceptable recovery, because under the state-conflict reading it loops forever.
-Reasoning: [#57](https://github.com/JediNakDev/tetriSH/issues/57) section 2.
+> **Already signed in on this connection.** Quit and reconnect to log in as somebody else.
+
+The superseded design kept guest non-terminal ([#48](https://github.com/JediNakDev/tetriSH/issues/48) decision 3) and paid for it with a genuinely ambiguous cell - a `REGISTER` upgrade could be a duplicate name or a state conflict, and the server could not say which - plus a `shutdown()` on the session fd to carry a drop that `session_dispatch()`'s `void` return could not.
+Both are deleted.
+Reasoning: [#48](https://github.com/JediNakDev/tetriSH/issues/48), amending [#57](https://github.com/JediNakDev/tetriSH/issues/57) section 2.
 
 ## The attempt rule, which is implemented twice
 
@@ -68,8 +71,11 @@ Both implementations consume `AUTH_STATUS_COUNTS()` from [`authstatus.h`](../inc
 |---|---|---|
 | Where | File-static in libtetrisauth | `auth_fails` on `Client`, beside `last_reject` |
 | Scope | One process is one connection | One process is **not** one connection |
-| Shared by | `tauth_login()` and `tauth_offer()`, one counter | Every auth screen and the guest upgrade |
-| At the cap | `tauth_login()` returns `TAUTH_DROP`; `tauth_offer()` sends its final `401` then `shutdown()` | Nothing. The client never predicts the drop. |
+| Moved by | `tauth_login()` only. `tauth_offer()` refuses with `409`, which never counts | Every auth screen |
+| At the cap | `tauth_login()` returns `TAUTH_DROP` and the caller closes | Nothing. The client never predicts the drop. |
+
+The server's counter has exactly one writer because identity is fixed by the pre-auth exchange, so no credential can be offered after it.
+That is what deleted the `shutdown()` on the session fd: with an upgrade path there had to be a way to drop a connection from inside a `void` dispatch function, and without one there is nothing to drop.
 
 **The asymmetry is the trap, and it is why the client does not mirror the server's shape.**
 On the server, "file-static" and "per connection" are the same statement.

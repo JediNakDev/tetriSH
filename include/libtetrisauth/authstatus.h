@@ -17,12 +17,18 @@
  * macro, so $(HEADERS) reaches every binary at no link cost.
  *
  * Why nothing resets it, which is the part that looks like an oversight:
- * GUEST returns 200 and a guest is explicitly non-terminal, so "reset on any
- * success" reads to a script as four wrong logins, one GUEST, four more wrong
- * logins, repeating forever on one connection. #48 decision 14 said
- * "consecutive"; that word invites exactly this reading and was amended to
- * "cumulative per connection". The two words describe identical observable
- * behaviour, because after a genuine 200 a further auth attempt is 409.
+ * "reset on any success" reads to a script as four wrong logins, one GUEST,
+ * four more wrong logins, repeating forever on one connection. #48 decision 14
+ * said "consecutive"; that word invites exactly this reading and was amended to
+ * "cumulative per connection".
+ *
+ * That loop is now closed twice over, because #48 decision 3 was later
+ * overturned and identity is fixed by the pre-auth exchange: a 200 of any kind
+ * ends that exchange, and every credential offered afterwards is refused 409
+ * without ever reaching this predicate. The rule is unchanged and still stated
+ * as "cumulative", because it is the counter's meaning that matters to a
+ * reader and not the fact that only one caller can now move it. The two
+ * wordings describe identical observable behaviour either way.
  *
  * Why 400 does not count, reversing an earlier guess: the username allowlist
  * is known to tetrisu as well as to the server, so the client refuses a bad

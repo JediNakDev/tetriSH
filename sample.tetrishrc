@@ -10,6 +10,19 @@ log_send_attempts = 2
 # Relative paths resolve against TETRISD_ROOT, which tetrish exports.
 ctl_ipc = var/run/tetrisd.ctl
 
+# the shared SimpleDB runner, on the login path (read by bin/session)
+# Relative paths resolve against the project root, not the working directory.
+db_ipc     = var/run/tetrisdb.sock
+db_timeout = 2000
+
+# authentication (read by bin/session inside tauth_login)
+# auth_pbkdf2_iters points DOWNWARD: it exists so the count can be raised
+# without invalidating rows written at the old one, and lowering it weakens
+# every account registered afterwards.
+auth_max_attempts = 5
+auth_token_ttl    = 604800
+auth_pbkdf2_iters = 600000
+
 # SimpleDB mirroring (read by bin/tetrislogd)
 log_db       = on
 log_db_dir   = var/db_log

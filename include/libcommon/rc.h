@@ -27,11 +27,20 @@ typedef void (*rc_directive_fn)(const char *key, const char *value, void *ctx);
 
 /*
  * Read path line by line, calling fn for every key=value directive found.
+ * Returns the number of directives applied, or -1 when path could not be
+ * opened.
  *
  * A line is skipped, not an error, if it is blank, starts with '#' (after
- * leading whitespace), has no '=', or has an empty key. A missing file is
- * not an error either - fn is simply never called.
+ * leading whitespace), has no '=', or has an empty key.
+ *
+ * A MISSING FILE AND A FILE WITH NOTHING TO SAY ARE DIFFERENT ANSWERS, which
+ * is what the return value is for. Several independent readers share this one
+ * file, so most directives belong to somebody else and applying none of them
+ * is ordinary - but a reader pointed at a path that does not exist applies
+ * none of them too, keeps every built-in default, and runs to completion
+ * looking healthy on a configuration nobody wrote. That is ADR 0003 finding 3;
+ * rc_load_root() in libcommon/root.h is the form that also resolves the path.
  */
-void rc_load(const char *path, rc_directive_fn fn, void *ctx);
+int rc_load(const char *path, rc_directive_fn fn, void *ctx);
 
 #endif /* LIBCOMMON_RC_H */

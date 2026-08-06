@@ -217,42 +217,54 @@ enum {
 int tauth_login(session_t *sh);
 
 /*
- * One dispatch arm: a LOGIN, REGISTER or GUEST arriving AFTER login. Returns
- * true if it consumed the method, false if the request is none of its
- * business, so the call is a guard at the top of the existing switch and
- * nothing below it changes.
+ * One dispatch arm: a LOGIN, REGISTER or GUEST arriving AFTER tauth_login()
+ * has returned. Returns true if it consumed the method, false if the request
+ * is none of its business, so the call is a guard at the top of the existing
+ * switch and nothing below it changes.
  *
- * This is the guest upgrade #48 decision 3 kept non-terminal: a player who
- * chose guest, or who was dropped to guest by a 500, may still make an account
- * later. It answers on the wire itself, exactly as tauth_login() does.
- * Refused with 409 unless the session is SESSION_IDLE with room_id ==
- * ROOM_NONE, which is what keeps a blocking call off a running board.
+ * IT ALWAYS REFUSES, WITH 409, IN EVERY STATE. Identity is fixed by the
+ * pre-auth exchange and never changes for the life of the connection: a player
+ * who chose guest, or who was dropped to guest by a 500, is a guest until they
+ * reconnect. #48 decision 3 originally kept guest non-terminal and this
+ * overturns it; the argument and its cost are on #48, and the cost is real -
+ * tetrisu has no reconnect (#61), so one transient 500 at launch means a whole
+ * session as a guest.
+ *
+ * What that buys is that this function has no exchange, no branch on
+ * SessionState, no path that can consume an attempt, AND THEREFORE NO WAY TO
+ * DROP THE CONNECTION. The previous design had to send a final 401 and then
+ * shutdown(SHUT_RDWR) on the session fd, because the counter is shared and
+ * never resets (#56) so an upgrade path that could not drop was an unlimited
+ * password oracle, and because session_dispatch()'s void return meant the drop
+ * could not travel any other way. That mechanism is deleted rather than
+ * documented, which is the whole point of the change: it was the one piece of
+ * this library that had to be re-derived to be understood.
+ *
+ * The st parameter is no longer read. It is kept because removing it rewrites
+ * the call site in session.c, and a signature churn in his file to delete one
+ * unused argument is a worse trade than an argument that is documented as
+ * unused. It also costs nothing to start reading again if a future state ever
+ * needs a different answer than 409.
+ *
+ * IT STILL EXISTS, AND DELETING THE CALL IS NOT THE SAME CHANGE. Without it a
+ * post-login LOGIN falls through the whole dispatch switch to the bottom,
+ * where an unknown method is ignored, and the client waits for a response that
+ * never comes. Something has to answer.
  *
  * It scrubs req->body in place before returning, casting away the const on
- * htttp_request_t::body. The credentials genuinely do land in his buf[] on
- * this path - it is his recv that read them - so the scrub cannot be moved,
- * only made invisible. By the time control comes back the plaintext is gone,
- * so there is no arm it has to sit in and no early break that can skip it.
+ * htttp_request_t::body. Refusing the request does not unread it: the
+ * credentials genuinely do land in his buf[] on this path, it is his recv that
+ * read them, so the scrub cannot be moved, only made invisible. By the time
+ * control comes back the plaintext is gone, so there is no arm it has to sit
+ * in and no early break that can skip it.
  *
- * ON EXHAUSTION IT SENDS ITS FINAL 401 AND THEN shutdown(SHUT_RDWR) ON THE
- * SESSION FD. This is the one piece of the design that has to be re-derived to
- * be understood, so: keeping session_dispatch()'s void return means a drop
- * cannot be returned, and the counter is shared with tauth_login() and never
- * resets (#56), so the upgrade path has to be able to drop too or it is an
- * unlimited oracle. shutdown() makes the next poll() deliver POLLHUP on
- * client_fd, and session_main()'s existing arm breaks the loop and runs its
- * existing cleanup. The drop travels on the one channel his loop already
- * handles correctly, because from his side the connection genuinely did die.
- * shutdown() rather than close(): libtetrissh never closes the fd, and
- * session_main() closes it on its way out exactly as it does today.
- *
- * NOTE FOR THE IMPLEMENTER, and the one thing #55 did not spell out. This
- * signature has no session_t, yet the function writes responses and calls
- * shutdown(). The only reading under which #55's stated signature, its stated
- * call site and its stated shutdown() are all simultaneously true is that
- * tauth_login() retains sh in the same file-static block as the counter, on
- * the same one-process-one-client justification. Do it that way, or come back
- * and change this header - do not widen the call site.
+ * This signature has no session_t, yet the function writes a response. The
+ * session is the one tauth_login() was handed, retained in the same
+ * file-static block as everything else here on the same one-process-one-client
+ * justification. Do it that way, or come back and change this header - do not
+ * widen the call site. Rejected: returning the status and letting
+ * session_push_reject() send it, which is a line in his file and teaches it
+ * that 409 exists.
  */
 bool tauth_offer(const htttp_request_t *req, const SessionState *st);
 
