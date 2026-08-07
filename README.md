@@ -360,7 +360,8 @@ verifying, which costs nothing because the client discards its token
 immediately (#46 decision 5).
 
 Also gitignored and not to be committed: `compile_commands.json`, which is
-generated and carries absolute paths from whichever machine produced it.
+generated and carries absolute paths from whichever machine produced it, and
+`db/lib/*.jar` and `db/dist/`, which are third-party binaries and build output.
 
 ---
 
@@ -449,13 +450,34 @@ layout, and none should have to inherit the rules engine.
 make test
 ```
 
-Runs six suites with no network and no server: `libhtttp` grammar including
+Runs nine suites with no network and no server: `libhtttp` grammar including
 injection and boundary cases, the tetrissh handshake and framing, the logging
 pipeline end to end, the rules engine, the control plane's verbs (`test_ctl`
-drives `ctl_dispatch` over socketpairs - no fork, no TCP, no handshake), and
-`libtetrisdb` (table creation, SQL quoting, and a round trip through a real
-`PipeRunner` child; the round-trip cases are skipped when java or the jar is
-missing).
+drives `ctl_dispatch` over socketpairs - no fork, no TCP, no handshake), the
+`.tetrishrc` surface, the `tetrisdb` CLI, the client's half of the attempt
+rule, and `libtetrisauth` and `libtetrisdb`.
+
+### The database tests do not run in CI
+
+Anything needing a live runner - the `tdb_start`/`tdb_submit`/`tdb_stop` path,
+`tdb_wire_response` against real markers, every `tdb_socket_exec`, and
+`test_auth`'s and `test_tetrisdb`'s runner sections - **skips itself unless
+`db/dist/simpledb.jar` exists**, and CI cannot build that jar: `javac` needs
+`zql.jar` and `jline` on its classpath, and those are third-party binaries
+this repository does not carry.
+
+That is a deliberate trade - no binaries in git - and it means **those cases
+are covered on your machine and nowhere else**. Run them before merging
+anything that touches `libtetrisdb` or `libtetrisauth`:
+
+```sh
+ant -f db/build.xml dist
+TETRISH_REQUIRE_RUNNER=1 make test
+```
+
+`TETRISH_REQUIRE_RUNNER=1` turns a skip into a failure, so a jar that is
+present but broken cannot pass quietly. The skips print one line each, so
+`make test` output always says which cases did not run.
 
 Two harnesses sit outside `make test` because they need a live server or a
 terminal: `test_client` (protocol integration, needs a running `tetrisd` and
