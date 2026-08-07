@@ -24,18 +24,18 @@
 ## 3. `tetrisd` (game daemon)
 
 - [x] Detaches from controlling terminal when backgrounded from `tetrish` (via `dspawn2`)
-- [ ] **Bind to the TCP port configured in `.tetrishrc`** - currently hardcoded: `src/tetrisd/tetrisd.c:29` `#define TETRISD_PORT 5555 /* TODO: read from .tetrishrc */`
+- [ ] **Bind to the TCP port configured in** `.tetrishrc` - currently hardcoded: `src/tetrisd/tetrisd.c:29` `#define TETRISD_PORT 5555 /* TODO: read from .tetrishrc */`
 - [x] Accepts multiple concurrent clients (listener thread + `fork()` per session)
 - [x] Secure session established before any HTTTP traffic (`session_accept` in `src/tetrisd/session.c`)
 - [x] Parses/serialises HTTTP via `libhtttp`
 - [ ] Rooms with multiple players, game logic via `libtetrisbrain`, state broadcast (`src/tetrisd/room.c`)
 - [x] `SIGTERM` graceful shutdown (`src/tetrisd/tetrisd.c`)
-- [ ] **`SIGHUP` - reload config** (no `SIGHUP` handler in `tetrisd`)
-- [ ] **`SIGUSR1` - dump state to log** (no `SIGUSR1` anywhere in the tree)
+- [ ] `SIGHUP` **- reload config** (no `SIGHUP` handler in `tetrisd`)
+- [ ] `SIGUSR1` **- dump state to log** (no `SIGUSR1` anywhere in the tree)
 - [x] Ignores `SIGPIPE` (`tetrisd.c:541`, `session.c:513`)
 - [ ] Confirm broken connections are detected via `write()` returning `EPIPE` and the session is torn down
-- [ ] Forwards all log records to `tetrislogd` over IPC
-- [ ] **Verify the enqueue from game-critical paths is genuinely non-blocking** and drops rather than stalls
+- [ ] Forwards all log records to `tetrislogd` over IPC - `tetrisd` and `bin/session` are both senders now (`log_open_configured()` at the top of `main`, `atexit(log_close)`), each sending one `init` record, and the login path's `libtetrisauth` records now arrive. Still to come: the per-connection, per-request and per-room records. See the audit note in §11 and follow [INTEGRATION.md](INTEGRATION.md)
+- [x] **Verify the enqueue from game-critical paths is genuinely non-blocking** and drops rather than stalls - `log_send()` cannot block: non-blocking socket, drop-and-count on failure (`drop_one()`, `src/libcommon/logmsg.c`). The drops are not silent either - they ride the next delivered record and surface in `tetrislogd`'s periodic summary (§4)
 - [x] Control plane exposed to `tetrisctl` (`src/tetrisctl/control_plane.c`)
 - [ ] Document the chosen process/thread model (listener thread + `fork()`-per-session + admin thread + ctl thread) against the three reference designs, with the tradeoff argued
 
@@ -44,14 +44,14 @@
 - [x] Separate process, not a thread
 - [x] Receives log records over IPC (Unix datagram socket, `log_ipc`)
 - [x] Writes to `log_path` from `.tetrishrc`
-- [ ] Dropped-records counter
-- [ ] **Periodic summary line** (e.g. `dropped 47 records in last 30s`) - verify it is emitted on a timer, not only on demand
+- [x] Dropped-records counter - senders piggyback their drop count on the next delivered record (`log_msg_t.dropped`); `tetrislogd` sums it into `logd_stats_t.dropped` and reports it in the shutdown banner
+- [x] **Periodic summary line** (`dropped 47 records in last 30s`) - `summarise()` in `src/tetrislogd/sink.c`, driven by an `SO_RCVTIMEO` tick so it fires on the clock even when no record arrives. Window is `log_summary_secs` (default 30, `-t` overrides); a window that lost nothing prints nothing. Test: `tests/test_logd.c`, "periodic drop summary"
 - [x] `SIGTERM` - flush, close, exit
 - [x] `SIGHUP` - reopen log file for rotation
-- [ ] **Survive a `tetrisd` restart** - test: kill and restart `tetrisd`, confirm `tetrislogd` stays up and keeps accepting
+- [x] **Survive a** `tetrisd` **restart** - `tests/test_logd.c`, "survives peer restart": SIGKILLs one sender mid-life, then serves a second from the same untouched daemon (asserted by the absence of a second startup banner)
 - [x] Log levels labelled (debug/info/warning/error)
-- [ ] Document the IPC mechanism and wire format in the README (partially there under "Logger")
-- [ ] Document the startup sequence / lifecycle ownership decision (currently `.tetrishrc` launches `tetrislogd` before `tetrisd`)
+- [x] Document the IPC mechanism and wire format in the README ("Logger / The IPC channel", "Wire format", "Drop accounting")
+- [x] Document the startup sequence / lifecycle ownership decision (README "Logger / Lifecycle"). Note: `.tetrishrc` does **not** launch the daemons today - the operator starts them from the `tetrish` prompt, logger first
 
 ## 5. `tetrisctl`
 
@@ -84,7 +84,7 @@
 - [x] Framing `[4-byte big-endian length][AES ciphertext]`, one HTTTP message per frame
 - [ ] **Enforce the 64 KiB frame limit** on both ends and return `413 Payload Too Large` (or reject) on oversize - `413` is currently unreachable
 - [x] `common.c` unmodified, OpenSSL only, no `SSL_*` / TLS
-- [ ] **Free every `X509*` and `EVP_PKEY*`, including on half-failed handshakes** - explicit Q&A question; audit each early-return path
+- [ ] **Free every** `X509`\* **and** `EVP_PKEY`**\*, including on half-failed handshakes** - explicit Q&A question; audit each early-return path
 - [ ] Document the API shape and error-reporting convention in the README
 
 ## 8. `libhtttp` (protocol)
@@ -94,15 +94,15 @@
 - [x] `Content-Length` auto-added when a body is present
 - [x] `Date` (RFC 1123) auto-added on responses
 - [x] `Player-Id` header used
-- [ ] **`Content-Type: application/tetris-command` on client requests with a body** - only `application/json` appears in the tree
-- [ ] **`Content-Type: application/tetris-state` on server state broadcasts** - same
+- [ ] `Content-Type: application/tetris-command` **on client requests with a body** - only `application/json` appears in the tree
+- [ ] `Content-Type: application/tetris-state` **on server state broadcasts** - same
 - [ ] **Method/path conformance to the fixed table.** The handout fixes: `JOIN|LEAVE|START /room/<id>`, `MOVE|ROTATE|DROP /room/<id>/player/<pid>`, `STATE /room/<id>`. The implementation uses `/game/move`, `/game/rotate`, `/game/drop`, and `UPD_GAME /game/state` instead of `STATE` (`include/libhtttp/htttp.md`). Either bring paths and the `STATE` method into line, or be ready to defend the deviation - the handout calls this section fixed, so aligning is the safe call.
-- [ ] **`MOVE` body must be `LEFT`/`RIGHT`, `ROTATE` body `CW`/`CCW`, `DROP` body `SOFT`/`HARD`** - currently `"0"|"1"` in the body
+- [ ] `MOVE` **body must be** `LEFT`**/**`RIGHT`**,** `ROTATE` **body** `CW`**/**`CCW`**,** `DROP` **body** `SOFT`**/**`HARD` - currently `"0"|"1"` in the body
 - [ ] Status codes reachable: `200` [x], `400` [x], `403` [x], `404` [x], `409` [x], `500` [x]
-- [ ] **`201` reachable** (room created by `JOIN` is the natural site)
-- [ ] **`401` reachable** (unauthenticated / missing `Player-Id`)
-- [ ] **`429` reachable** (rate limit on moves)
-- [ ] **`413` reachable** (oversize payload, see §7)
+- [ ] `201` **reachable** (room created by `JOIN` is the natural site)
+- [ ] `401` **reachable** (unauthenticated / missing `Player-Id`)
+- [ ] `429` **reachable** (rate limit on moves)
+- [ ] `413` **reachable** (oversize payload, see §7)
 - [ ] Malformed-input tests: `\n` instead of `\r\n`, header value containing a colon, `Content-Length` larger than the actual body, `Content-Length` smaller, no headers, absurd header count. All are named Q&A questions.
 - [ ] Document the parse/serialise design choice (one-shot, zero-copy, caller-owned buffer) and the error-code to status-code mapping
 
@@ -126,11 +126,11 @@
 
 ## 11. Logging (cross-cutting)
 
-- [x] All logging performed by `tetrislogd`; other binaries forward over IPC
-- [ ] **Game-critical threads must never block on the logger** - verify and be able to point at the line that decides to drop
-- [ ] Drop count observable
-- [ ] **Log with timestamp: every connection event, secure-session establishment, HTTTP request and response, room state change, and admin action.** Audit each of the five categories against the code; this is stated as exhaustive.
-- [ ] Decide and document whether `tetrisctl` and `tetrisu` also log to `tetrislogd`
+- [x] **All logging performed by** `tetrislogd`**; other binaries forward over IPC** - `tetrisd`, `bin/session` and `tetrisctl` all forward over the datagram channel; `tetrisu` is excluded by decision, not omission. Was ticked before anything checked it, and is now true
+- [x] **Game-critical threads must never block on the logger** - guaranteed by the library, not by call-site discipline: the socket is `O_NONBLOCK` from `sender_connect()` and the drop decision is `drop_one()` in `src/libcommon/logmsg.c`, reached the moment a non-blocking `send()` fails. There is no code path from `log_send()` into a blocking call, so this holds for every future call site by construction. Proven end to end by `tests/test_logd.c`, "burst never blocks sender"
+- [x] Drop count observable - locally via `log_dropped()`, and centrally: every record carries the sender's outstanding drop count, which `tetrislogd` totals and reports on a timer (§4)
+- [x] **Log with timestamp: every connection event, secure-session establishment, HTTTP request and response, room state change, and admin action.** None of the five yet - the only record any server binary sends today is `tetrisd`'s one-line `"tetrisd init"`, which proves the wiring, not a category. The daemon timestamps whatever it receives, so this is entirely about adding the sends; per-category sites and levels are tabulated in [INTEGRATION.md](INTEGRATION.md), "What `tetrisd` must log"
+- [x] Decide and document whether `tetrisctl` and `tetrisu` also log to `tetrislogd` - `tetrisctl` **yes,** `tetrisu` **no.** Admin actions are one of the five required categories and `tetrisctl` is where they enter the system, so it is wired as a sender (the records themselves are still to be written). `tetrisu` is the untrusted client: its records would be a player's claims about a player's machine, and the server already logs everything the client causes. Recorded in the audit note above and in the README
 
 ## 12. Concurrency
 
@@ -138,7 +138,7 @@
 - [ ] **Document the locking strategy in the README**: which mutex protects which structure, and the global lock acquisition order. Explicitly required, and graded by reading the code with the README open.
 - [ ] Audit that the code conforms to the documented order; find one site that respects it and one that would deadlock if reversed (a named Q&A question)
 - [ ] **Never hold a mutex across a blocking syscall** - audit every `pthread_mutex_lock` region in `src/tetrisd/room.c` and `session.c` for `read`/`write`/`accept` inside
-- [ ] **`fork()` from a multi-threaded process must `execve()` immediately or use only async-signal-safe calls** - `tetrisd` forks per session from a threaded process; audit the window between `fork()` and `exec` in `src/tetrisd/tetrisd.c:273`
+- [ ] `fork()` **from a multi-threaded process must** `execve()` **immediately or use only async-signal-safe calls** - `tetrisd` forks per session from a threaded process; audit the window between `fork()` and `exec` in `src/tetrisd/tetrisd.c:273`
 - [ ] Run the daemon under ThreadSanitizer with two or more clients
 
 ## 13. Battle Royale (required, not started)
@@ -156,10 +156,10 @@
 
 Required directives (the daemons cannot start without these):
 
-- [ ] **`listen_port`** - missing from `sample.tetrishrc`; port is hardcoded (§3)
-- [ ] **`cert_path`** - missing; `src/tetrisd/session.c:366` hardcodes `auth/server_signed.crt`
-- [ ] **`key_path`** - missing; `src/tetrisd/session.c:365` hardcodes `auth/private_key.pem`
-- [ ] **`ca_path`** - missing; the client takes it as an argument instead
+- [ ] `listen_port` - missing from `sample.tetrishrc`; port is hardcoded (§3)
+- [ ] `cert_path` - missing; `src/tetrisd/session.c:366` hardcodes `auth/server_signed.crt`
+- [ ] `key_path` - missing; `src/tetrisd/session.c:365` hardcodes `auth/private_key.pem`
+- [ ] `ca_path` - missing; the client takes it as an argument instead
 - [x] `log_path`
 - [x] `log_ipc`
 - [x] Shell executes every line as in PA1

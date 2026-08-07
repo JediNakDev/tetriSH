@@ -23,6 +23,7 @@
 
 #include "tetrisd/tetrisd.h"
 #include "tetrisd/adminmsg.h"
+#include "tetrisd/logpath.h"
 #include "tetrisd/room.h"
 #include "tetrisctl/control_plane.h"
 
@@ -541,6 +542,14 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
 
     resolve_root();
+
+    /* After resolve_root(), never before: that call is what puts TETRISD_ROOT
+     * in the environment, and the socket path hangs off it. atexit rather than
+     * a close at the end of main, so the error returns below still hand over
+     * this process's drop count. */
+    (void)log_open_configured();
+    atexit(log_close);
+    log_send(LOG_INFO, "tetrisd init");
 
     if (pipe(g_notify) < 0 || pipe(g_ctl_notify) < 0 ||
         pipe(g_quit) < 0 || pipe(g_admin_quit) < 0) {

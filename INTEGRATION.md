@@ -80,7 +80,12 @@ that `log_open` ran and returned 0 before you look anywhere else.
 same record is also mirrored into SimpleDB, the stored copy is cut at 128
 characters (`Type.STRING_LEN`), so put the identifying part first.
 
-**Report drops at exit.**
+**Call `log_close()` before you exit.**
+Besides releasing the socket, it hands `tetrislogd` any drops it has not been
+told about yet. Skip it and your process's last few dropped records go
+uncounted - the one time the count matters most.
+
+**Report drops at exit too, if you like.**
 
 ```c
 unsigned long lost = log_dropped();
@@ -88,8 +93,10 @@ if (lost > 0)
     fprintf(stderr, "myd: %lu log records dropped\n", lost);
 ```
 
-A non-zero count means the log is incomplete, which is worth knowing before
-you trust it while debugging.
+This is the local view, and it is optional: the daemon learns the same numbers
+on its own (every record carries the count of what was lost before it) and
+writes a summary line per interval. A non-zero count means the log is
+incomplete, which is worth knowing before you trust it while debugging.
 
 ## Levels
 
@@ -104,12 +111,58 @@ you trust it while debugging.
 datagram even when it will be discarded. Do not put `log_send` inside a 20 Hz
 inner loop unless you mean it.
 
+## What `tetrisd` must log
+
+Not a suggestion: the brief states these five categories and calls the list
+exhaustive ("Every connection event, secure session establishment, HTTTP
+request and response, room state change, and admin action **must** be logged
+with a timestamp"). The timestamp is not your problem - `tetrislogd` stamps
+every record on arrival. Getting a `log_send` to each of these sites is.
+
+| # | Category                    | Where it belongs                                     | Level   |
+| - | --------------------------- | ---------------------------------------------------- | ------- |
+| 1 | Connection event            | after `accept()` and on session teardown             | `INFO`  |
+| 2 | Secure session established  | after the handshake completes, before the first frame | `INFO`  |
+| 3 | HTTTP request and response  | per message, method + path + status                  | `DEBUG` |
+| 4 | Room state change           | join, leave, start, game over, line clear            | `INFO`  |
+| 5 | Admin action                | every `tetrisctl` command that changes something     | `INFO`  |
+
+Notes that save a round of rework:
+
+- **Category 3 at `DEBUG`, the rest at `INFO`.** Per-message logging is the
+  only one with request-rate volume, and this is exactly what `log_level` is
+  for: an operator turns it down to `info` and keeps the other four.
+- **A failed action is still an event.** A rejected `JOIN` or a refused admin
+  command is worth an `ERROR`/`WARN` record; only logging successes hides the
+  interesting half.
+- **Log after the fact, not before.** "connection from X" belongs after
+  `accept()` returns, so the record describes something that happened.
+- **The forked session worker logs for itself.** `bin/session` is `exec`ed, so
+  it starts with no sender and must call `log_open()` of its own - categories
+  2, 3 and part of 4 are its records, not the parent's.
+
+> **`bin/session` already opens its own sender** (`log_open_configured()` at
+> the top of `main`), which also switched on the ~20 `log_send` calls
+> `libtetrisauth` makes on the login path - until that landed, every one of
+> them was discarded, because a sender with no socket path fails
+> `sender_connect()` with `EINVAL` and counts a drop in a process that never
+> reports its count. A passing build and an empty log. Add your `log_send`
+> calls below that line and they work.
+
+The parent daemon and each session worker both report; `pid` distinguishes
+them in the file, and one datagram per record means their lines never
+interleave.
+
 ## What happens when `tetrislogd` is not running
 
 `log_send` fails, counts a drop, and returns. Your process is unaffected.
 When the daemon comes back, the sender reconnects transparently on its next
 call (that is what `log_send_attempts` controls, default 2 attempts).
 You do not need reconnect logic.
+
+The records lost meanwhile are not forgotten: the first one that gets through
+carries the count with it, so the gap shows up in the daemon's log as
+`dropped N records in last 30s` rather than as silence.
 
 ## Testing your integration
 
