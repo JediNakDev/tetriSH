@@ -13,6 +13,13 @@ log
 
 # Package Files #
 *.jar
+
+# ...but lib/ holds vendored build dependencies, not build output. zql.jar and
+# jline are on javac's classpath (build.xml classpath.base), so a checkout
+# without them cannot compile Parser.java at all - which is how CI failed the
+# moment it started building the jar instead of skipping the database tests.
+# Licences for each are in lib/README; all are free for this use.
+!lib/*.jar
 *.war
 *.nar
 *.ear
