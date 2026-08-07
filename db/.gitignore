@@ -14,12 +14,17 @@ log
 # Package Files #
 *.jar
 
-# ...but lib/ holds vendored build dependencies, not build output. zql.jar and
-# jline are on javac's classpath (build.xml classpath.base), so a checkout
-# without them cannot compile Parser.java at all - which is how CI failed the
-# moment it started building the jar instead of skipping the database tests.
-# Licences for each are in lib/README; all are free for this use.
-!lib/*.jar
+# ...except the two jars javac cannot compile without. zql and jline are on
+# build.xml's classpath.base, so a checkout without them cannot build
+# Parser.java at all - which is how CI failed the moment it started building
+# the jar instead of skipping the database tests.
+#
+# Named individually rather than !lib/*.jar, so nothing else gets vendored by
+# accident. junit, hamcrest and ant-contrib are deliberately NOT here: they are
+# only needed by `ant test`, which nothing in this project runs. Sources and
+# licences for all of them are in lib/README.
+!lib/zql.jar
+!lib/jline-0.9.94.jar
 *.war
 *.nar
 *.ear
