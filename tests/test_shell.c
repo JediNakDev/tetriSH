@@ -42,15 +42,19 @@ static void run(const char *name, int (*fn)(void)) {
 /**
  * Feeds input to a fresh shell and collects its merged stdout and stderr.
  *
- * Called by every case. The child runs in a scratch directory so the shell
- * finds no .tetrishrc and starts no daemons; this exercises the reader alone.
+ * Called by every case, most of them through feed_shell(). The child runs in a
+ * scratch directory, so it sees only the .tetrishrc this function plants
+ * there. `rc` NULL means no file at all, which is what most cases want: the
+ * shell starts no daemons and the REPL is exercised alone.
  *
+ * @param rc     Contents of the scratch .tetrishrc, or NULL for no file.
  * @param input  Written to the shell's stdin, which is then closed.
  * @param out    Filled with the shell's output, NUL-terminated.
  * @param cap    Size of out; output beyond it is discarded.
  * @returns The raw wait() status, or -1 if the harness itself failed.
  */
-static int feed_shell(const char *input, char *out, size_t cap) {
+static int feed_shell_rc(const char *rc, const char *input, char *out,
+                         size_t cap) {
   char cwd[PATH_MAX];
   if (getcwd(cwd, sizeof(cwd)) == NULL)
     return -1;
@@ -59,9 +63,26 @@ static int feed_shell(const char *input, char *out, size_t cap) {
   if (mkdtemp(scratch) == NULL)
     return -1;
 
+  /* Written before the fork, so the child cannot reach fopen() first. */
+  char rc_path[PATH_MAX];
+  snprintf(rc_path, sizeof(rc_path), "%s/.tetrishrc", scratch);
+  if (rc != NULL) {
+    FILE *f = fopen(rc_path, "w");
+    if (f == NULL) {
+      rmdir(scratch);
+      return -1;
+    }
+    fputs(rc, f);
+    fclose(f);
+  }
+
   int to_child[2], from_child[2];
-  if (pipe(to_child) != 0 || pipe(from_child) != 0)
+  if (pipe(to_child) != 0 || pipe(from_child) != 0) {
+    if (rc != NULL)
+      unlink(rc_path);
+    rmdir(scratch);
     return -1;
+  }
 
   pid_t pid = fork();
   if (pid < 0)
@@ -111,8 +132,16 @@ static int feed_shell(const char *input, char *out, size_t cap) {
   int status = 0;
   if (waitpid(pid, &status, 0) != pid)
     status = -1;
+  if (rc != NULL)
+    unlink(rc_path);
   rmdir(scratch);
   return status;
+}
+
+/** Runs a shell with no .tetrishrc at all. Called by every case that does not
+    exercise the rc reader. */
+static int feed_shell(const char *input, char *out, size_t cap) {
+  return feed_shell_rc(NULL, input, out, cap);
 }
 
 /** Builds `fill` repeated `count` times followed by `tail`. Called by the cases
@@ -323,6 +352,63 @@ static int test_recovery_after_refusal(void) {
   return 0;
 }
 
+/* .tetrishrc is shared, so most of its lines belong to other readers. The
+ * shell used to drop every one of them in silence, which made a key nobody
+ * reads indistinguishable from a key that works. */
+static int test_rc_directives(void) {
+  char out[OUT_CAP];
+
+  /* A claimed namespace is not the shell's business: no complaint, and no
+   * attempt to run the line as a command either. */
+  int status = feed_shell_rc("log_level = debug\n"
+                             "db_timeout = 2000\n"
+                             "auth_max_attempts = 5\n"
+                             "ctl_ipc = var/run/tetrisd.ctl\n"
+                             "# a comment\n",
+                             "exit\n", out, sizeof(out));
+  if (survived(status, "directives in claimed namespaces") != 0)
+    return -1;
+  CHECK(strstr(out, "no reader claims") == NULL,
+        "a directive in a claimed namespace was reported as unclaimed");
+  CHECK(strstr(out, "not found") == NULL,
+        "a directive was executed as a command");
+
+  /* ctl_ is claimed one key at a time, not as a namespace: tetrisctl's
+   * rc_load() callback matches ctl_ipc exactly and ignores the rest, so a
+   * misspelling inside it reaches no reader that could report it. */
+  status = feed_shell_rc("ctl_ipcc = var/run/tetrisd.ctl\n", "exit\n", out,
+                         sizeof(out));
+  if (survived(status, "a misspelt ctl_ key") != 0)
+    return -1;
+  CHECK(strstr(out, "no reader claims") != NULL,
+        "a misspelt ctl_ key was absolved by prefix matching");
+  CHECK(strstr(out, "ctl_ipcc") != NULL,
+        "the report did not name the misspelt ctl_ key");
+
+  /* Outside every namespace, nothing downstream will ever mention this key. */
+  status = feed_shell_rc("nonsense_key = 1\n", "exit\n", out, sizeof(out));
+  if (survived(status, "a directive nobody claims") != 0)
+    return -1;
+  CHECK(strstr(out, "no reader claims") != NULL,
+        "an unclaimed directive was dropped in silence");
+  CHECK(strstr(out, "nonsense_key") != NULL,
+        "the report did not name the offending key");
+  CHECK(strstr(out, "not found") == NULL,
+        "an unclaimed directive was executed as a command");
+
+  /* A command containing '=' is still a command. This is the line the
+   * directive check must not swallow: it is how the rc sets a variable. */
+  status = feed_shell_rc("setenv RC_MARKER=present\n", "env\nexit\n", out,
+                         sizeof(out));
+  if (survived(status, "setenv from the rc file") != 0)
+    return -1;
+  CHECK(strstr(out, "RC_MARKER=present") != NULL,
+        "setenv in .tetrishrc was mistaken for a directive");
+  CHECK(strstr(out, "no reader claims") == NULL,
+        "setenv in .tetrishrc was reported as an unclaimed directive");
+  return 0;
+}
+
 int main(void) {
   printf("test_shell\n");
   run("blank and whitespace-only lines", test_blank_input);
@@ -331,6 +417,7 @@ int main(void) {
   run("hostile tokens and missing binaries", test_hostile_tokens);
   run("end of input", test_end_of_input);
   run("recovery after a refused line", test_recovery_after_refusal);
+  run("directives in .tetrishrc", test_rc_directives);
   printf("%d test(s), %d failed\n", tests_run, tests_failed);
   return tests_failed == 0 ? 0 : 1;
 }

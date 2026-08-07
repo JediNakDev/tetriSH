@@ -1,6 +1,8 @@
 #include "tetrish/lib/rc_parser.h"
 #include "tetrish/shell.h"
 
+#include <ctype.h>
+
 static shell_status_t run_builtin(char **cmd) {
   for (int i = 0; i < num_builtin_functions(); i++) {
     if (strcmp(cmd[0], builtin_commands[i]) == 0)
@@ -49,6 +51,63 @@ static void execute_command_line(char *line) {
     run_system_program(args);
 }
 
+/*
+ * Does some reader consume this .tetrishrc key? Called by process_rc_file()
+ * to decide whether an unrunnable line is somebody's business or nobody's.
+ *
+ * The two lists are not the same claim, and collapsing them would hide the
+ * hole this whole check exists to close:
+ *
+ *   A NAMESPACE is claimed when its owner refuses unknown keys inside it, via
+ *   rc_bind()'s owned_prefix - src/tetrislogd/config.c,
+ *   src/libtetrisdb/socket/runner.c, src/libtetrisauth/authconf.c. A typo
+ *   there is already reported, by the reader that owns the spelling.
+ *
+ *   A KEY is claimed one at a time when its reader matches it exactly and
+ *   ignores the rest. tetrisctl's rc_load() callback
+ *   (include/tetrisctl/control_plane.h) reads ctl_ipc and nothing else, so
+ *   "ctl_" as a prefix would silently absolve ctl_ipcc - dropped by tetrisctl
+ *   AND by the shell, which is the exact failure this function prevents.
+ *
+ * A key in neither list is claimed by nobody. It applies nothing, no reader
+ * can name it, and the shell is the only process that reads every line of the
+ * file, so this is the one place it can be reported at all. A key the spec
+ * requires but nothing reads yet - listen_port, cert_path, key_path, ca_path -
+ * is deliberately absent, because "no reader claims it" is exactly the true
+ * statement about it today. Move one here when a reader starts consuming it.
+ */
+static int key_is_claimed(const char *key) {
+  /**< Namespaces whose owner refuses an unknown key inside them. */
+  static const char *const prefixes[] = {"log_", "db_", "auth_"};
+  /**< Keys whose reader matches exactly, so the namespace is not claimed. */
+  static const char *const exact[] = {"ctl_ipc"};
+
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+    if (strncmp(key, prefixes[i], strlen(prefixes[i])) == 0)
+      return 1;
+  }
+  for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++) {
+    if (strcmp(key, exact[i]) == 0)
+      return 1;
+  }
+  return 0;
+}
+
+/** Copies the key out of a directive line ("log_path = x" -> "log_path").
+    Called by process_rc_file() to name the key in its report. A key too long
+    for buf is truncated, which only ever affects how it is spelled back to
+    the operator: a key that long is unclaimed either way. */
+static void directive_key(const char *line, char *buf, size_t cap) {
+  size_t n = 0;
+
+  while (line[n] != '\0' && line[n] != '=' && n + 1 < cap &&
+         !isspace((unsigned char)line[n]))
+    n++;
+
+  memcpy(buf, line, n);
+  buf[n] = '\0';
+}
+
 static void process_rc_file(const char *shell_dir) {
   char rc_path[PATH_MAX];
   snprintf(rc_path, sizeof(rc_path), "%s/.tetrishrc", shell_dir);
@@ -69,6 +128,13 @@ static void process_rc_file(const char *shell_dir) {
     } else if (type == RC_LINE_PATH) {
       if (setenv("PATH", value, 1) != 0)
         perror("setenv PATH");
+    } else if (type == RC_LINE_DIRECTIVE) {
+      char key[64]; /**< Directive key, for the report; longer keys truncate. */
+      directive_key(value, key, sizeof(key));
+      if (!key_is_claimed(key))
+        fprintf(stderr,
+                "tetrish: %s: no reader claims '%s', directive ignored\n",
+                rc_path, key);
     } else {
       execute_command_line((char *)value);
     }

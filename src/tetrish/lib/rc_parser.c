@@ -1,17 +1,12 @@
 /*
  * rc_parser.c
  *
- * Stub implementation. The current code returns RC_LINE_EMPTY for every
- * input, which makes the unit tests in tests/unit/test_rc_parser.c fail.
- * Your task (if you choose to use this helper) is to make the tests pass.
+ * Classifies one line of .tetrishrc for the shell's reader in
+ * src/tetrish/main.c. The behaviour is documented in rc_parser.h; the cases
+ * are covered end to end by tests/test_shell.c, which drives the real binary
+ * over a pipe rather than calling this function directly.
  *
- * The expected behaviour is documented in rc_parser.h. Run:
- *
- *   make unit
- *
- * to see which tests fail, then fix the implementation until they pass.
- *
- * This file is OPTIONAL. See the comment at the top of rc_parser.h.
+ *   make bin/test_shell && ./bin/test_shell
  */
 
 #include "tetrish/lib/rc_parser.h"
@@ -85,8 +80,13 @@ rc_line_type_t classify_rc_line(const char *line, const char **value) {
   }
 
   /* Comments and other readers' directives are not ours to run. */
-  if (*p == '#' || is_directive(p))
+  if (*p == '#')
     return RC_LINE_EMPTY;
+
+  if (is_directive(p)) {
+    *value = p;
+    return RC_LINE_DIRECTIVE;
+  }
 
   *value = p;
   return RC_LINE_COMMAND;

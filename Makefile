@@ -31,10 +31,28 @@ all: dirs rc $(LIBS) $(BINS)
 dirs:
 	@mkdir -p $(BIN_DIR) $(LIB_DIR) var/log var/run
 
-# copied contents from sample.tetrishrc to .tetrishrc, never overwrites.
+# Installs .tetrishrc from sample.tetrishrc, resolving PATH_TO_THIS_PROGRAM to
+# this checkout so the one line that has to be absolute is not hand-edited.
+#
+# Never overwrites. The local file is meant to diverge from the sample - it is
+# gitignored precisely so an operator can run a different set of daemons - so
+# regenerating it over a file somebody wrote is not a repair.
+#
+# Written through a temporary file. A bare `> .tetrishrc` truncates before sed
+# runs, so any failure would leave an empty rc that the [ -f ] guard then
+# treats as installed for good: the shell would start with no PATH line and
+# never be offered a replacement.
+#
+# CURDIR is escaped because it lands in a sed REPLACEMENT, where `&` means the
+# whole match and `|` closes the expression. A checkout path containing a
+# single quote is still not supported, here or anywhere else in this file.
+RC_ROOT := $(subst |,\|,$(subst &,\&,$(subst \,\\,$(CURDIR))))
+
 rc:
-	@[ -f .tetrishrc ] || { cp sample.tetrishrc .tetrishrc && \
-	  echo "installed .tetrishrc from sample.tetrishrc"; }
+	@[ -f .tetrishrc ] || { sed 's|PATH_TO_THIS_PROGRAM|$(RC_ROOT)|g' \
+	  sample.tetrishrc > .tetrishrc.tmp && mv .tetrishrc.tmp .tetrishrc && \
+	  echo "installed .tetrishrc from sample.tetrishrc (PATH -> $(CURDIR))"; } \
+	  || { rm -f .tetrishrc.tmp; exit 1; }
 
 # === Libraries ===
 

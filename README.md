@@ -77,19 +77,27 @@ make all
 
 ### Configure
 
-`.tetrishrc` is not tracked by git, so create it from the sample and set `PATH` to your own checkout:
+`.tetrishrc` is not tracked by git, because its `PATH` line has to name your own checkout.
+`make all` installs one for you, resolving `PATH_TO_THIS_PROGRAM` in the sample to the absolute path of this repo:
 
 ```sh
-cp sample.tetrishrc .tetrishrc
+make rc
 ```
 
-Then edit the first line, replacing `PATH_TO_THIS_PROGRAM` with the absolute path to the repo:
-
-```
-PATH=/absolute/path/to/tetriSH/bin:/usr/bin:/bin
-```
+It never overwrites an existing `.tetrishrc`.
+The local file is meant to diverge from the sample - that is the point of it being gitignored - so edit it freely and delete it if you want a fresh copy.
 
 Spacing around the `=` is free, here and on every other directive: both the shell's classifier and `libcommon`'s `rc_load` trim it.
+
+Directives belong to whichever daemon reads them, and the shell passes over them without running them.
+A key that no reader claims is reported at startup, because nothing downstream will ever mention it:
+
+```
+tetrish: /path/.tetrishrc: no reader claims 'listen_prot', directive ignored
+```
+
+A key counts as claimed when it is inside a namespace whose owner refuses unknown keys (`log_`, `db_`, `auth_`, each validated by `rc_bind`'s `owned_prefix`), or when it is one a reader matches exactly (`ctl_ipc`).
+`ctl_` is deliberately not treated as a namespace: `tetrisctl` reads `ctl_ipc` and ignores everything else, so `ctl_ipcc` would otherwise be dropped by every reader in silence.
 
 ---
 
