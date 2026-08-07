@@ -21,8 +21,28 @@ jobs:
       - name: Build
         run: make all
 
+      # WHAT THIS JOB DOES NOT COVER, DELIBERATELY. See the test-ci target.
+      #
+      # Every runner-gated case in test_db, test_auth and test_tetrisdb skips
+      # itself here, because building db/dist/simpledb.jar needs zql.jar and
+      # jline on javac's classpath and those are not in the repository. They
+      # are third-party binaries, and this project does not commit binaries to
+      # buy test coverage.
+      #
+      # So the tdb_start/tdb_submit/tdb_stop path, tdb_wire_response against
+      # real markers, and every tdb_socket_exec against a live runner are
+      # covered LOCALLY ONLY. Run them before merging anything that touches
+      # libtetrisdb or libtetrisauth:
+      #
+      #     ant -f db/build.xml dist
+      #     TETRISH_REQUIRE_RUNNER=1 make test
+      #
+      # TETRISH_REQUIRE_RUNNER is deliberately NOT set below: with no jar it
+      # would turn every skip into a failure and the job could never pass. The
+      # skips print a line each, so the gap is visible in the log rather than
+      # silent.
       - name: Run tests
-        run: make test
+        run: make test-ci
 
       - name: Build interactive test harnesses
         # ncurses harnesses need a TTY, so they are compile-checked only.

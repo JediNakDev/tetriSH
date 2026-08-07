@@ -1,8 +1,9 @@
 #ifndef TETRISU_SCREENS_H
 #define TETRISU_SCREENS_H
 
-/*
- * screens.h - the lobby UI, everything up to the moment the game starts.
+/**
+ * @file screens.h
+ * @brief The lobby UI, everything up to the moment the game starts.
  *
  * Screens read a Client and call client_* on it. They never touch a socket, so
  * the same code drives the real server and the mock backend.
@@ -31,6 +32,10 @@ typedef enum
     SCR_OK,           /* screen completed normally              */
     SCR_GAME_START,   /* the game is running - hand off to Phase 3 */
     SCR_DISCONNECTED, /* transport died                         */
+    SCR_AUTH_OK,      /* authenticated (LOGIN/REGISTER/GUEST), carry on.
+                       * One value for all three methods (#50): the state
+                       * machine in tetrisu.c does not branch on which one
+                       * got you here. */
 } ScreenResult;
 
 /*
@@ -41,6 +46,18 @@ typedef enum
  */
 ScreenResult screen_connect(Client *c, const char *host, int port,
                             const char *ca_path);
+
+/*
+ * The auth gate: mode choice (LOGIN/REGISTER/GUEST) -> credential form ->
+ * result (#50). Blocking-modal like the rest of this file, EXCEPT that the
+ * wait for a reply is poll-shaped, not a blocking session_recv() - the mock
+ * backend has no fd, only a tick, and a bare blocking call would hang
+ * --mock forever on the mode-choice screen (#62). Called once, right after
+ * screen_connect()/client_mock_init() leave the client CLI_CONNECTED.
+ * Returns SCR_AUTH_OK, SCR_QUIT (user backed out before authenticating) or
+ * SCR_DISCONNECTED.
+ */
+ScreenResult screen_auth(Client *c);
 
 /* Create room / join by id / quit. */
 ScreenResult screen_main_menu(Client *c);

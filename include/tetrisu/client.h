@@ -1,8 +1,9 @@
 #ifndef TETRISU_CLIENT_H
 #define TETRISU_CLIENT_H
 
-/*
- * client.h - everything tetrisu knows, and the only way it talks to a server.
+/**
+ * @file client.h
+ * @brief Everything tetrisu knows, and the only way it talks to a server.
  *
  * The screens render from a Client and call the functions below; they never
  * touch a socket, a frame buffer or libhtttp. That split is what lets the same
@@ -29,6 +30,7 @@
 #include <stdint.h>
 
 #include "libtetrissh/tetrissh.h"
+#include "libcommon/authbudget.h"
 #include "libcommon/gamestate.h"
 #include "libcommon/sessionstate.h"
 
@@ -44,6 +46,21 @@ typedef enum
     CLI_GAME_OVER,
 } ClientPhase;
 
+/* Which of the three libtetrisauth methods a reply is answering, or
+ * AUTH_NONE if none is in flight. Two jobs (#57): it scopes the budget to
+ * auth responses (a 401 answering JOIN would be a server bug, not a bad
+ * password), and it is the bit that tells "409, name taken" from "409,
+ * already authenticated" apart - the status line alone cannot, and the
+ * server sends no body to say. Single-slot: safe only because the auth
+ * screens are modal and never have two auth requests outstanding at once. */
+typedef enum
+{
+    AUTH_NONE = 0,
+    AUTH_LOGIN,
+    AUTH_REGISTER,
+    AUTH_GUEST,
+} AuthMethod;
+
 /* What client_service() folded into the Client on this call. */
 typedef enum
 {
@@ -53,6 +70,15 @@ typedef enum
     CLI_EV_RESULT,     /* the round ended; see last_winner                  */
     CLI_EV_REJECT,     /* the server refused a command; see last_reject     */
     CLI_EV_DISCONNECT, /* transport is dead; the caller must stop           */
+    CLI_EV_AUTH_OK,    /* LOGIN/REGISTER/GUEST succeeded (2xx); see auth_reply */
+    /* A backend answered an in-flight auth request, but has not yet decided
+     * success/failure or counted it. Both net_service() and mock_service()
+     * may return this; client_service() folds it into CLI_EV_AUTH_OK or
+     * CLI_EV_REJECT via fold_auth_reply() before returning, so it NEVER
+     * escapes client_service() and no caller of client_service() ever sees
+     * it (#62) - it exists so the counting/2xx-split logic runs once, shared
+     * by both backends, rather than once per backend. */
+    CLI_EV_AUTH_REPLY,
 } ClientEvent;
 
 typedef struct
@@ -90,6 +116,41 @@ typedef struct
                            * separates "the network is dead" from "the
                            * renderer is slow" without a debugger      */
 
+    /* --- auth, a property of the CONNECTION, not of a screen (#57) ---
+     *
+     * tetrisu is not one connection the way a session process is: one
+     * tetrisu is one USER, and screen_connect()/the reconnect loop (#61)
+     * both call client_connect() more than once in that user's lifetime. A
+     * file-static counter, mirroring the server's shape, would survive a
+     * connection the server has already forgotten. So this lives here, on
+     * Client, and the invariant "no connection implies zero" is enforced on
+     * BOTH edges: client_connect()'s memset zeroes it below, and
+     * client_disconnect() plus the CLI_EV_DISCONNECT arm in client_service()
+     * clear it again on the way out - so a lingering Client never outlives
+     * the connection it counted on. */
+
+    /** This connection's attempt budget: how many refusals counted, and
+     * whether a hangup arriving now would be the cap being spent. The rule is
+     * libcommon/authbudget.h's, shared with the server, so the two cannot
+     * drift. Survives leaving the auth screens and coming back, because the
+     * server does not forget either. */
+    auth_budget_t auth;
+
+    /** Which auth method is awaiting a response, AUTH_NONE if none. net.c is
+     * the only writer, set at send time - there is no correlation on this
+     * wire, so the in-flight method cannot be recovered from last_reject. */
+    AuthMethod auth_pending;
+
+    /** The method the last refusal or success answered, so a screen can still
+     * read it once client_service() has cleared auth_pending. */
+    AuthMethod auth_reply;
+
+    /** Latched true only when the call returning CLI_EV_DISCONNECT finds the
+     * budget armed - i.e. this disconnect is cap exhaustion, not a dead
+     * route. Meaningless once phase != CLI_DISCONNECTED; main()'s reconnect
+     * loop (#61) is the only reader. */
+    bool reconnect_ok;
+
     /* Receive buffer. Lives HERE, not on the stack of client_service():
      * htttp parses zero-copy, so req.body points into this array and must
      * stay valid for as long as the parsed message is used. */
@@ -103,10 +164,9 @@ typedef struct
  *
  * Deliberately NOT SESSION_ERR_IO: libtetrissh returns that for any I/O
  * failure, including a peer that accepts and then closes partway through the
- * handshake - which is exactly what tetrisd does today, because session.c:187
- * still passes a NULL private key. Reusing SESSION_ERR_IO here made the UI
- * report "no route to server" about a server it had just successfully
- * connected to. Kept outside the SESSION_ERR_* range so it cannot collide.
+ * handshake. Reusing SESSION_ERR_IO here made the UI report "no route to
+ * server" about a server it had just successfully connected to. Kept outside
+ * the SESSION_ERR_* range so it cannot collide.
  */
 #define CLIENT_ERR_CONNECT (-100)
 
@@ -136,6 +196,19 @@ int client_move(Client *c, int right);   /* 0 left,  1 right      */
 int client_rotate(Client *c, int right); /* 0 left,  1 right      */
 int client_drop(Client *c, int hard);    /* 0 soft,  1 hard       */
 int client_hold(Client *c);
+
+/* --- auth (client -> server, pre-gate) ----------------------------------- */
+/*
+ * The three libtetrisauth methods (#55, #50). Body is "username\npassword"
+ * for LOGIN/REGISTER, empty for GUEST. Sets auth_pending so client_service()
+ * can fold the reply; returns 0 if the frame was sent (or, in mock mode,
+ * accepted), -1 if it could not be. The reply itself arrives later as
+ * CLI_EV_AUTH_OK or CLI_EV_REJECT from client_service() - poll for it, never
+ * block on it (#62): in mock mode there is no fd to block on at all.
+ */
+int client_login(Client *c, const char *username, const char *password);
+int client_register(Client *c, const char *username, const char *password);
+int client_guest(Client *c);
 
 /* --- receive (server -> client) ----------------------------------------- */
 

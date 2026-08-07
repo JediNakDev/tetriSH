@@ -1,5 +1,6 @@
-/*
- * screens.c - lobby UI: connect, menu, join, wait for start.
+/**
+ * @file screens.c
+ * @brief Lobby UI: connect, menu, join, wait for start.
  *
  * Shape follows BallotBox's src/ballotu/screens.c (tetrisui_input ->
  * tetrisui_progress -> tetrisui_message, menus built from an array of
@@ -110,28 +111,26 @@ ScreenResult screen_connect(Client *c, const char *host, int port,
 
 ScreenResult screen_main_menu(Client *c) {
   for (;;) {
-    const char *items[] = {
-        "Create a new room  (JOIN 0)",
-        "Join a room by id",
-        "Quit",
-    };
-    int sel = tetrisui_menu("tetrisu - lobby", items, 3,
+    const char *items[3];
+    int n = 0;
+    items[n++] = "Create a new room  (JOIN 0)";
+    items[n++] = "Join a room by id";
+    int quit_idx = n;
+    items[n++] = "Quit";
+
+    int sel = tetrisui_menu("tetrisu - lobby", items, n,
                             "Up/Down move  Enter select  q quit");
-    switch (sel) {
-    case 0:
+    if (sel < 0 || sel == quit_idx)
+      return SCR_QUIT;
+    if (sel == 0) {
       if (client_join(c, 0) != 0) {
         say("Join failed", "Could not send JOIN to the server.");
         return SCR_DISCONNECTED;
       }
       return SCR_OK;
-    case 1:
-      return screen_join_room(c) == SCR_OK ? SCR_OK : SCR_BACK;
-    case 2:
-    case -1:
-      return SCR_QUIT;
-    default:
-      break;
     }
+    if (sel == 1)
+      return screen_join_room(c) == SCR_OK ? SCR_OK : SCR_BACK;
   }
 }
 

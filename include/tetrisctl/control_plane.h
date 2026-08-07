@@ -125,7 +125,11 @@ static inline void ctl_socket_path(char *out, size_t out_len)
 
     char configured[PATH_MAX];
     snprintf(configured, sizeof configured, "%s", CTL_SOCK_DEFAULT);
-    rc_load(rc_file, ctl_rc_directive, configured);
+    if (rc_load(rc_file, ctl_rc_directive, configured) < 0)
+        configured[0] = '\0';
+
+    if (configured[0] == '\0')
+        snprintf(configured, sizeof configured, "%s", CTL_SOCK_DEFAULT);
 
     if (configured[0] == '/')
         snprintf(out, out_len, "%s", configured);

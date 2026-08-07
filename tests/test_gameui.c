@@ -7,7 +7,7 @@
  *
  * Build (links only the renderer + the brain + ncurses, no tetrissh/htttp):
  *   gcc -Wall -Wextra -Iinclude tests/test_gameui.c src/tetrisu/render.c \
- *       src/libtetrisbrain/*.c -lncurses -o bin/test_gameui
+ *       src/libtetrisbrain/[all].c -lncurses -o bin/test_gameui
  * Run:
  *   ./bin/test_gameui     (a/d or arrows move, z/up rotate, s/down soft,
  *                          space hard drop, c hold, q quit)
