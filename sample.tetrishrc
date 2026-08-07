@@ -34,10 +34,4 @@ log_db_jar   = db/dist/simpledb.jar
 log_db_java  = java
 log_db_queue = 256
 
-# startup order: logging first, database provisioning synchronously, then the
-# game daemon. dspawn2 preserves this file's working-directory convention.
-dspawn2 tetrislogd
-tetrisdb start
-dspawn2 tetrisd
-
 clear

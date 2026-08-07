@@ -1,7 +1,7 @@
 #include "tetrish/lib/rc_parser.h"
 #include "tetrish/shell.h"
 
-static int run_builtin(char **cmd) {
+static shell_status_t run_builtin(char **cmd) {
   for (int i = 0; i < num_builtin_functions(); i++) {
     if (strcmp(cmd[0], builtin_commands[i]) == 0)
       return (*builtin_command_func[i])(cmd);
@@ -34,10 +34,10 @@ static void execute_command_line(char *line) {
   char *args[MAX_ARGS];
   int n = 0;
 
-  char *token = strtok(line, " \t\r\n");
+  char *token = strtok(line, SHELL_DELIMS);
   while (token != NULL && n < MAX_ARGS - 1) {
     args[n++] = token;
-    token = strtok(NULL, " \t\r\n");
+    token = strtok(NULL, SHELL_DELIMS);
   }
   args[n] = NULL;
 
@@ -107,12 +107,17 @@ int main(void) {
     cmd[0] = NULL;
 
     type_prompt();
-    read_command(cmd);
+
+    // Ctrl-D at the prompt ends the session, the same as `exit`.
+    if (read_command(cmd) == SHELL_EOF) {
+      printf("\n");
+      break;
+    }
 
     if (cmd[0] == NULL)
       continue;
 
-    int builtin_result = run_builtin(cmd);
+    shell_status_t builtin_result = run_builtin(cmd);
     if (builtin_result == SHELL_INVALID_CMD)
       run_system_program(cmd);
 

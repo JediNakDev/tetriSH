@@ -46,17 +46,6 @@ static int write_fixture(char *path, size_t cap, const char *text) {
   return n == (ssize_t)len ? 0 : -1;
 }
 
-static int slurp(const char *path, char *buf, size_t cap) {
-  FILE *file = fopen(path, "r");
-  if (file == NULL)
-    return -1;
-  size_t n = fread(buf, 1, cap - 1, file);
-  int failed = ferror(file);
-  fclose(file);
-  buf[n] = '\0';
-  return failed ? -1 : 0;
-}
-
 static int test_db_table_and_defaults(void) {
   static const char *const expected[] = {
       "db_dir", "db_ipc", "db_sessions", "db_jar", "db_java", "db_timeout",
@@ -237,17 +226,6 @@ static int test_sample_matches_exported_surface(void) {
   logd_opts_default(&log);
   CHECK(logd_load_rc("sample.tetrishrc", &log) == applied,
         "sample has an invalid log_ value");
-
-  char text[8192];
-  CHECK(slurp("sample.tetrishrc", text, sizeof(text)) == 0,
-        "read sample commands");
-  const char *logd = strstr(text, "\ndspawn2 tetrislogd\n");
-  const char *db_start = strstr(text, "\ntetrisdb start\n");
-  const char *tetrisd = strstr(text, "\ndspawn2 tetrisd\n");
-  CHECK(logd != NULL && db_start != NULL && tetrisd != NULL,
-        "sample startup commands are incomplete");
-  CHECK(logd < db_start && db_start < tetrisd,
-        "sample startup commands are out of order");
   return 0;
 }
 

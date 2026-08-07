@@ -141,6 +141,9 @@ $(BIN_DIR)/test_board: tests/test_board.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
 $(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
+$(BIN_DIR)/test_shell: tests/test_shell.c tetrish $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_shell.c -o $@
+
 $(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/room.c $(LIB_DIR)/libhtttp.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp
 
@@ -172,9 +175,10 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authcount \
-      $(BIN_DIR)/tetrislogd
+      $(BIN_DIR)/test_shell $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
+	./$(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_session
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd
@@ -212,9 +216,10 @@ test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_authcount \
-      $(BIN_DIR)/tetrislogd
+      $(BIN_DIR)/test_shell $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
+	./$(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_session
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd

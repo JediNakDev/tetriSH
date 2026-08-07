@@ -19,8 +19,7 @@
 - [x] Builtins: `cd`, `help`, `exit`, `usage`, `env`, `setenv`, `unsetenv`
 - [x] `.tetrishrc` executed on startup
 - [x] Background spawning/tracking: `sys`, `dspawn`, `dcheck` (`src/tetrish/system_programs/`)
-- [ ] Fuzz the REPL with bad input (empty line, only spaces, 4KB line, unmatched quotes, `&` alone, missing binary) and confirm no crash
-- [ ] Document the `tetrish`-specific builtins actually added (`dspawn2`, `ld`, `ldr`, `find`, `backup`, `tetrisdb`) in the README as an open-design decision
+- [x] Fuzz the REPL with bad input (empty line, only spaces, 4KB line, unmatched quotes, `&` alone, missing binary) and confirm no crash (`tests/test_shell.c`, in `make test` and `make test-ci`)
 
 ## 3. `tetrisd` (game daemon)
 
@@ -29,13 +28,13 @@
 - [x] Accepts multiple concurrent clients (listener thread + `fork()` per session)
 - [x] Secure session established before any HTTTP traffic (`session_accept` in `src/tetrisd/session.c`)
 - [x] Parses/serialises HTTTP via `libhtttp`
-- [~] Rooms with multiple players, game logic via `libtetrisbrain`, state broadcast (`src/tetrisd/room.c`)
+- [ ] Rooms with multiple players, game logic via `libtetrisbrain`, state broadcast (`src/tetrisd/room.c`)
 - [x] `SIGTERM` graceful shutdown (`src/tetrisd/tetrisd.c`)
 - [ ] **`SIGHUP` - reload config** (no `SIGHUP` handler in `tetrisd`)
 - [ ] **`SIGUSR1` - dump state to log** (no `SIGUSR1` anywhere in the tree)
 - [x] Ignores `SIGPIPE` (`tetrisd.c:541`, `session.c:513`)
 - [ ] Confirm broken connections are detected via `write()` returning `EPIPE` and the session is torn down
-- [~] Forwards all log records to `tetrislogd` over IPC
+- [ ] Forwards all log records to `tetrislogd` over IPC
 - [ ] **Verify the enqueue from game-critical paths is genuinely non-blocking** and drops rather than stalls
 - [x] Control plane exposed to `tetrisctl` (`src/tetrisctl/control_plane.c`)
 - [ ] Document the chosen process/thread model (listener thread + `fork()`-per-session + admin thread + ctl thread) against the three reference designs, with the tradeoff argued
@@ -45,7 +44,7 @@
 - [x] Separate process, not a thread
 - [x] Receives log records over IPC (Unix datagram socket, `log_ipc`)
 - [x] Writes to `log_path` from `.tetrishrc`
-- [~] Dropped-records counter
+- [ ] Dropped-records counter
 - [ ] **Periodic summary line** (e.g. `dropped 47 records in last 30s`) - verify it is emitted on a timer, not only on demand
 - [x] `SIGTERM` - flush, close, exit
 - [x] `SIGHUP` - reopen log file for rotation
@@ -70,7 +69,7 @@
 - [x] Sends HTTTP requests for game actions
 - [x] Receives and renders server-pushed state frames
 - [x] Non-blocking keyboard input interleaved with network reads
-- [~] Exits cleanly on `q` or `SIGINT` - verify terminal mode is always restored, including on `SIGINT` mid-render
+- [ ] Exits cleanly on `q` or `SIGINT` - verify terminal mode is always restored, including on `SIGINT` mid-render
 - [x] Renders the board in the terminal (`src/tetrisu/render.c`)
 - [ ] Document the rendering technique and full key bindings in the README
 
@@ -99,7 +98,7 @@
 - [ ] **`Content-Type: application/tetris-state` on server state broadcasts** - same
 - [ ] **Method/path conformance to the fixed table.** The handout fixes: `JOIN|LEAVE|START /room/<id>`, `MOVE|ROTATE|DROP /room/<id>/player/<pid>`, `STATE /room/<id>`. The implementation uses `/game/move`, `/game/rotate`, `/game/drop`, and `UPD_GAME /game/state` instead of `STATE` (`include/libhtttp/htttp.md`). Either bring paths and the `STATE` method into line, or be ready to defend the deviation - the handout calls this section fixed, so aligning is the safe call.
 - [ ] **`MOVE` body must be `LEFT`/`RIGHT`, `ROTATE` body `CW`/`CCW`, `DROP` body `SOFT`/`HARD`** - currently `"0"|"1"` in the body
-- [~] Status codes reachable: `200` [x], `400` [x], `403` [x], `404` [x], `409` [x], `500` [x]
+- [ ] Status codes reachable: `200` [x], `400` [x], `403` [x], `404` [x], `409` [x], `500` [x]
 - [ ] **`201` reachable** (room created by `JOIN` is the natural site)
 - [ ] **`401` reachable** (unauthenticated / missing `Player-Id`)
 - [ ] **`429` reachable** (rate limit on moves)
@@ -123,13 +122,13 @@
 - [x] Real local-only IPC, not the public TCP socket, not function calls
 - [ ] Availability under listener congestion demonstrated (see §5)
 - [x] Socket path lives in `.tetrishrc` (`ctl_ipc`)
-- [~] Wire format documented in the README ("Control plane / Wire format")
+- [ ] Wire format documented in the README ("Control plane / Wire format")
 
 ## 11. Logging (cross-cutting)
 
 - [x] All logging performed by `tetrislogd`; other binaries forward over IPC
 - [ ] **Game-critical threads must never block on the logger** - verify and be able to point at the line that decides to drop
-- [~] Drop count observable
+- [ ] Drop count observable
 - [ ] **Log with timestamp: every connection event, secure-session establishment, HTTTP request and response, room state change, and admin action.** Audit each of the five categories against the code; this is stated as exhaustive.
 - [ ] Decide and document whether `tetrisctl` and `tetrisu` also log to `tetrislogd`
 
