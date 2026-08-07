@@ -5,6 +5,7 @@ log_path  = var/log/tetrisd.log
 log_ipc   = var/run/tetrislogd.sock
 log_level = debug
 log_send_attempts = 2
+log_summary_secs = 30
 
 # control plane (read by bin/tetrisd and bin/tetrisctl)
 # Relative paths use the working directory preserved by dspawn2.

@@ -27,6 +27,7 @@ typedef struct {
     char        log_path[PATH_MAX];    /* log file, or "-" for stdout */
     log_level_t min_level;             /* records ranking below this are dropped */
     int         echo;                  /* also mirror each record to stderr */
+    int         summary_secs;
 
     /* Mirroring into SimpleDB. Off by default: the file sink is the source
      * of truth and must keep working on a machine with no JVM, so the
@@ -50,7 +51,8 @@ void logd_opts_default(logd_opts_t *opts);
  * "default, unless the rc file says otherwise".
  *
  * Recognised directives: log_ipc (socket path), log_path (log file path),
- * log_level (minimum severity: debug|info|warn|error), log_db (on|off),
+ * log_level (minimum severity: debug|info|warn|error), log_summary_secs
+ * (drop-summary window in seconds, 0 to disable), log_db (on|off),
  * log_db_dir (directory holding catalog.txt and log.dat), log_db_jar
  * (simpledb.jar), log_db_java (java binary), log_db_queue (pending
  * statements before records are dropped). Every other line -
@@ -72,6 +74,7 @@ typedef struct {
     unsigned long filtered;  /* dropped by min_level */
     unsigned long malformed; /* wrong datagram size, or unknown level */
     unsigned long truncated; /* msg was not NUL-terminated by the sender */
+    unsigned long dropped;
     unsigned long db_dropped;/* records the database queue could not take */
     unsigned long db_errors; /* INSERTs SimpleDB rejected */
 } logd_stats_t;
@@ -80,6 +83,11 @@ typedef struct {
  * Bind the socket, open the log file, and serve until logd_stop() is called
  * (from a signal handler) or an unrecoverable error occurs. The socket file is
  * removed on the way out.
+ *
+ * The loop wakes at least once a second even with no traffic, which is what
+ * lets it emit a drop summary on schedule rather than only when the next
+ * record happens to arrive - a channel that is dropping everything would
+ * otherwise stay silent exactly when the summary matters most.
  *
  * Returns 0 on a clean shutdown, -1 if setup failed. Statistics are written to
  * *stats (if non-NULL) whether or not the run succeeded.

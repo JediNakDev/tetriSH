@@ -7,6 +7,10 @@
  * flush after every record means a crash loses at most the record in flight.
  * Concurrency would buy nothing - the bottleneck is the disk, and datagram
  * delivery is already serialised by the socket's receive queue.
+ *
+ * The one thing the loop owes the outside world on a schedule rather than on
+ * arrival is the drop summary, and it gets that from a receive timeout rather
+ * than from a second thread. See summarise().
  */
 
 #include "tetrislogd/tetrislogd.h"
@@ -22,6 +26,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -31,6 +36,17 @@
  * mid-fsync, so ask for far more than the default. Advisory: the kernel may
  * clamp it, and failure is not fatal. */
 #define LOGD_RCVBUF (256 * 1024)
+
+/* How long recvfrom() waits before returning EAGAIN so the loop can look at
+ * the clock. One second is short enough that a summary lands within a second
+ * of its deadline and long enough that an idle daemon is invisible in top. */
+#define LOGD_TICK_SECS 1
+
+/* Largest drop count one record may claim (see serve_one). A sender spinning
+ * against a stopped daemon loses tens of thousands in a fraction of a second,
+ * so the bound has to be generous; 16M is far past any real burst and far
+ * short of the 4-billion values a corrupt field produces. */
+#define LOGD_DROP_CLAIM_MAX (1u << 24)
 
 /* Set by signal handlers, read by the loop. sig_atomic_t is the only type the
  * standard lets a handler touch here. */
@@ -82,6 +98,15 @@ static int sink_bind(const char *path) {
 
   int bufsz = LOGD_RCVBUF;
   (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof(bufsz));
+
+  /* Turn the blocking recvfrom() into a ticking one. This is the daemon's
+   * whole timer mechanism: no thread, no timerfd (Linux-only), no kqueue
+   * (BSD-only) - the one call the loop already blocks in simply returns
+   * EAGAIN when nothing arrived, and the loop gets a chance to act on time.
+   * Advisory, like SO_RCVBUF: a kernel that refuses it costs punctual
+   * summaries on an idle socket, not correctness. */
+  struct timeval tick = {LOGD_TICK_SECS, 0};
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tick, sizeof(tick));
 
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
@@ -147,6 +172,15 @@ static void sanitise(char *s) {
     if (c < 0x20 || c == 0x7f)
       *s = '.';
   }
+}
+
+/* Level name with its column padding removed ("INFO " -> "INFO"). For the
+ * places a level appears inside a sentence or a database row rather than in
+ * the file's level column, where the padding reads as a stray double space. */
+static void level_word(log_level_t level, char *buf, size_t cap) {
+  snprintf(buf, cap, "%s", log_level_str(level));
+  for (size_t i = strlen(buf); i > 0 && buf[i - 1] == ' '; i--)
+    buf[i - 1] = '\0';
 }
 
 /* === The database mirror ===
@@ -252,9 +286,7 @@ static void mirror_write(logd_mirror_t *mirror, const log_msg_t *m,
   /* Level names are fixed-width for the file's columns ("INFO "); the
    * database wants the bare word. */
   char status[16];
-  snprintf(status, sizeof(status), "%s", log_level_str(m->level));
-  for (size_t i = strlen(status); i > 0 && status[i - 1] == ' '; i--)
-    status[i - 1] = '\0';
+  level_word(m->level, status, sizeof(status));
 
   char text[LOGD_DB_STRING_MAX + 1];
   snprintf(text, sizeof(text), "%s", m->msg);
@@ -333,8 +365,12 @@ static int emit_self(FILE *log, const logd_opts_t *opts, logd_mirror_t *mirror,
  * Handle at most one datagram. flags is 0 to wait for one, or MSG_DONTWAIT to
  * take one only if it is already queued.
  *
- * Returns 1 if a datagram was consumed, 0 if none was (queue empty, or a
- * signal interrupted the wait), -1 if the log file can no longer be written.
+ * Waiting is bounded either way: the socket carries SO_RCVTIMEO, so a wait of
+ * flags=0 gives up after LOGD_TICK_SECS and hands the loop back its turn.
+ *
+ * Returns 1 if a datagram was consumed, 0 if none was (queue empty, the wait
+ * timed out, or a signal interrupted it), -1 if the log file can no longer be
+ * written.
  */
 static int serve_one(int fd, FILE *log, const logd_opts_t *opts,
                      logd_mirror_t *mirror, logd_stats_t *st, int flags) {
@@ -361,6 +397,21 @@ static int serve_one(int fd, FILE *log, const logd_opts_t *opts,
     return 1;
   }
 
+  /* Collect the piggybacked drop report before anything can discard this
+   * record. A record filtered out by min_level still carries an accurate
+   * count of what the channel lost, and losing that count to a filter would
+   * make a quiet log look healthy.
+   *
+   * The claim is sender-supplied like everything else here, so it is bounded
+   * before it is believed: an implausible one is ignored and counted, the
+   * same treatment an out-of-range level gets below. Without this a single
+   * garbage datagram - version skew, a wild write, a hostile local process -
+   * adds billions to the number an operator uses to judge the log. */
+  if (buf.m.dropped > LOGD_DROP_CLAIM_MAX)
+    st->malformed++;
+  else
+    st->dropped += buf.m.dropped;
+
   /* The sender promised a NUL-terminated msg. Enforce it here rather than
    * trusting it: everything downstream treats msg as a C string. */
   if (memchr(buf.m.msg, '\0', sizeof(buf.m.msg)) == NULL) {
@@ -382,13 +433,64 @@ static int serve_one(int fd, FILE *log, const logd_opts_t *opts,
   return 1;
 }
 
+/* === The drop summary ===
+ *
+ * Senders never block on us, so an overwhelmed channel loses records instead
+ * of stalling a game tick. That trade is only defensible if the loss is
+ * visible, which is what this is: one line per window, on a timer, saying how
+ * much the window lost. Nobody has to ask.
+ */
+
+/* Where the current window started and what the total was then. Owned by
+ * logd_run(), which is the only caller. */
+typedef struct {
+  time_t opened;         /**< Start of the current window. */
+  unsigned long at_open; /**< stats.dropped when the window opened. */
+} logd_window_t;
+
+/*
+ * Close the window if it is due and open the next one, writing a line only
+ * when records were actually lost.
+ *
+ * Silence in a healthy window is the point: a summary every 30s reading zero
+ * is noise that trains an operator to skip the line that finally reads 47.
+ * Returns 0, or -1 if the log file went bad.
+ */
+static int summarise(FILE *log, const logd_opts_t *opts, logd_mirror_t *mirror,
+                     const logd_stats_t *st, logd_window_t *w, time_t now) {
+  if (opts->summary_secs <= 0)
+    return 0;
+  /* Signed difference, so a clock stepped backwards (NTP, an operator with
+   * date(1)) merely delays one summary instead of wrapping into a wait of
+   * decades. */
+  if (now - w->opened < (time_t)opts->summary_secs) {
+    if (now < w->opened)
+      w->opened = now; /* clock went backwards: restart the window */
+    return 0;
+  }
+
+  unsigned long lost = st->dropped - w->at_open;
+  int elapsed = (int)(now - w->opened);
+  w->opened = now;
+  w->at_open = st->dropped;
+
+  if (lost == 0)
+    return 0;
+
+  char line[LOG_MSG_MAX];
+  snprintf(line, sizeof(line), "dropped %lu records in last %ds", lost,
+           elapsed);
+  return emit_self(log, opts, mirror, LOG_WARN, line);
+}
+
 /* Upper bound on the shutdown drain, so a sender flooding the socket cannot
  * keep a terminating daemon alive indefinitely. */
 #define LOGD_DRAIN_MAX 100000
 
 int logd_run(const logd_opts_t *opts, logd_stats_t *stats) {
-  logd_stats_t local = {0, 0, 0, 0, 0, 0};
+  logd_stats_t local = {0};
   logd_mirror_t mirror;
+  logd_window_t window;
   int rc = -1;
 
   if (stats != NULL)
@@ -410,11 +512,16 @@ int logd_run(const logd_opts_t *opts, logd_stats_t *stats) {
   mirror_open(&mirror, opts);
 
   char banner[LOG_MSG_MAX];
+  char level[16];
+  level_word(opts->min_level, level, sizeof(level));
   snprintf(banner, sizeof(banner),
-           "tetrislogd started: socket=%s level>=%s db=%s", opts->socket_path,
-           log_level_str(opts->min_level),
+           "tetrislogd started: socket=%s level>=%s summary=%ds db=%s",
+           opts->socket_path, level, opts->summary_secs,
            mirror.db != NULL ? opts->db.dir : "off");
   emit_self(log, opts, &mirror, LOG_INFO, banner);
+
+  window.opened = time(NULL);
+  window.at_open = 0;
 
   while (!g_stop) {
     if (g_reopen) {
@@ -431,6 +538,13 @@ int logd_run(const logd_opts_t *opts, logd_stats_t *stats) {
     }
 
     if (serve_one(fd, log, opts, &mirror, &local, 0) < 0)
+      goto out;
+
+    /* After the record, not before: a datagram that just reported drops is
+     * counted in the window it arrived in. serve_one() returns on its own
+     * every LOGD_TICK_SECS even with no traffic, so this runs on schedule
+     * whether or not anyone is still able to reach us. */
+    if (summarise(log, opts, &mirror, &local, &window, time(NULL)) < 0)
       goto out;
   }
 
@@ -454,11 +568,14 @@ out:
   local.db_dropped = tdb_dropped(mirror.db);
   local.db_errors = tdb_errors(mirror.db);
 
+  /* dropped is the lifetime total, which subsumes whatever the window still
+   * open at shutdown would have reported - so the final partial window needs
+   * no summary line of its own. */
   snprintf(banner, sizeof(banner),
            "tetrislogd stopping: received=%lu filtered=%lu malformed=%lu "
-           "truncated=%lu db_dropped=%lu db_errors=%lu",
+           "truncated=%lu dropped=%lu db_dropped=%lu db_errors=%lu",
            local.received, local.filtered, local.malformed, local.truncated,
-           local.db_dropped, local.db_errors);
+           local.dropped, local.db_dropped, local.db_errors);
   emit_self(log, opts, &mirror, LOG_INFO, banner);
 
   /* Drains the queue and closes the child's stdin, which is what makes

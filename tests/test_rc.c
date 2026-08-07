@@ -124,8 +124,9 @@ static int test_auth_table_and_valid_file(void) {
 
 static int test_log_table_defaults_and_valid_file(void) {
   static const char *const expected[] = {
-      "log_path", "log_ipc", "log_level", "log_send_attempts", "log_db",
-      "log_db_dir", "log_db_jar", "log_db_java", "log_db_queue", NULL,
+      "log_path",   "log_ipc",    "log_level",   "log_send_attempts",
+      "log_summary_secs", "log_db", "log_db_dir", "log_db_jar",
+      "log_db_java", "log_db_queue", NULL,
   };
 
   size_t i = 0;
@@ -142,6 +143,7 @@ static int test_log_table_defaults_and_valid_file(void) {
   CHECK(strcmp(opts.socket_path, "var/run/tetrislogd.sock") == 0,
         "log_ipc default");
   CHECK(opts.min_level == LOG_DEBUG, "log_level default");
+  CHECK(opts.summary_secs == 30, "log_summary_secs default");
   CHECK(opts.db_enable == 0, "log_db default");
   CHECK(strcmp(opts.db.dir, "var/db_log") == 0, "log_db_dir default");
   CHECK(opts.db.queue_cap == 256, "log_db_queue default");
@@ -152,6 +154,7 @@ static int test_log_table_defaults_and_valid_file(void) {
                       "log_ipc = run/log.sock\n"
                       "log_level = error\n"
                       "log_send_attempts = 1000\n"
+                      "log_summary_secs = 3600\n"
                       "log_db = yes\n"
                       "log_db_dir = logs\n"
                       "log_db_jar = simpledb.jar\n"
@@ -162,20 +165,28 @@ static int test_log_table_defaults_and_valid_file(void) {
   int applied = logd_load_rc(path, &opts);
   unlink(path);
 
-  CHECK(applied == 10, "log loader directive count");
+  CHECK(applied == 11, "log loader directive count");
   CHECK(strcmp(opts.log_path, "-") == 0, "log_path overlay");
   CHECK(strcmp(opts.socket_path, "run/log.sock") == 0, "log_ipc overlay");
   CHECK(opts.min_level == LOG_ERROR, "log_level overlay");
+  CHECK(opts.summary_secs == 3600, "log_summary_secs upper bound");
   CHECK(opts.db_enable == 1, "log_db overlay");
   CHECK(strcmp(opts.db.dir, "logs") == 0, "log_db_dir overlay");
   CHECK(opts.db.queue_cap == 1, "log_db_queue lower bound");
   return 0;
 }
 
+/* One counter per key of each owned namespace, plus the catch-all. Sized with
+ * slack rather than exactly: these arrays used to end at the last key, so
+ * adding one made count_sample_key() write off the end of log[] and into
+ * unknown_owned, failing a test that names a completely different problem.
+ * The bound is asserted below rather than trusted. */
+#define SAMPLE_KEYS_MAX 32
+
 typedef struct {
-  int db[6];
-  int auth[3];
-  int log[9];
+  int db[SAMPLE_KEYS_MAX];
+  int auth[SAMPLE_KEYS_MAX];
+  int log[SAMPLE_KEYS_MAX];
   int unknown_owned;
 } sample_keys_t;
 
@@ -184,6 +195,14 @@ static int find_key(const char *const *table, const char *key) {
     if (strcmp(table[i], key) == 0)
       return i;
   return -1;
+}
+
+/** Number of keys in a NULL-terminated table. */
+static int table_len(const char *const *table) {
+  int n = 0;
+  while (table[n] != NULL)
+    n++;
+  return n;
 }
 
 static void count_sample_key(const char *key, const char *value, void *ctx) {
@@ -205,6 +224,14 @@ static void count_sample_key(const char *key, const char *value, void *ctx) {
 
 static int test_sample_matches_exported_surface(void) {
   sample_keys_t keys = {0};
+
+  /* Before counting anything: a table that outgrew its counter array would
+   * otherwise corrupt the next field and fail somewhere misleading. */
+  CHECK(table_len(tdb_rc_keys) <= SAMPLE_KEYS_MAX &&
+            table_len(tauth_rc_keys) <= SAMPLE_KEYS_MAX &&
+            table_len(logd_rc_keys) <= SAMPLE_KEYS_MAX,
+        "a key table outgrew SAMPLE_KEYS_MAX");
+
   int applied = rc_load("sample.tetrishrc", count_sample_key, &keys);
   CHECK(applied >= 0, "sample.tetrishrc is readable");
   CHECK(keys.unknown_owned == 0, "sample has an unknown owned key");
@@ -276,6 +303,8 @@ static int test_invalid_values_and_unknown_owned_keys(void) {
       "log_path =\n",          "log_ipc =\n",
       "log_level = verbose\n", "log_send_attempts = 0\n",
       "log_send_attempts = 1001\n",
+      "log_summary_secs = -1\n", "log_summary_secs = 3601\n",
+      "log_summary_secs = 30s\n",
       "log_db = maybe\n",      "log_db_dir =\n",
       "log_db_jar =\n",        "log_db_java =\n",
       "log_db_queue = 0\n",    "log_db_queue = 12records\n",

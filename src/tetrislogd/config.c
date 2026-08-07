@@ -9,8 +9,8 @@
 
 #include <errno.h>
 #include <limits.h>
-#include <stdio.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -20,9 +20,14 @@
 #define DEFAULT_LOG_PATH "var/log/tetrisd.log"
 #define DEFAULT_DB_DIR "var/db_log"
 
+#define DEFAULT_SUMMARY_SECS 30
+
+#define MAX_SUMMARY_SECS 3600
+
 const char *const logd_rc_keys[] = {
-    "log_path", "log_ipc", "log_level", "log_send_attempts", "log_db",
-    "log_db_dir", "log_db_jar", "log_db_java", "log_db_queue", NULL,
+    "log_path",         "log_ipc",      "log_level",  "log_send_attempts",
+    "log_summary_secs", "log_db",       "log_db_dir", "log_db_jar",
+    "log_db_java",      "log_db_queue", NULL,
 };
 
 /* log_level's spelling is tetrislogd's own, so it comes through RC_CUSTOM
@@ -56,6 +61,11 @@ static const rc_key_t LOG_KEYS[] = {
      .lo = 1,
      .hi = 1000,
      .check_only = true},
+    {.key = "log_summary_secs",
+     .type = RC_INT,
+     .off = offsetof(logd_opts_t, summary_secs),
+     .lo = 0,
+     .hi = MAX_SUMMARY_SECS},
     {.key = "log_db", .type = RC_BOOL, .off = offsetof(logd_opts_t, db_enable)},
     {.key = "log_db_dir",
      .type = RC_STR,
@@ -82,6 +92,7 @@ void logd_opts_default(logd_opts_t *opts) {
   snprintf(opts->log_path, sizeof(opts->log_path), "%s", DEFAULT_LOG_PATH);
   opts->min_level = LOG_DEBUG;
   opts->echo = 0;
+  opts->summary_secs = DEFAULT_SUMMARY_SECS;
   opts->db_enable = 0;
   tdb_opts_default(&opts->db);
   snprintf(opts->db.dir, sizeof(opts->db.dir), "%s", DEFAULT_DB_DIR);

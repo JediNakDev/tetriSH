@@ -16,7 +16,7 @@
  * default, then .tetrishrc, then the matching command-line flag. Each layer
  * only overrides what the one below it set.
  *
- * Usage: tetrislogd [-s socket] [-f logfile] [-l level] [-e] [-h]
+ * Usage: tetrislogd [-s socket] [-f logfile] [-l level] [-e] [-t secs] [-h]
  */
 
 #include "tetrislogd/tetrislogd.h"
@@ -26,6 +26,7 @@
 #include <signal.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -63,7 +64,7 @@ static void usage(FILE *out, const char *argv0) {
   logd_opts_default(&defaults);
 
   fprintf(out,
-          "usage: %s [-s socket] [-f logfile] [-l level] [-e]"
+          "usage: %s [-s socket] [-f logfile] [-l level] [-e] [-t secs]"
           " [-d dbdir] [-D jar]\n"
           "  -s socket   Unix datagram socket to bind (default %s)\n"
           "  -f logfile  file to append records to, '-' for stdout"
@@ -71,13 +72,15 @@ static void usage(FILE *out, const char *argv0) {
           "  -l level    minimum severity: debug|info|warn|error"
           " (default debug)\n"
           "  -e          also mirror every record to stderr\n"
+          "  -t secs     seconds between drop summaries, 0 to disable"
+          " (default %d)\n"
           "  -d dbdir    also mirror every record into SimpleDB, storing\n"
           "              catalog.txt and log.dat in dbdir (default off,\n"
           "              dbdir defaults to %s)\n"
           "  -D jar      simpledb.jar to run (default %s); implies -d\n"
           "  -h          show this help\n",
-          argv0, defaults.socket_path, defaults.log_path, defaults.db.dir,
-          defaults.db.jar);
+          argv0, defaults.socket_path, defaults.log_path,
+          defaults.summary_secs, defaults.db.dir, defaults.db.jar);
 }
 
 int main(int argc, char **argv) {
@@ -87,7 +90,7 @@ int main(int argc, char **argv) {
     return 1;
 
   int opt;
-  while ((opt = getopt(argc, argv, "s:f:l:ed:D:h")) != -1) {
+  while ((opt = getopt(argc, argv, "s:f:l:et:d:D:h")) != -1) {
     switch (opt) {
     case 's':
       snprintf(opts.socket_path, sizeof(opts.socket_path), "%s", optarg);
@@ -104,6 +107,19 @@ int main(int argc, char **argv) {
     case 'e':
       opts.echo = 1;
       break;
+    case 't': {
+      /* Whole-string strtol: "30s" and "3o" are typos, not 30. The rc file's
+       * copy of this key is range-checked by rc_bind; this is the same check
+       * for the flag that overrides it. */
+      char *end = NULL;
+      long secs = strtol(optarg, &end, 10);
+      if (end == optarg || *end != '\0' || secs < 0 || secs > 3600) {
+        fprintf(stderr, "tetrislogd: invalid summary interval '%s'\n", optarg);
+        return 2;
+      }
+      opts.summary_secs = (int)secs;
+      break;
+    }
     case 'd':
       /* -d turns mirroring on and names the data directory in one go: the
          two are never useful apart. */
@@ -142,7 +158,8 @@ int main(int argc, char **argv) {
    * not have to open the log file to see whether records were lost. */
   fprintf(stderr,
           "tetrislogd: exiting (received=%lu filtered=%lu malformed=%lu "
-          "truncated=%lu)\n",
-          stats.received, stats.filtered, stats.malformed, stats.truncated);
+          "truncated=%lu dropped=%lu)\n",
+          stats.received, stats.filtered, stats.malformed, stats.truncated,
+          stats.dropped);
   return 0;
 }
