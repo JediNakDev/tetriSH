@@ -14,7 +14,7 @@
  * compiler holds rather than a rule someone has to keep.
  */
 
-#include "libtetrisdb/pipe.h"
+#include "libtetrisdb/pipe/db.h"
 #include "../wire.h"
 
 #include <stdio.h>

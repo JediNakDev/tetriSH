@@ -37,10 +37,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "libtetrisdb/socket.h"
-#include "libtetrisdb/pipe.h"
-#include "libtetrisdb/runner.h"
+#include "libtetrisdb/pipe/db.h"
 #include "libtetrisdb/schema.h"
+#include "libtetrisdb/socket/db.h"
+#include "libtetrisdb/socket/runner.h"
 
 #define TEST_DIR "var/db_test"
 #define TEST_JAR "db/dist/simpledb.jar"

@@ -1,11 +1,11 @@
-#ifndef LIBTETRISDB_RUNNER_H
-#define LIBTETRISDB_RUNNER_H
+#ifndef LIBTETRISDB_SOCKET_RUNNER_H
+#define LIBTETRISDB_SOCKET_RUNNER_H
 
 /**
- * @file runner.h
+ * @file socket/runner.h
  * @brief Starting the shared SocketRunner, and knowing when it is up.
  *
- * The other half of libtetrisdb/socket.h: that header connects to a runner,
+ * The other half of libtetrisdb/socket/db.h: that header connects to a runner,
  * this one puts a runner there to connect to. Separate headers because they
  * have separate callers - every session process connects, exactly one one-shot
  * command starts.
@@ -50,7 +50,7 @@ typedef struct {
 } tdb_runner_opts_t;
 
 /**
- * Seeds *opts with libtetrisdb/dbconf.h's defaults.
+ * Seeds *opts with libtetrisdb/socket/conf.h's defaults.
  *
  * Unlike tdb_opts_default(), dir defaults to var/db: the one-shot launcher
  * protects that directory with an inherited flock and refuses a catalog that
@@ -160,4 +160,4 @@ pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd);
  */
 int tdb_runner_wait(const char *ipc, pid_t pid, int timeout_ms);
 
-#endif /* LIBTETRISDB_RUNNER_H */
+#endif /* LIBTETRISDB_SOCKET_RUNNER_H */

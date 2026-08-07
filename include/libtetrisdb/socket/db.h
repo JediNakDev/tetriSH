@@ -1,13 +1,13 @@
-#ifndef LIBTETRISDB_SOCKET_H
-#define LIBTETRISDB_SOCKET_H
+#ifndef LIBTETRISDB_SOCKET_DB_H
+#define LIBTETRISDB_SOCKET_DB_H
 
 /**
- * @file socket.h
+ * @file socket/db.h
  * @brief One connection to the shared SocketRunner, for a caller that needs an
  *        answer.
  *
  * Called by libtetrisauth's login path, its only consumer. This is the
- * opposite contract to pipe.h's, in the same library and deliberately not
+ * opposite contract to pipe/db.h's, in the same library and deliberately not
  * behind the same type: tdb_t is a lossy queue that never blocks and drops
  * rather than stalls, which is correct for logging and wrong for a login,
  * because a dropped login has no rendering for a user sitting in a modal
@@ -59,7 +59,7 @@ typedef struct {
 } tdb_socket_opts_t;
 
 /**
- * Seeds *opts with libtetrisdb/dbconf.h's defaults.
+ * Seeds *opts with libtetrisdb/socket/conf.h's defaults.
  *
  * Call before overlaying rc values, so a key the file omits still has a usable
  * one. The path is relative and stays that way: it resolves against the
@@ -192,4 +192,4 @@ int tdb_row_count(const char *body);
 int tdb_row_fields(const char *body, int row, const char *f[], size_t len[],
                    int max);
 
-#endif /* LIBTETRISDB_SOCKET_H */
+#endif /* LIBTETRISDB_SOCKET_DB_H */

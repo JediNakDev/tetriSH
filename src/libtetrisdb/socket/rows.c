@@ -1,5 +1,5 @@
 /**
- * @file rows.c
+ * @file socket/rows.c
  * @brief Reading a select reply.
  *
  * The table itself is Query.execute()'s
@@ -47,7 +47,7 @@
  * could not be tested against a literal string with no JVM running.
  */
 
-#include "libtetrisdb/socket.h"
+#include "libtetrisdb/socket/db.h"
 
 #include <stddef.h>
 #include <string.h>

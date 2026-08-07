@@ -150,7 +150,7 @@ int tdb_proc_exec(tdb_proc_t *p, const char *sql, char *body, size_t body_cap) {
    * statement failed" on purpose: this transport's caller is the lossy
    * logging queue, which has no transaction to re-run and nothing a retry
    * would repair. The read path that does care keeps them apart - see
-   * tdb_status_t in libtetrisdb/socket.h. */
+   * tdb_status_t in libtetrisdb/status.h. */
   switch (tdb_wire_response(&p->out, body, body_cap, TDB_NO_DEADLINE)) {
   case TDB_OK:
     return 1;

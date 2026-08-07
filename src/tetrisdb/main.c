@@ -49,8 +49,8 @@
 #include "libcommon/rc.h"
 #include "libtetrisauth/config.h"
 #include "libtetrisauth/provision.h"
-#include "libtetrisdb/runner.h"
 #include "libtetrisdb/schema.h"
+#include "libtetrisdb/socket/runner.h"
 
 #define REG_SEM_NAME "/tetrish_register"
 #define RUNNER_ERR_PATH "var/log/tetrisdb.err"

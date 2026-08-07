@@ -2,8 +2,8 @@
  * @file socket/socket.c
  * @brief One connection to the shared SocketRunner, under a * deadline.
  *
- * The contract and the reasoning are in include/libtetrisdb/socket.h. What is
- * here is the mechanics: connect, greeting, one statement at a time, close.
+ * The contract and the reasoning are in include/libtetrisdb/socket/db.h. What
+ * is here is the mechanics: connect, greeting, one statement at a time, close.
  *
  * The socket is non-blocking for its whole life and every wait goes through
  * wire.c's poll(). That is not an async design - every call here still blocks
@@ -13,10 +13,10 @@
  * runner is alive, the socket is connected, and nothing ever arrives.
  */
 
-/* wire.h, not pipe.h: this path has no child process, no queue and no tdb_t,
- * and taking only the shared header is what keeps it that way. */
-#include "libtetrisdb/dbconf.h"
-#include "libtetrisdb/socket.h"
+/* wire.h, not pipe/db.h: this path has no child process, no queue and no
+ * tdb_t, and taking only the shared header is what keeps it that way. */
+#include "libtetrisdb/socket/conf.h"
+#include "libtetrisdb/socket/db.h"
 
 #include "../wire.h"
 
@@ -30,8 +30,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-/* The default socket path and deadline are libtetrisdb/dbconf.h's, shared with
- * the launcher and with libtetrisauth's login path. */
+/* The default socket path and deadline are libtetrisdb/socket/conf.h's,
+ * shared with the launcher and with libtetrisauth's login path. */
 
 /* The per-connection greeting, exactly as SocketRunner writes it. Unlike
  * PipeRunner's, this one is not preceded by catalog-loading noise: that goes

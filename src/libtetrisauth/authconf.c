@@ -37,11 +37,11 @@
 #include "libcommon/logmsg.h"
 #include "libcommon/rc.h"
 #include "libtetrisauth/config.h"
-#include "libtetrisdb/dbconf.h"
+#include "libtetrisdb/socket/conf.h"
 
 #include "tauth_priv.h"
 
-/* The two db_ values are libtetrisdb/dbconf.h's. bin/tetrisdb owns that
+/* The two db_ values are libtetrisdb/socket/conf.h's. bin/tetrisdb owns that
  * namespace and validates it; this reader is the consumer, and taking the
  * default and the bounds from the owner is what stops the launcher and the
  * login path disagreeing about them when an operator omits a key. */

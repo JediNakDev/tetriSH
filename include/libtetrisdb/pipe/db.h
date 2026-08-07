@@ -1,8 +1,8 @@
-#ifndef LIBTETRISDB_PIPE_H
-#define LIBTETRISDB_PIPE_H
+#ifndef LIBTETRISDB_PIPE_DB_H
+#define LIBTETRISDB_PIPE_DB_H
 
 /**
- * @file pipe.h
+ * @file pipe/db.h
  * @brief A SimpleDB table a daemon owns outright, written best-effort.
  *
  * Called by tetrislogd, its only consumer. SimpleDB (db/) is a Java library
@@ -13,9 +13,9 @@
  * is "hand me a statement".
  *
  * IT NEVER BLOCKS, NEVER FAILS LOUDLY, AND CANNOT READ. If you need an answer
- * rather than a best-effort write, libtetrisdb/socket.h is the other contract:
- * one connection to the shared SocketRunner, blocking, with a deadline and a
- * readable result. The two share the wire and nothing else.
+ * rather than a best-effort write, libtetrisdb/socket/db.h is the other
+ * contract: one connection to the shared SocketRunner, blocking, with a
+ * deadline and a readable result. The two share the wire and nothing else.
  *
  * Two constraints from db/docs/c-daemon-integration.md are correctness
  * requirements rather than style, and both are met here rather than by every
@@ -130,4 +130,4 @@ unsigned long tdb_errors(tdb_t *db);
  */
 void tdb_stop(tdb_t *db, unsigned long *dropped, unsigned long *errors);
 
-#endif /* LIBTETRISDB_PIPE_H */
+#endif /* LIBTETRISDB_PIPE_DB_H */

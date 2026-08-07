@@ -1,8 +1,8 @@
-#ifndef LIBTETRISDB_DBCONF_H
-#define LIBTETRISDB_DBCONF_H
+#ifndef LIBTETRISDB_SOCKET_CONF_H
+#define LIBTETRISDB_SOCKET_CONF_H
 
 /**
- * @file dbconf.h
+ * @file socket/conf.h
  * @brief The settled values of the db_ .tetrishrc namespace.
  *
  * Included by socket/runner.c, socket/socket.c and libtetrisauth's authconf.c.
@@ -42,4 +42,4 @@
  * --pages with it if transactions ever get larger. */
 #define TDB_DEFAULT_SESSIONS 16
 
-#endif /* LIBTETRISDB_DBCONF_H */
+#endif /* LIBTETRISDB_SOCKET_CONF_H */

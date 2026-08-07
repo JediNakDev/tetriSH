@@ -11,7 +11,7 @@
 
 #include "tetrislogd/tetrislogd.h"
 
-#include "libtetrisdb/pipe.h"
+#include "libtetrisdb/pipe/db.h"
 #include "libtetrisdb/schema.h"
 
 #include <errno.h>

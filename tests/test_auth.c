@@ -81,9 +81,9 @@
 #include "libtetrisauth/jwt.h"
 #include "libtetrisauth/provision.h"
 #include "libtetrisauth/tetrisauth.h"
-#include "libtetrisdb/runner.h"
 #include "libtetrisdb/schema.h"
-#include "libtetrisdb/socket.h"
+#include "libtetrisdb/socket/db.h"
+#include "libtetrisdb/socket/runner.h"
 #include "libtetrissh/tetrissh.h"
 
 #define TEST_ROOT "var/auth_test"

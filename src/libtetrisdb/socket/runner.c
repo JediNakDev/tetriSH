@@ -3,7 +3,7 @@
  * @brief Putting a SocketRunner where socket.c expects to find one.
  *
  * The contract, and the mechanics/policy line it draws, are in
- * include/libtetrisdb/runner.h.
+ * include/libtetrisdb/socket/runner.h.
  *
  * It lives beside socket.c rather than at the top level because it is entirely
  * about the socket transport: the pipe path's runner is a child this library
@@ -16,14 +16,14 @@
 #include "../jvm.h"
 #include "libcommon/limits.h"
 #include "libcommon/rc.h"
-#include "libtetrisdb/runner.h"
 #include "libtetrisdb/schema.h"
+#include "libtetrisdb/socket/runner.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "libtetrisdb/dbconf.h"
+#include "libtetrisdb/socket/conf.h"
 
 #include <stddef.h>
 #include <sys/file.h>
@@ -34,9 +34,9 @@
 #include <time.h>
 #include <unistd.h>
 
-/* The db_ namespace's values and bounds are libtetrisdb/dbconf.h's, shared
- * with socket/socket.c and with libtetrisauth's login path. Only the readiness
- * wait is this file's alone. */
+/* The db_ namespace's values and bounds are libtetrisdb/socket/conf.h's,
+ * shared with socket/socket.c and with libtetrisauth's login path. Only the
+ * readiness wait is this file's alone. */
 #define TDB_RUNNER_DEFAULT_WAIT_MS 10000
 
 const char *const tdb_rc_keys[] = {

@@ -14,7 +14,7 @@
 
 #include "libcommon/rc.h"
 #include "libtetrisauth/config.h"
-#include "libtetrisdb/runner.h"
+#include "libtetrisdb/socket/runner.h"
 #include "tetrislogd/tetrislogd.h"
 
 static int tests_run;

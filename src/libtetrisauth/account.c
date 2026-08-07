@@ -4,7 +4,7 @@
  *
  * Phase 4e (#55). The query shapes are #47's, the transaction and the
  * semaphore are #44's, the connection and its deadline are
- * include/libtetrisdb/socket.h's. Contract in tauth_priv.h.
+ * include/libtetrisdb/socket/db.h's. Contract in tauth_priv.h.
  *
  * THE SEMAPHORE IS WHAT MAKES USERNAMES UNIQUE, NOT THE TRANSACTION. SimpleDB's
  * HeapFile.insertTuple appends a brand new page when every existing page is
@@ -41,7 +41,7 @@
 #include "libcommon/logmsg.h"
 #include "libtetrisauth/provision.h"
 #include "libtetrisdb/schema.h"
-#include "libtetrisdb/socket.h"
+#include "libtetrisdb/socket/db.h"
 
 #include "tauth_priv.h"
 
