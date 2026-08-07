@@ -21,7 +21,6 @@
 
 #include "tetrislogd/tetrislogd.h"
 
-#include "libcommon/root.h"
 #include "libcommon/rc.h"
 
 #include <signal.h>
@@ -84,10 +83,7 @@ static void usage(FILE *out, const char *argv0) {
 int main(int argc, char **argv) {
   logd_opts_t opts;
   logd_opts_default(&opts);
-  char rc_file[PATH_MAX];
-  if (tetrish_path(rc_file, sizeof rc_file, RC_PATH) != 0)
-    return 1;
-  if (logd_load_rc(rc_file, &opts) < 0)
+  if (logd_load_rc(RC_PATH, &opts) < 0)
     return 1;
 
   int opt;

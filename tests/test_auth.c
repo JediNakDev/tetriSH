@@ -378,7 +378,6 @@ static void wire_reset(void) {
   (void)unlink(WIRE_DB "/user.dat");
   (void)unlink(WIRE_SOCK);
   (void)unlink(WIRE_SILENT);
-  (void)unlink(WIRE_ROOT "/sample.tetrishrc");
   (void)rmdir(WIRE_ROOT "/auth");
   (void)rmdir(WIRE_ROOT "/run");
   (void)rmdir(WIRE_DB);
@@ -393,9 +392,6 @@ static int wire_setup(void) {
 
   wire_reset();
   (void)mkdir(WIRE_ROOT, 0700);
-  /* The marker tetrish_root() looks for, so a forked session resolves its root
-   * to this fixture and not to the surrounding checkout. */
-  (void)write_file(WIRE_ROOT "/sample.tetrishrc", (const unsigned char *)"# fixture\n", 10, 0644);
   (void)mkdir(WIRE_ROOT "/auth", 0700);
   (void)mkdir(WIRE_ROOT "/run", 0700);
   (void)mkdir(WIRE_DB, 0700);
@@ -483,7 +479,6 @@ static int drive(const wire_case_t *w) {
     close(sv[0]);
     if (chdir(WIRE_ROOT) != 0)
       _exit(250);
-    setenv("TETRISD_ROOT", ".", 1);
     alarm(WATCHDOG_SECS);
     fake_session(&sh, sv[1]);
     _exit(w->child(&sh));
@@ -1229,7 +1224,6 @@ static int race_once(const char *name) {
       close(sv[i][0]);
       if (chdir(WIRE_ROOT) != 0)
         _exit(250);
-      setenv("TETRISD_ROOT", ".", 1);
       alarm(WATCHDOG_SECS);
       fake_session(&sh, sv[i][1]);
       _exit(tauth_login(&sh) == TAUTH_OK ? 0 : 1);

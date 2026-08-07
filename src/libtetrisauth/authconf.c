@@ -36,7 +36,6 @@
 
 #include "libcommon/logmsg.h"
 #include "libcommon/rc.h"
-#include "libcommon/root.h"
 #include "libtetrisauth/config.h"
 #include "libtetrisdb/dbconf.h"
 
@@ -150,8 +149,9 @@ int auth_conf_load(void) {
   rc_defect_t defect;
 
   int applied =
-      rc_bind_root(SESSION_KEYS, sizeof SESSION_KEYS / sizeof SESSION_KEYS[0],
-                   &scratch, NULL, &defect);
+      rc_bind(RC_PATH, SESSION_KEYS,
+              sizeof SESSION_KEYS / sizeof SESSION_KEYS[0], &scratch, NULL,
+              &defect);
   if (applied == RC_E_OPEN) {
     log_send(LOG_ERROR,
              "auth: %s could not be read; LOGIN and REGISTER will answer 500 "

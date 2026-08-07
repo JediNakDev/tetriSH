@@ -207,14 +207,6 @@ static int make_fixture(char *root, size_t cap) {
   if (mkdir(path, 0700) != 0)
     return -1;
 
-  /* The marker tetrish_root() looks for. Without it the launcher would walk
-   * up from its own directory and find the real checkout, which is exactly
-   * the isolation these fixtures exist to provide - and exactly the resolution
-   * ADR 0003 asks for. TETRISD_ROOT below is the deliberate override. */
-  snprintf(path, sizeof path, "%s/sample.tetrishrc", root);
-  if (write_text(path, "# fixture\n", 0644) != 0)
-    return -1;
-
   char jar[PATH_MAX];
   snprintf(jar, sizeof jar, "%s/fake.jar", root);
   if (write_text(jar, "fake\n", 0600) != 0)
@@ -255,7 +247,6 @@ static int run_cli(const char *root, const char *verb, int fail_runner,
     close(pipefd[1]);
     if (chdir(root) != 0)
       _exit(126);
-    setenv("TETRISD_ROOT", root, 1);
     if (fail_runner)
       setenv("TETRISH_FAKE_RUNNER_FAIL", "1", 1);
     else

@@ -14,9 +14,10 @@
  * rc file without stepping on each other's directives or on the shell's.
  */
 
-/** The rc file every tetriSH component reads, relative to the project root.
- * One name, defined once, so "which file did this value come from" always has
- * the same answer. Resolve it with libcommon/root.h. */
+/** The rc file every tetriSH component reads, relative to the working
+ * directory, which the supported launcher preserves as the checkout (ADR
+ * 0003). One name, defined once, so "which file did this value come from"
+ * always has the same answer. */
 #define RC_PATH ".tetrishrc"
 
 /** Called once per recognised "key=value" line. Both arguments are trimmed and
@@ -37,7 +38,7 @@ typedef void (*rc_directive_fn)(const char *key, const char *value, void *ctx);
  *          ANSWERS: several readers share this file, so applying none of its
  *          directives is ordinary, but a reader pointed at a path that does
  *          not exist applies none either and runs to completion looking
- *          healthy on a configuration nobody wrote. ADR 0003 finding 3.
+ *          healthy on a configuration nobody wrote. ADR 0003.
  */
 int rc_load(const char *path, rc_directive_fn fn, void *ctx)
     __attribute__((warn_unused_result));
@@ -108,7 +109,7 @@ enum {
  * Keys outside the table are skipped in silence, which is most of them - the
  * shell's own lines and every other reader's namespace.
  *
- * @param path          File to read; rc_bind_root() resolves it for you.
+ * @param path          File to read; RC_PATH for the shared rc file.
  * @param keys          Table of recognised keys.
  * @param nkeys         Entries in keys.
  * @param dst           Written as parsing proceeds, so seed it with defaults

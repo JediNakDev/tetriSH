@@ -62,8 +62,8 @@ typedef struct {
  * Seeds *opts with libtetrisdb/dbconf.h's defaults.
  *
  * Call before overlaying rc values, so a key the file omits still has a usable
- * one. The path is relative; resolving it against the project root is the
- * caller's job, via libcommon/root.h.
+ * one. The path is relative and stays that way: it resolves against the
+ * caller's working directory (ADR 0003).
  *
  * @param opts  Receives the defaults.
  */

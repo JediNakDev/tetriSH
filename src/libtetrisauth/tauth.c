@@ -33,7 +33,6 @@
 #include "libtetrisauth/tetrisauth.h"
 
 #include "libcommon/authbudget.h"
-#include "libcommon/root.h"
 #include "tauth_priv.h"
 
 /* provision.h's upper bound on a usable secret. A local constant rather than
@@ -173,7 +172,7 @@ static int credential_flow(const htttp_request_t *req, bool is_register) {
     goto done;
   }
 
-  secret_len = tauth_secret_load(tetrish_root(), secret, sizeof secret);
+  secret_len = tauth_secret_load(".", secret, sizeof secret);
   if (secret_len < 0) {
     status = 500; /* secret.c already named the file and the defect */
     goto done;

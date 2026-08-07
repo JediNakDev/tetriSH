@@ -2,17 +2,21 @@
 
 Status: accepted.
 Context: the `jedi/auth` branch - [#44](https://github.com/JediNakDev/tetriSH/issues/44), [#52](https://github.com/JediNakDev/tetriSH/issues/52), [#53](https://github.com/JediNakDev/tetriSH/issues/53), [#55](https://github.com/JediNakDev/tetriSH/issues/55), [#58](https://github.com/JediNakDev/tetriSH/issues/58), [#60](https://github.com/JediNakDev/tetriSH/issues/60).
-Amends [ADR 0002](0002-starting-the-shared-socketrunner.md); confirms [ADR 0001](0001-tetrislogd-stays-on-piperunner.md) and [ADR 0003](0003-resolving-the-project-root.md).
+Amends [ADR 0002](0002-starting-the-shared-socketrunner.md); confirms [ADR 0001](0001-tetrislogd-stays-on-piperunner.md); supersedes [ADR 0003](0003-resolving-the-project-root.md).
 
 ## Decision
 
-Phase 4 changed four things that ADRs 0001 to 0003 had written down.
+Phase 4 changed five things that ADRs 0001 to 0003 had written down.
 They are recorded here, in one place, rather than by editing those three.
 
 That is the point of this ADR.
 While the work was in flight the three earlier records were edited in place to match the code: ADR 0003 was rewritten from "accepted" to "rejected before full implementation" with its three findings deleted, ADR 0002 grew a self-authored implementation note, and both 0001 and 0002 had their file references silently updated.
 Those edits have been reverted.
 An ADR is what was decided and why, not what the tree currently does, and a decision record that is rewritten to agree with the code cannot be used to review the code.
+
+That applies to ADR 0003 in both directions, which change 4 is about.
+Its decision is wrong and is reversed here; it is not rewritten there.
+ADR 0003 stays as it was accepted, findings and all, because a reader needs to see what was decided in order to judge what this ADR says about it.
 
 ## Change 1: `tetrisdb.h` is now `pipe.h`
 
@@ -56,27 +60,61 @@ Two consequences carry:
   It is a cost, not a design: see "Revisit if" below.
 - `tests/test_db.c` starts its runner through the same two functions rather than its own `fork`/`exec`, so the argv the tests exercise is the argv the launcher uses.
 
-## Change 4: ADR 0003 stands, and is now built
+## Change 4: ADR 0003's decision is wrong, and is reversed
 
-ADR 0003 is accepted, restored to "accepted", and implemented.
+ADR 0003 decided that "every path tetriSH opens is resolved against one root, worked out by one helper in libcommon", and named `tetrish_root()`, `tetrish_path()` and `rc_load_root()`.
 
-`tetrish_root()` and `tetrish_path()` are in `include/libcommon/root.h`.
-`rc_load_root()` is spelled `rc_bind_root()`, because the string callback it would have wrapped was replaced by the typed layer in the consequences below.
+That decision is reversed.
+There is no `include/libcommon/root.h` and no `src/libcommon/root.c`, and no reader resolves a root.
 
-Two details differ from the ADR's text, both deliberate:
+Its three findings are not what is being reversed.
+Findings 1 and 2 are facts about this tree and are still true; finding 3 is right and is kept below.
+What does not follow from them is the remedy, for three reasons.
 
-- The candidate list is `$TETRISD_ROOT`, this executable's directory, **its parent**, then the working directory.
-  The ADR names only the parent, which is right for `bin/tetrisd` and wrong for `./tetrish`, which is built to the root itself.
-  Every candidate is still validated, so trying both is a superset rather than a loosening.
-- The executable's directory comes from `_NSGetExecutablePath` on darwin and `/proc/self/exe` elsewhere.
-  ADR 0003 finding 1 is that the previous attempt used `/proc/self/exe` alone, which does not exist on macOS, so on the only platforms this project builds on that step had never once run.
+### It does not produce one root, it produces one more
 
-The marker is `sample.tetrishrc` rather than `.tetrishrc`: the latter is the file an operator edits and may be absent from a fresh checkout.
+The premise is "one root, worked out by one helper".
+The helper was built, and the tree then held three: `resolve_root()` at [`tetrisd.c:511`](../../src/tetrisd/tetrisd.c), `ctl_socket_path()` at [`control_plane.h:117`](../../include/tetrisctl/control_plane.h), and libcommon's.
 
-`bin/tetrisdb start` and `check` now resolve the root before reading either namespace, which is finding 2 closed - the one preflight with a human watching now fails at the point of the mistake instead of later on something unrelated.
+`resolve_root()` is the function finding 1 is *about*: the one whose `readlink("/proc/self/exe")` at `:520` has never run on this project's platforms, and whose `setenv("TETRISD_ROOT", root, 1)` at `:533` caches the resulting `"."` into the environment.
+ADR 0003 diagnosed it and left it running.
+libcommon's resolver then took `$TETRISD_ROOT` as its first and highest-priority candidate, so under `dspawn tetrisd` the new resolver's answer was the old resolver's bug, arriving through the environment and relabelled "absolute, validated".
 
-The test suites that isolate themselves in a fixture directory set `TETRISD_ROOT` to it and drop a `sample.tetrishrc` there.
-That is the ADR's own escape hatch used as intended: an explicit variable is a deliberate override, and a test is exactly that.
+A finding about a broken resolver is an argument for fixing or deleting that resolver.
+It was used as an argument for adding a second one beside it, and the first one is still there.
+
+### Finding 2 argues against the decision, not for it
+
+Finding 2 establishes that the supported launcher is `dspawn2` and that `dspawn2` does not `chdir("/")`.
+That is the finding that removes the problem rather than relocating it.
+
+ADR 0003 reads it the other way.
+It grants that a bare `RC_PATH` is correct under `dspawn2`, then objects that it is correct "because the working directory happens to be the project root, which is a property of how an operator started the process rather than of the code".
+
+That objection applies to every candidate in ADR 0003's own resolution order.
+`$TETRISD_ROOT` is a property of how an operator started the process; so is the executable's location; so is the working directory.
+No scheme derives the root from anything but how the process was launched.
+The resolver only changes which launch mistake gets named, and it buys that with a marker-file convention, a `_NSGetExecutablePath`/`/proc/self/exe` split and 235 lines.
+
+### The validation's only exercised path was its own escape hatch
+
+The marker is `sample.tetrishrc`: a directory is a tetriSH checkout when it contains one.
+
+The two suites that isolate themselves then had to plant a fake `sample.tetrishrc` in their fixture directory and export `$TETRISD_ROOT` at it to get back out of the mechanism.
+`tests/test_auth.c` already `chdir()`ed into that directory and needed neither.
+A check whose only exercised path is the override is not catching an operator error; it is charging the tests for a guarantee production never collects.
+
+### What is kept
+
+Finding 3 stands on its own and needs no root resolved.
+`rc_load()` keeps its `int` return and its `warn_unused_result`, and `-Werror=unused-result` stays in `CFLAGS`, so a missing rc file is a refusal in `bin/tetrisdb start` and a 500 in the auth path rather than a silent run on every built-in default.
+
+Readers open `RC_PATH` relative to the working directory.
+`bin/tetrisdb` passes `"."` to `tauth_secret_provision()` and `tauth_secret_load()`; those two keep their `root` parameter, which is what lets the fixtures aim them at a directory without a production API existing to be overridden.
+
+The cost is accepted and is ADR 0003's own: a wrong working directory is not detected at startup and fails at the first `open()` instead.
+Under `dspawn2` that is a launch nobody supports.
+Under `dspawn` it is finding 1's bug, which belongs to `resolve_root()` and should be fixed where it lives.
 
 ## Change 5: #53's one file pair is restored
 
@@ -104,4 +142,7 @@ The split had exported `json_iter_t`, `json_member_t` and `json_kind_t` across t
 - The lock fd contract in change 3 causes a bug.
   It is the only part of ADR 0002's mechanism that crosses a seam as prose, and the alternative - `runner.h` owning the lockfile and the whole 1 to 8 ordering, with the launcher rendering a returned result - would also make the ordering testable by a call instead of by `tests/test_tetrisdb.c` re-encoding it as exit codes 20 to 28.
 - Anything outside `bin/tetrisdb` needs a second `SocketRunner` spawn path, which is the condition change 3 was decided against.
-- A second marker file is ever needed to identify a checkout, since `tetrish_root()` hard-codes `sample.tetrishrc` as the one fact that makes a directory this project.
+- A launcher that does not preserve the working directory becomes supported, which is the single premise change 4 rests on.
+  That is the argument that reopens ADR 0003, and the only one.
+- `resolve_root()` in `src/tetrisd/tetrisd.c` is fixed or deleted, which is where finding 1's bug actually lives.
+  Until then this project has one broken root resolver rather than one broken and one correct, and change 4's third reason is the record of why adding the second did not help.
