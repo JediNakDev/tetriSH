@@ -50,7 +50,7 @@
 
 /* The alphabet: A-Z, a-z, 0-9, '-', '_'. Encoding is a lookup - take a 6-bit
  * value 0..63, index in, get the character. */
-static const char B64_ENC[64] =
+static const char B64_ENC[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /*

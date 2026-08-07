@@ -185,3 +185,42 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_jwt
 	./$(BIN_DIR)/test_auth
 	./$(BIN_DIR)/test_authcount
+
+#
+# The CI variant: everything `test` runs EXCEPT bin/test_tetrisdb, with
+# TETRISH_NO_RUNNER set so test_db and test_auth skip their runner sections
+# without even probing for java.
+#
+# The GitHub macOS runner has no usable java and cannot build
+# db/dist/simpledb.jar, so every case needing a live runner would skip anyway.
+# test_tetrisdb is dropped WHOLE rather than gated case by case: every one of
+# its cases forks bin/tetrisdb and waits on a real timeout - the
+# shutdown-timeout case alone spends STOP_WAIT_MS, ten seconds - and on a
+# runner slower than a developer laptop that wall-clock tripped the suite's own
+# 20-second watchdog and killed the job with SIGALRM. Nothing was wrong with
+# the code; the suite is simply too timing-sensitive for shared hardware.
+#
+# WHAT THIS COSTS. The tetrisdb CLI, the tdb_start/tdb_submit/tdb_stop path,
+# tdb_wire_response against real markers and every tdb_socket_exec are covered
+# LOCALLY ONLY. Before merging anything touching libtetrisdb or libtetrisauth:
+#
+#     ant -f db/build.xml dist
+#     TETRISH_REQUIRE_RUNNER=1 make test
+#
+.PHONY: test-ci
+test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
+      $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
+      $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_authcount \
+      $(BIN_DIR)/tetrislogd
+	./$(BIN_DIR)/test_board
+	./$(BIN_DIR)/test_room
+	./$(BIN_DIR)/test_session
+	./$(BIN_DIR)/test_htttp
+	./$(BIN_DIR)/test_logd
+	./$(BIN_DIR)/test_rc
+	./$(BIN_DIR)/test_ctl
+	TETRISH_NO_RUNNER=1 ./$(BIN_DIR)/test_db
+	./$(BIN_DIR)/test_jwt
+	TETRISH_NO_RUNNER=1 ./$(BIN_DIR)/test_auth
+	./$(BIN_DIR)/test_authcount

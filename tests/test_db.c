@@ -599,6 +599,12 @@ static int test_newline_statement_is_refused(void) {
 /* The two things a runner needs, asked separately: they are different
  * problems with different fixes, and one answer for both is why nobody
  * noticed these tests had never run on a push. */
+/* Has the caller opted out of everything needing a real runner? `make test-ci`
+ * sets it, because CI has no usable java. Checked before have_java(), so the
+ * probe never runs, and it outranks TETRISH_REQUIRE_RUNNER: a deliberate
+ * opt-out is not a regression. */
+static int runner_disabled(void) { return getenv("TETRISH_NO_RUNNER") != NULL; }
+
 static int have_jar(void) { return access(TEST_JAR, R_OK) == 0; }
 
 static int have_java(void) {
@@ -923,7 +929,7 @@ int main(void) {
   run("refuses a statement carrying a newline",
       test_newline_statement_is_refused);
 
-  if (have_jar() && have_java()) {
+  if (!runner_disabled() && have_jar() && have_java()) {
     run("writes rows and reads them back after restart", test_round_trip);
     run("counts a rejected statement and keeps going",
         test_bad_sql_is_counted);
@@ -938,9 +944,10 @@ int main(void) {
      * run on a push, which is this repository proving the point (#54).
      */
     printf("  (skipping runner tests: %s)\n",
-           !have_jar() ? "no " TEST_JAR " - run `ant dist` in db/"
+           runner_disabled() ? "TETRISH_NO_RUNNER is set"
+           : !have_jar() ? "no " TEST_JAR " - run `ant dist` in db/"
                        : "java did not run");
-    if (getenv("TETRISH_REQUIRE_RUNNER") != NULL) {
+    if (!runner_disabled() && getenv("TETRISH_REQUIRE_RUNNER") != NULL) {
       fprintf(stderr, "    FAIL: TETRISH_REQUIRE_RUNNER is set and the runner"
                       " is unavailable\n");
       tests_run++;

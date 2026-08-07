@@ -876,6 +876,19 @@ static int test_stop_timeout_does_not_escalate_to_sigkill(void) {
   return 0;
 }
 
+/**
+ * Has the caller opted out of everything that needs a real runner?
+ *
+ * `make test-ci` sets TETRISH_NO_RUNNER because the GitHub macOS runner has no
+ * usable java and cannot build the jar. Checked BEFORE java_runs(), so the
+ * probe - a fork and an exec of a java that may be a stub - never happens
+ * either. It also outranks TETRISH_REQUIRE_RUNNER: one says "these must run",
+ * the other says "these cannot", and a deliberate opt-out is not a regression.
+ */
+static int runner_disabled(void) {
+  return getenv("TETRISH_NO_RUNNER") != NULL;
+}
+
 static int java_runs(void) {
   pid_t pid = fork();
   if (pid < 0)
@@ -996,14 +1009,15 @@ int main(int argc, char **argv) {
   run("a shutdown timeout never escalates to SIGKILL",
       test_stop_timeout_does_not_escalate_to_sigkill);
 
-  if (real_jar_exists() && java_runs()) {
+  if (!runner_disabled() && real_jar_exists() && java_runs()) {
     run("runner: the real jar starts through bin/tetrisdb start",
         test_real_runner_starts_through_cli);
   } else {
     printf("  (skipping tetrisdb runner test: %s)\n",
-           !real_jar_exists() ? "no " TEST_JAR " - run `ant dist` in db/"
-                              : "java did not run");
-    if (getenv("TETRISH_REQUIRE_RUNNER") != NULL) {
+           runner_disabled() ? "TETRISH_NO_RUNNER is set"
+           : !real_jar_exists() ? "no " TEST_JAR " - run `ant dist` in db/"
+                                : "java did not run");
+    if (!runner_disabled() && getenv("TETRISH_REQUIRE_RUNNER") != NULL) {
       fprintf(stderr,
               "    FAIL: TETRISH_REQUIRE_RUNNER is set and the tetrisdb "
               "runner test could not run\n");

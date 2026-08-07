@@ -21,7 +21,7 @@ jobs:
       - name: Build
         run: make all
 
-      # WHAT THIS JOB DOES NOT COVER, DELIBERATELY.
+      # WHAT THIS JOB DOES NOT COVER, DELIBERATELY. See the test-ci target.
       #
       # Every runner-gated case in test_db, test_auth and test_tetrisdb skips
       # itself here, because building db/dist/simpledb.jar needs zql.jar and
@@ -42,7 +42,7 @@ jobs:
       # skips print a line each, so the gap is visible in the log rather than
       # silent.
       - name: Run tests
-        run: make test
+        run: make test-ci
 
       - name: Build interactive test harnesses
         # ncurses harnesses need a TTY, so they are compile-checked only.

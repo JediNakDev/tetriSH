@@ -67,7 +67,7 @@ static void run(const char *name, int (*fn)(void)) {
 /* === Building tokens jwt_mint() would refuse to produce === */
 
 /* The base64url alphabet again, on this side of the boundary. */
-static const char B64[64] =
+static const char B64[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /* Bytes to unpadded base64url, for building token segments by hand.

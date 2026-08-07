@@ -466,6 +466,14 @@ Anything needing a live runner - the `tdb_start`/`tdb_submit`/`tdb_stop` path,
 `zql.jar` and `jline` on its classpath, and those are third-party binaries
 this repository does not carry.
 
+CI therefore runs `make test-ci`, not `make test`: it drops `test_tetrisdb`
+whole and sets `TETRISH_NO_RUNNER=1`, so `test_db` and `test_auth` skip their
+runner sections without even probing for java. `test_tetrisdb` goes entirely
+because every one of its cases forks `bin/tetrisdb` and waits on a real
+timeout - the shutdown-timeout case alone spends `STOP_WAIT_MS`, ten seconds -
+and on a shared runner that wall-clock tripped the suite's own 20-second
+watchdog and killed the job with `SIGALRM`.
+
 That is a deliberate trade - no binaries in git - and it means **those cases
 are covered on your machine and nowhere else**. Run them before merging
 anything that touches `libtetrisdb` or `libtetrisauth`:
