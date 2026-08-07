@@ -45,8 +45,14 @@
             <mkdir dir="@{destdir}"/>
             <!-- avoids needing ant clean when changing interfaces -->
             <depend srcdir="@{srcdir}" destdir="@{destdir}" cache="${depcache}"/>
+            <!-- target, not just source. Without it the class file version is
+                 whichever JDK ant happened to resolve, so a tree could build a
+                 jar its own `java` cannot load - which surfaces as
+                 UnsupportedClassVersionError from SocketRunner and is the trap
+                 include/libtetrisdb/runner.h names in tdb_runner_wait(). -->
             <javac srcdir="@{srcdir}" destdir="@{destdir}" includeAntRuntime="no"
-                    debug="${compile.debug}" source="${sourceversion}">
+                    debug="${compile.debug}" source="${sourceversion}"
+                    target="${sourceversion}">
                 <compilerarg value="-Xlint:unchecked" />
                 <!--<compilerarg value="-Xlint:deprecation" />-->
                 <compileoptions/>
