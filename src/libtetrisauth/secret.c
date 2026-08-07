@@ -1,5 +1,6 @@
-/*
- * secret.c - auth/jwt_secret: created by the launcher, read by a session.
+/**
+ * @file secret.c
+ * @brief Auth/jwt_secret: created by the launcher, read by a session.
  *
  * Phase 4d (#58). Contract in include/libtetrisauth/provision.h.
  *
@@ -103,19 +104,16 @@ static int validate_fd(int fd, long *out_len, char *defect, size_t defectlen) {
   return 0;
 }
 
-/*
- * Open path read-only and validate it. Returns the fd, which the caller
+/** Open path read-only and validate it. Returns the fd, which the caller
  * closes, and writes the byte count to *len. On failure returns -1 with the
  * reason in defect, and sets *absent when the file simply is not there - the
  * one failure provisioning treats as "create it" rather than "refuse".
- *
  * O_NONBLOCK IS WHAT MAKES THE S_ISREG CHECK REACHABLE, and it is the whole
  * reason this is not a bare open(). open(O_RDONLY) on a FIFO blocks until a
  * writer appears, so without the flag the hang that S_ISREG exists to remove
  * happens one line earlier, inside open() itself, and the check can never
  * fire. Cleared once the fd is known to be a regular file, where it means
- * nothing either way.
- */
+ * nothing either way. */
 static int open_validated(const char *path, long *len, char *defect,
                           size_t defectlen, int *absent) {
   if (absent != NULL)

@@ -1,8 +1,9 @@
 #ifndef TETRISU_CLIENT_H
 #define TETRISU_CLIENT_H
 
-/*
- * client.h - everything tetrisu knows, and the only way it talks to a server.
+/**
+ * @file client.h
+ * @brief Everything tetrisu knows, and the only way it talks to a server.
  *
  * The screens render from a Client and call the functions below; they never
  * touch a socket, a frame buffer or libhtttp. That split is what lets the same
@@ -29,6 +30,7 @@
 #include <stdint.h>
 
 #include "libtetrissh/tetrissh.h"
+#include "libcommon/authbudget.h"
 #include "libcommon/gamestate.h"
 #include "libcommon/sessionstate.h"
 
@@ -45,7 +47,7 @@ typedef enum
 } ClientPhase;
 
 /* Which of the three libtetrisauth methods a reply is answering, or
- * AUTH_NONE if none is in flight. Two jobs (#57): it scopes auth_fails to
+ * AUTH_NONE if none is in flight. Two jobs (#57): it scopes the budget to
  * auth responses (a 401 answering JOIN would be a server bug, not a bad
  * password), and it is the bit that tells "409, name taken" from "409,
  * already authenticated" apart - the status line alone cannot, and the
@@ -127,41 +129,26 @@ typedef struct
      * clear it again on the way out - so a lingering Client never outlives
      * the connection it counted on. */
 
-    /* Consecutive-for-the-life-of-this-connection refusals that counted
-     * (#56: 401 and 404 count, 400/409/500 do not, nothing ever resets it).
-     * Survives leaving the auth screens and coming back - the mode choice,
-     * or GUEST then a later LOGIN from the lobby - because the server does
-     * not forget either. */
-    int auth_fails;
+    /** This connection's attempt budget: how many refusals counted, and
+     * whether a hangup arriving now would be the cap being spent. The rule is
+     * libcommon/authbudget.h's, shared with the server, so the two cannot
+     * drift. Survives leaving the auth screens and coming back, because the
+     * server does not forget either. */
+    auth_budget_t auth;
 
-    /* Which auth method is awaiting a response, AUTH_NONE if none. net.c is
+    /** Which auth method is awaiting a response, AUTH_NONE if none. net.c is
      * the only writer, set at send time - there is no correlation on this
-     * wire (JOIN/LEAVE/START have no responses at all), so the in-flight
-     * method cannot be recovered from last_reject alone. */
+     * wire, so the in-flight method cannot be recovered from last_reject. */
     AuthMethod auth_pending;
 
-    /* The method the last refusal or success answered, so the screen can
-     * still read it after client_service() has cleared auth_pending.
-     * AUTH_NONE if last_reject/CLI_EV_AUTH_OK did not answer an auth
-     * request. */
+    /** The method the last refusal or success answered, so a screen can still
+     * read it once client_service() has cleared auth_pending. */
     AuthMethod auth_reply;
 
-    /* Set for exactly one client_service() call: the one immediately after
-     * this call's REJECT was a COUNTED auth 401 (not 404 - the server only
-     * shutdown()s behind a wrong-password 401, never a no-such-user 404).
-     * Captured and cleared at the top of every real client_service() call
-     * (#61), so it answers exactly one question for the NEXT call: "was the
-     * event I am about to fold the very last thing this connection said
-     * before it died?" That is the only way to tell a cap-exhaustion
-     * POLLHUP from every other disconnect - the bit that would prove it
-     * (auth_pending) is already cleared by the time the hangup arrives. */
-    bool auth_reply_was_401;
-
-    /* Latched true only when the call that returns CLI_EV_DISCONNECT finds
-     * auth_reply_was_401 still set from the previous call - i.e. this
-     * disconnect is cap-exhaustion, not a dead route. Meaningless once
-     * phase != CLI_DISCONNECTED. main()'s reconnect loop (#61) is the only
-     * reader. */
+    /** Latched true only when the call returning CLI_EV_DISCONNECT finds the
+     * budget armed - i.e. this disconnect is cap exhaustion, not a dead
+     * route. Meaningless once phase != CLI_DISCONNECTED; main()'s reconnect
+     * loop (#61) is the only reader. */
     bool reconnect_ok;
 
     /* Receive buffer. Lives HERE, not on the stack of client_service():

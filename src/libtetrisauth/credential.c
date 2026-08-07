@@ -1,5 +1,6 @@
-/*
- * credential.c - the body split, #47's username rules, and PBKDF2.
+/**
+ * @file credential.c
+ * @brief The body split, #47's username rules, and PBKDF2.
  *
  * Phase 4e (#55). Contract in tauth_priv.h; the rules themselves are #47's and
  * are tabulated in docs/libtetrisauth.md.
@@ -26,6 +27,7 @@
 #include <openssl/rand.h>
 
 #include "libcommon/limits.h"
+#include "libcommon/playername.h"
 
 #include "tauth_priv.h"
 
@@ -63,33 +65,11 @@ int cred_split(const uint8_t *body, uint32_t body_len, cred_t *out) {
   return 0;
 }
 
-/* #47 decision 1's allowlist, as one predicate rather than three exclusions.
- * LF would break the split above, TAB would shift every field of a
- * tab-separated select reply, and a quote would survive tdb_quote()'s doubling
- * into storage as o''brien - but a reader does not have to hold those three
- * facts to know what a legal username is. */
-static int name_char_ok(unsigned char c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-         (c >= '0' && c <= '9') || c == '_' || c == '-';
-}
-
 int cred_name(const cred_t *c, char *dst, size_t cap) {
-  if (dst == NULL || cap < MAX_PLAYER_NAME)
-    return -1;
-  if (c->user_len < 1 || c->user_len > CRED_NAME_MAX)
-    return -1;
-
-  for (size_t i = 0; i < c->user_len; i++) {
-    unsigned char ch = (unsigned char)c->user[i];
-    if (!name_char_ok(ch))
-      return -1;
-    /* ASCII fold, total over the allowlist above. `JediNakDev` is stored and
-     * displayed as `jedinakdev` forever: SimpleDB has no UPDATE, so there is
-     * no later repair and no second column holding the typed casing. */
-    dst[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : (char)ch;
-  }
-  dst[c->user_len] = '\0';
-  return 0;
+  /* The allowlist, the length and the fold are libcommon/playername.h's, so
+   * this reader and the client's form validator cannot disagree about what a
+   * legal name is. */
+  return player_name_fold(dst, cap, c->user, c->user_len);
 }
 
 int cred_password_ok_for_register(const cred_t *c) {
@@ -107,10 +87,6 @@ static void hex_encode(const unsigned char *in, size_t n, char *out) {
   out[n * 2] = '\0';
 }
 
-/* Lowercase hex only, which is what this library writes. An uppercase digit
- * from a hand-edited row is a rejection rather than a silent acceptance,
- * because the two would hash to different salts and the account would be
- * unloggable in a way nothing reported. */
 static int hex_nibble(unsigned char c) {
   if (c >= '0' && c <= '9')
     return c - '0';

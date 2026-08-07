@@ -1,5 +1,6 @@
-/*
- * screens.c - lobby UI: connect, menu, join, wait for start.
+/**
+ * @file screens.c
+ * @brief Lobby UI: connect, menu, join, wait for start.
  *
  * Shape follows BallotBox's src/ballotu/screens.c (tetrisui_input ->
  * tetrisui_progress -> tetrisui_message, menus built from an array of

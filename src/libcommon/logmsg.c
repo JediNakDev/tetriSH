@@ -11,9 +11,11 @@
 #include "libcommon/logmsg.h"
 
 #include "libcommon/rc.h"
+#include "libcommon/root.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -146,7 +148,11 @@ int log_open(const char *socket_path)
 
     log_close();
     memcpy(g_path, socket_path, strlen(socket_path) + 1);
-    log_load_rc(RC_PATH);
+    {
+        char rc_file[PATH_MAX];
+        if (tetrish_path(rc_file, sizeof rc_file, RC_PATH) == 0)
+            log_load_rc(rc_file);
+    }
     return sender_connect();
 }
 

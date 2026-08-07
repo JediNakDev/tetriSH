@@ -1,5 +1,6 @@
-/*
- * net.c - the real backend: TCP + tetrissh + htttp.
+/**
+ * @file net.c
+ * @brief The real backend: TCP + tetrissh + htttp.
  *
  * Everything here is the mirror image of tetrisd's session.c. The server
  * accepts and pushes; we connect and receive. Both ends speak the same htttp
@@ -21,9 +22,7 @@
 #include "tetrisu/client.h"
 #include "tetrisu/mock.h"
 #include "libhtttp/htttp.h"
-#include "libtetrisauth/authstatus.h" /* AUTH_STATUS_COUNTS - the one predicate
-                                       * both sides of the wire implement; a
-                                       * macro, so this costs no link edge */
+#include "libcommon/authbudget.h"
 
 /* The server dispatches on METHOD alone and ignores the path (session.c
  * session_dispatch). htttp still requires a syntactically valid one, so send
@@ -92,10 +91,9 @@ int client_connect(Client *c, const char *ip, int port, const char *ca_path)
  * memset clears it moments later regardless. */
 static void clear_auth(Client *c)
 {
-    c->auth_fails = 0;
+    auth_budget_reset(&c->auth);
     c->auth_pending = AUTH_NONE;
     c->auth_reply = AUTH_NONE;
-    c->auth_reply_was_401 = false;
 }
 
 void client_disconnect(Client *c)
@@ -255,34 +253,21 @@ int client_guest(Client *c)
 
 /* --- receive ------------------------------------------------------------- */
 
-/*
- * Decide what an auth reply MEANS: does it count toward the cap, does it
- * clear auth_pending, is it a success. Shared by both backends (#62) - a
- * backend's whole job is to hand back a status, and this is the only place
- * that reads AUTH_STATUS_COUNTS() or compares against 401, so mock.c cannot
- * become a second copy of #56's rule even by accident.
+/**
+ * Turns an auth reply into an event, moving the budget on the way.
+ *
+ * Called by both backends (#62) - a backend's whole job is to hand back a
+ * status, and this is the only place that consults the budget, so mock.c
+ * cannot become a second copy of #56's rule even by accident.
  */
 static ClientEvent fold_auth_reply(Client *c)
 {
-    AuthMethod method = c->auth_pending;
+    c->auth_reply = c->auth_pending;
     c->auth_pending = AUTH_NONE;
-    c->auth_reply = method;
 
-    int status = c->last_reject;
-    if (AUTH_STATUS_COUNTS(status))
-    {
-        c->auth_fails++;
-        /* Only a 401 - never a 404 - is followed by the server's shutdown()
-         * (#55, #61): a wrong password burns the connection, a nonexistent
-         * user does not. auth_reply_was_401 exists to let the NEXT
-         * client_service() call recognise that specific disconnect. */
-        if (status == 401)
-            c->auth_reply_was_401 = true;
-    }
-
-    if (status >= 200 && status < 300)
-        return CLI_EV_AUTH_OK;
-    return CLI_EV_REJECT;
+    return auth_budget_reply(&c->auth, c->last_reject) == AUTH_VERDICT_OK
+               ? CLI_EV_AUTH_OK
+               : CLI_EV_REJECT;
 }
 
 /* Real backend's receive body. Renamed from client_service (#62): the mock
@@ -432,8 +417,7 @@ ClientEvent client_service(Client *c)
      * "was the LAST client_service() call's event a counted auth 401" -
      * exactly the fact a cap-exhaustion POLLHUP needs and cannot carry
      * itself (#61). Cleared unconditionally: it is good for one call only. */
-    bool possible_cap = c->auth_reply_was_401;
-    c->auth_reply_was_401 = false;
+    bool possible_cap = auth_budget_hangup_is_cap(&c->auth);
 
     ClientEvent ev = c->mock ? mock_service(c) : net_service(c);
 

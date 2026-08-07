@@ -1,5 +1,6 @@
-/*
- * socket/runner.c - putting a SocketRunner where socket.c expects to find one.
+/**
+ * @file socket/runner.c
+ * @brief Putting a SocketRunner where socket.c expects to find one.
  *
  * The contract, and the mechanics/policy line it draws, are in
  * include/libtetrisdb/runner.h.
@@ -22,6 +23,10 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "libtetrisdb/dbconf.h"
+
+#include <stddef.h>
+#include <sys/file.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -29,87 +34,61 @@
 #include <time.h>
 #include <unistd.h>
 
-#define TDB_RUNNER_DEFAULT_JAR "db/dist/simpledb.jar"
-#define TDB_RUNNER_DEFAULT_JAVA "java"
-#define TDB_RUNNER_DEFAULT_DIR "var/db"
-#define TDB_RUNNER_DEFAULT_IPC "var/run/tetrisdb.sock"
+/* The db_ namespace's values and bounds are libtetrisdb/dbconf.h's, shared
+ * with socket/socket.c and with libtetrisauth's login path. Only the readiness
+ * wait is this file's alone. */
 #define TDB_RUNNER_DEFAULT_WAIT_MS 10000
-
-/* Sessions the runner serves concurrently. 16 rather than SocketRunner's own
- * default of 8 because a session process holds a connection only for the
- * length of one login, and #51 measured 16 comfortably inside the NO STEAL
- * BufferPool. Raise --pages with it if transactions ever get larger. */
-#define TDB_RUNNER_DEFAULT_SESSIONS 16
 
 const char *const tdb_rc_keys[] = {
     "db_dir", "db_ipc", "db_sessions", "db_jar", "db_java", "db_timeout",
     NULL,
 };
 
-typedef struct {
-  tdb_runner_opts_t opts;
-  char defect[128];
-} runner_conf_t;
-
-static int parse_int(const char *value, long lo, long hi, int *out) {
-  char *end;
-  long n = strtol(value, &end, 10);
-
-  if (end == value || *end != '\0' || n < lo || n > hi)
-    return -1;
-  *out = (int)n;
-  return 0;
-}
-
-static int copy_value(char *dst, size_t cap, const char *value) {
-  size_t len = strlen(value);
-
-  if (len == 0 || len >= cap)
-    return -1;
-  memcpy(dst, value, len + 1);
-  return 0;
-}
-
-static void note_bad(runner_conf_t *conf, const char *key,
-                     const char *value) {
-  if (conf->defect[0] == '\0')
-    snprintf(conf->defect, sizeof(conf->defect), "%s = %s", key, value);
-}
-
-static void apply_rc(const char *key, const char *value, void *ctx) {
-  runner_conf_t *conf = ctx;
-  int ignored;
-
-  if (strcmp(key, "db_dir") == 0) {
-    if (copy_value(conf->opts.dir, sizeof(conf->opts.dir), value) != 0)
-      note_bad(conf, key, value);
-  } else if (strcmp(key, "db_ipc") == 0) {
-    if (copy_value(conf->opts.ipc,
-                   sizeof(((struct sockaddr_un *)0)->sun_path), value) != 0)
-      note_bad(conf, key, value);
-  } else if (strcmp(key, "db_sessions") == 0) {
-    if (parse_int(value, 1, MAX_SESSIONS, &conf->opts.sessions) != 0)
-      note_bad(conf, key, value);
-  } else if (strcmp(key, "db_jar") == 0) {
-    if (copy_value(conf->opts.jar, sizeof(conf->opts.jar), value) != 0)
-      note_bad(conf, key, value);
-  } else if (strcmp(key, "db_java") == 0) {
-    if (copy_value(conf->opts.java, sizeof(conf->opts.java), value) != 0)
-      note_bad(conf, key, value);
-  } else if (strcmp(key, "db_timeout") == 0) {
-    if (parse_int(value, 100, 60000, &ignored) != 0)
-      note_bad(conf, key, value);
-  } else if (strncmp(key, "db_", 3) == 0) {
-    note_bad(conf, key, value);
-  }
-}
+/*
+ * The complete db_ namespace, as a table.
+ *
+ * db_timeout is check_only here: bin/tetrisdb owns the namespace and refuses a
+ * bad value while an operator is watching, but the key is consumed by
+ * bin/session's login path (libtetrisauth's authconf.c), not by the launcher.
+ * It used to be validated into a local called `ignored`, which read like dead
+ * code and was the opposite.
+ */
+static const rc_key_t DB_KEYS[] = {
+    {.key = "db_dir",
+     .type = RC_STR,
+     .off = offsetof(tdb_runner_opts_t, dir),
+     .cap = sizeof(((tdb_runner_opts_t *)0)->dir)},
+    {.key = "db_ipc",
+     .type = RC_STR,
+     .off = offsetof(tdb_runner_opts_t, ipc),
+     .cap = sizeof(((tdb_runner_opts_t *)0)->ipc),
+     .max_len = TDB_IPC_MAX},
+    {.key = "db_sessions",
+     .type = RC_INT,
+     .off = offsetof(tdb_runner_opts_t, sessions),
+     .lo = 1,
+     .hi = MAX_SESSIONS},
+    {.key = "db_jar",
+     .type = RC_STR,
+     .off = offsetof(tdb_runner_opts_t, jar),
+     .cap = sizeof(((tdb_runner_opts_t *)0)->jar)},
+    {.key = "db_java",
+     .type = RC_STR,
+     .off = offsetof(tdb_runner_opts_t, java),
+     .cap = sizeof(((tdb_runner_opts_t *)0)->java)},
+    {.key = "db_timeout",
+     .type = RC_INT,
+     .lo = TDB_TIMEOUT_MIN_MS,
+     .hi = TDB_TIMEOUT_MAX_MS,
+     .check_only = true},
+};
 
 void tdb_runner_opts_default(tdb_runner_opts_t *opts) {
-  snprintf(opts->dir, sizeof(opts->dir), "%s", TDB_RUNNER_DEFAULT_DIR);
-  snprintf(opts->jar, sizeof(opts->jar), "%s", TDB_RUNNER_DEFAULT_JAR);
-  snprintf(opts->java, sizeof(opts->java), "%s", TDB_RUNNER_DEFAULT_JAVA);
-  snprintf(opts->ipc, sizeof(opts->ipc), "%s", TDB_RUNNER_DEFAULT_IPC);
-  opts->sessions = TDB_RUNNER_DEFAULT_SESSIONS;
+  snprintf(opts->dir, sizeof(opts->dir), "%s", TDB_DEFAULT_DIR);
+  snprintf(opts->jar, sizeof(opts->jar), "%s", TDB_DEFAULT_JAR);
+  snprintf(opts->java, sizeof(opts->java), "%s", TDB_DEFAULT_JAVA);
+  snprintf(opts->ipc, sizeof(opts->ipc), "%s", TDB_DEFAULT_IPC);
+  opts->sessions = TDB_DEFAULT_SESSIONS;
   opts->recover = 1;
 }
 
@@ -117,24 +96,70 @@ int tdb_runner_opts_load(const char *rc_path, tdb_runner_opts_t *opts) {
   if (rc_path == NULL || opts == NULL)
     return -1;
 
-  runner_conf_t conf;
-  memset(&conf, 0, sizeof(conf));
-  conf.opts = *opts;
+  tdb_runner_opts_t scratch = *opts;
+  rc_defect_t defect;
 
-  int applied = rc_load(rc_path, apply_rc, &conf);
-  if (applied < 0) {
+  int applied = rc_bind(rc_path, DB_KEYS, sizeof DB_KEYS / sizeof DB_KEYS[0],
+                        &scratch, "db_", &defect);
+  if (applied == RC_E_OPEN) {
     fprintf(stderr, "tetrisdb: cannot read %s: %s\n", rc_path,
             strerror(errno));
     return -1;
   }
-  if (conf.defect[0] != '\0') {
-    fprintf(stderr, "tetrisdb: %s: invalid directive (%s)\n", rc_path,
-            conf.defect);
+  if (applied < 0) {
+    fprintf(stderr, "tetrisdb: %s: invalid directive (%s = %s)\n", rc_path,
+            defect.key, defect.value);
     return -1;
   }
 
-  *opts = conf.opts;
+  *opts = scratch;
   return applied;
+}
+
+/** The lockfile inside a data directory. Called by tdb_runner_lock(). */
+static int lock_path(const char *db_dir, char *path, size_t cap) {
+  int n = snprintf(path, cap, "%s/.runner.lock", db_dir);
+  return (n < 0 || (size_t)n >= cap) ? -1 : 0;
+}
+
+int tdb_runner_lock(const char *db_dir, char *path, size_t cap) {
+  if (db_dir == NULL || db_dir[0] == '\0' || path == NULL) {
+    fprintf(stderr, "tetrisdb: no data directory set\n");
+    return -1;
+  }
+  if (tdb_mkdir_p(db_dir) != 0)
+    return -1;
+  if (lock_path(db_dir, path, cap) != 0) {
+    fprintf(stderr, "tetrisdb: lock path too long for %s\n", db_dir);
+    return -1;
+  }
+
+  int opened = open(path, O_RDWR | O_CREAT, 0640);
+  if (opened < 0) {
+    fprintf(stderr, "tetrisdb: open %s: %s\n", path, strerror(errno));
+    return -1;
+  }
+
+  /* tdb_runner_spawn() replaces fd 0, 1 and 2 in the child, so a low
+   * descriptor here would become one of them. F_DUPFD does not set
+   * FD_CLOEXEC, which is equally load-bearing: the JVM must inherit this. */
+  int fd = opened;
+  if (fd <= STDERR_FILENO) {
+    fd = fcntl(opened, F_DUPFD, STDERR_FILENO + 1);
+    close(opened);
+    if (fd < 0) {
+      fprintf(stderr, "tetrisdb: duplicate %s: %s\n", path, strerror(errno));
+      return -1;
+    }
+  }
+
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    fprintf(stderr, "tetrisdb: %s is locked - a runner already owns %s\n",
+            path, db_dir);
+    close(fd);
+    return -1;
+  }
+  return fd;
 }
 
 pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd) {
@@ -167,7 +192,7 @@ pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd) {
   }
 
   snprintf(sessions, sizeof(sessions), "--sessions=%d",
-           opts->sessions > 0 ? opts->sessions : TDB_RUNNER_DEFAULT_SESSIONS);
+           opts->sessions > 0 ? opts->sessions : TDB_DEFAULT_SESSIONS);
 
   /* Built here rather than in the child: after fork() only async-signal-safe
    * calls are allowed, and snprintf is not one of them. */

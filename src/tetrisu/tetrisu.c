@@ -1,5 +1,6 @@
-/*
- * tetrisu.c - terminal game client: entry point and lobby state machine.
+/**
+ * @file tetrisu.c
+ * @brief Terminal game client: entry point and lobby state machine.
  *
  * Mirror of a server session: connects to tetrisd, runs the tetrissh
  * handshake, then sends the player's commands as htttp requests and receives

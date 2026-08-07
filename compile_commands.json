@@ -1,0 +1,260 @@
+[
+  {
+    "file": "src/tetrish/system_programs/sys.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/system_programs/sys.c",
+      "-o",
+      "bin/sys"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/sys"
+  },
+  {
+    "file": "src/tetrish/lib/perms.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/lib/perms.c",
+      "-o",
+      "bin/sys"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/sys"
+  },
+  {
+    "file": "src/tetrish/lib/rc_parser.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/lib/rc_parser.c",
+      "-o",
+      "bin/sys"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/sys"
+  },
+  {
+    "file": "src/tetrish/system_programs/ldr.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/system_programs/ldr.c",
+      "-o",
+      "bin/ldr"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/ldr"
+  },
+  {
+    "file": "src/tetrish/system_programs/ld.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/system_programs/ld.c",
+      "-o",
+      "bin/ld"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/ld"
+  },
+  {
+    "file": "src/tetrish/system_programs/find.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/system_programs/find.c",
+      "-o",
+      "bin/find"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/find"
+  },
+  {
+    "file": "src/tetrish/system_programs/dcheck.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/system_programs/dcheck.c",
+      "-o",
+      "bin/dcheck"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/dcheck"
+  },
+  {
+    "file": "src/tetrish/system_programs/backup.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/system_programs/backup.c",
+      "-o",
+      "bin/backup"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/backup"
+  },
+  {
+    "file": "src/tetrish/system_programs/dspawn.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/system_programs/dspawn.c",
+      "-o",
+      "bin/dspawn"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/dspawn"
+  },
+  {
+    "file": "src/libtetrissh/tetrissh.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "-c",
+      "src/libtetrissh/tetrissh.c",
+      "-o",
+      "src/libtetrissh/tetrissh.o"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "src/libtetrissh/tetrissh.o"
+  },
+  {
+    "file": "src/libhtttp/htttp.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "-c",
+      "src/libhtttp/htttp.c",
+      "-o",
+      "src/libhtttp/htttp.o"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "src/libhtttp/htttp.o"
+  },
+  {
+    "file": "src/libtetrisbrain/tetrisbrain.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "-c",
+      "src/libtetrisbrain/tetrisbrain.c",
+      "-o",
+      "src/libtetrisbrain/tetrisbrain.o"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "src/libtetrisbrain/tetrisbrain.o"
+  },
+  {
+    "file": "src/tetrish/main.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/main.c",
+      "-o",
+      "tetrish"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "tetrish"
+  },
+  {
+    "file": "src/tetrish/shell.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrish/shell.c",
+      "-o",
+      "tetrish"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "tetrish"
+  },
+  {
+    "file": "src/tetrisd/main.c",
+    "arguments": [
+      "/usr/bin/cc",
+      "-Wall",
+      "-Wextra",
+      "-O2",
+      "-Iinclude",
+      "-Iincludes",
+      "-I/opt/homebrew/opt/openssl@3/include",
+      "src/tetrisd/main.c",
+      "-o",
+      "bin/tetrisd"
+    ],
+    "directory": "/Users/jedi/Documents/programming/tetriSH",
+    "output": "bin/tetrisd"
+  }
+]

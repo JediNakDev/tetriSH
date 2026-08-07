@@ -1,8 +1,9 @@
 #ifndef TETRISLOGD_H
 #define TETRISLOGD_H
 
-/*
- * tetrislogd.h - internal interface of the tetriSH logging daemon.
+/**
+ * @file tetrislogd.h
+ * @brief Internal interface of the tetriSH logging daemon.
  *
  * tetrislogd owns one AF_UNIX datagram socket and one log file. Everything it
  * does is a consequence of one loop: read a datagram, validate it, append a

@@ -18,11 +18,32 @@ jobs:
       - name: Install OpenSSL
         run: brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
 
+      # Everything below through `ant dist` exists so that the database tests
+      # actually run here. Without a JDK and a built jar, every runner-gated
+      # case in test_db, test_auth and test_tetrisdb skips itself and the job
+      # still passes - which is how the whole tdb_start/tdb_submit/tdb_stop
+      # path, tdb_wire_response against real markers and every tdb_socket_exec
+      # against a real runner went uncovered on every push (#54).
+      - name: Install a JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build the SimpleDB jar
+        run: ant -f db/build.xml dist
+
       - name: Build
         run: make all
 
       - name: Run tests
+        # TETRISH_REQUIRE_RUNNER turns a skip into a failure. This job has a
+        # JDK and a jar, so a skip here means something is wrong with the
+        # runner rather than absent from the machine, and it is not permitted
+        # to pass quietly.
         run: make test
+        env:
+          TETRISH_REQUIRE_RUNNER: "1"
 
       - name: Build interactive test harnesses
         # ncurses harnesses need a TTY, so they are compile-checked only.

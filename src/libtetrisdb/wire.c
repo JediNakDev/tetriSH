@@ -1,5 +1,6 @@
-/*
- * wire.c - the line-oriented protocol both runners speak.
+/**
+ * @file wire.c
+ * @brief The line-oriented protocol both runners speak.
  *
  * "Write a line, read until the end marker" is the whole of it
  * (db/docs/c-daemon-integration.md section 4), and it is identical over

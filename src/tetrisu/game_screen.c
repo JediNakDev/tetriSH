@@ -1,6 +1,6 @@
-/*
- * game_screen.c - live gameplay screen (ncurses board renderer + real-time
- * loop).
+/**
+ * @file game_screen.c
+ * @brief Live gameplay screen (ncurses board renderer + real-time * loop).
  *
  * Author: Phatsakorn Ukanchanakitti
  */

@@ -46,6 +46,7 @@
 #include <openssl/crypto.h>
 
 #include "libcommon/logmsg.h"
+#include "libcommon/root.h"
 #include "libcommon/rc.h"
 #include "libtetrisauth/config.h"
 #include "libtetrisauth/provision.h"
@@ -76,41 +77,6 @@ static void report(log_level_t level, const char *fmt, ...) {
 
 /* The lock has to exist before tdb_ensure_table() creates the table, so its
  * directory is the one small piece of step 1 that may need creating. */
-static int mkdir_p(const char *path) {
-  char buf[PATH_MAX];
-
-  if (snprintf(buf, sizeof buf, "%s", path) >= (int)sizeof buf) {
-    report(LOG_ERROR, "database directory path is too long: %s", path);
-    return -1;
-  }
-
-  for (char *p = buf + 1; *p != '\0'; p++) {
-    if (*p != '/')
-      continue;
-    *p = '\0';
-    if (mkdir(buf, 0750) != 0 && errno != EEXIST) {
-      report(LOG_ERROR, "mkdir %s: %s", buf, strerror(errno));
-      return -1;
-    }
-    *p = '/';
-  }
-  if (mkdir(buf, 0750) != 0 && errno != EEXIST) {
-    report(LOG_ERROR, "mkdir %s: %s", buf, strerror(errno));
-    return -1;
-  }
-
-  struct stat st;
-  if (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode)) {
-    report(LOG_ERROR, "%s is not a directory", buf);
-    return -1;
-  }
-  return 0;
-}
-
-/* The directory holding path, created the same way db_dir's is. The launcher
- * owns the socket and the runner's stderr file as much as it owns the lock, and
- * a missing directory under either surfaces far from its cause: the socket's
- * turns into a Java bind failure that reads like the JDK trap. */
 static int mkdir_parent(const char *path) {
   char buf[PATH_MAX];
 
@@ -123,7 +89,7 @@ static int mkdir_parent(const char *path) {
   if (slash == NULL || slash == buf)
     return 0; /* the working directory, or "/" - both already exist */
   *slash = '\0';
-  return mkdir_p(buf);
+  return tdb_mkdir_p(buf);
 }
 
 static int runner_lock_path(const char *db_dir, char *path, size_t pathlen) {
@@ -134,41 +100,16 @@ static int runner_lock_path(const char *db_dir, char *path, size_t pathlen) {
   return 0;
 }
 
+/**
+ * Takes the runner lock and clears any stale pid from it.
+ *
+ * The fd hygiene the JVM inheritance depends on is tdb_runner_lock()'s, so it
+ * is enforced by the module that imposes it rather than restated here.
+ */
 static int acquire_lock(const char *db_dir, char *path, size_t pathlen) {
-  if (mkdir_p(db_dir) != 0)
+  int fd = tdb_runner_lock(db_dir, path, pathlen);
+  if (fd < 0)
     return -1;
-  if (runner_lock_path(db_dir, path, pathlen) != 0)
-    return -1;
-
-  int opened = open(path, O_RDWR | O_CREAT, 0640);
-  if (opened < 0) {
-    report(LOG_ERROR, "open %s: %s", path, strerror(errno));
-    return -1;
-  }
-
-  /* tdb_runner_spawn() replaces fd 0, 1 and 2 in the child. Duplicate low
-   * descriptors before locking so the inherited open file description cannot
-   * accidentally become stdin, stdout or stderr. F_DUPFD does not add
-   * FD_CLOEXEC, which is equally load-bearing here. */
-  int fd = opened;
-  if (fd <= STDERR_FILENO) {
-    fd = fcntl(opened, F_DUPFD, STDERR_FILENO + 1);
-    close(opened);
-    if (fd < 0) {
-      report(LOG_ERROR, "duplicate %s: %s", path, strerror(errno));
-      return -1;
-    }
-  }
-
-  /* A socket probe is not a substitute. It races, and two runners using two
-   * socket paths can still corrupt this one directory. The JVM inherits this
-   * open file description, so the kernel releases the lock exactly when the
-   * runner dies, including after SIGKILL. See ADR 0002. */
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-    report(LOG_ERROR, "%s is locked - a runner already owns %s", path, db_dir);
-    close(fd);
-    return -1;
-  }
 
   /* Once the lock is ours, any old pid is necessarily stale. Clear it before
    * preflight so the file names an owner exactly when one exists. A duplicate
@@ -290,13 +231,27 @@ static void stop_failed_child(pid_t pid) {
     ;
 }
 
+/*
+ * Loads and validates the rc file. Called by start() and check().
+ *
+ * The root is resolved here rather than assumed, because this is the one
+ * operator-facing preflight: ADR 0003 finding 2 is that correctness otherwise
+ * rests on the working directory a process inherited, and a wrong one used to
+ * succeed silently and fail later on something unrelated. With a human
+ * watching, it fails at the point of the mistake instead.
+ */
 static int load_config(tdb_runner_opts_t *opts, int validate_auth) {
+  char rc_file[PATH_MAX];
+
   tdb_runner_opts_default(opts);
 
-  int applied = tdb_runner_opts_load(RC_PATH, opts);
+  if (tetrish_path(rc_file, sizeof rc_file, RC_PATH) != 0)
+    return -1;
+
+  int applied = tdb_runner_opts_load(rc_file, opts);
   if (applied < 0)
     return -1;
-  if (validate_auth && tauth_rc_validate(RC_PATH) < 0)
+  if (validate_auth && tauth_rc_validate(rc_file) < 0)
     return -1;
   return applied;
 }
@@ -337,7 +292,7 @@ static int start(void) {
   }
 
   char secret_err[256];
-  if (tauth_secret_provision(".", secret_err, sizeof secret_err) != 0) {
+  if (tauth_secret_provision(tetrish_root(), secret_err, sizeof secret_err) != 0) {
     report(LOG_ERROR, "cannot provision auth/jwt_secret: %s", secret_err);
     goto fail_locked;
   }
@@ -406,7 +361,7 @@ static int check(void) {
           opts.java);
 
   unsigned char secret[64];
-  int secret_len = tauth_secret_load(".", secret, sizeof secret);
+  int secret_len = tauth_secret_load(tetrish_root(), secret, sizeof secret);
   OPENSSL_cleanse(secret, sizeof secret);
   if (secret_len < 0)
     fprintf(stderr, "tetrisdb: secret: unusable path=auth/jwt_secret\n");

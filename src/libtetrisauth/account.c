@@ -1,5 +1,6 @@
-/*
- * account.c - the two exchanges with the user table.
+/**
+ * @file account.c
+ * @brief The two exchanges with the user table.
  *
  * Phase 4e (#55). The query shapes are #47's, the transaction and the
  * semaphore are #44's, the connection and its deadline are
@@ -98,12 +99,9 @@ static unsigned jitter_us(void) {
   return REG_POLL_MIN_US + state % REG_POLL_SPAN_US;
 }
 
-/*
- * Open the connection this operation owns, resolved from the frozen config.
- * NULL means "no answer is coming", which the caller reports as 500 without
- * asking which of the several ways it failed - they are one thing to the
- * client, and socket.h deliberately does not distinguish them.
- */
+/** Opens the connection this operation owns, from the frozen config. NULL is
+ * "no answer is coming", reported as 500 without asking which of the several
+ * ways it failed - they are one thing to the client. */
 static tdb_socket_t *conn_open(void) {
   tdb_socket_opts_t opts;
   const auth_conf_t *conf = auth_conf();
@@ -115,17 +113,14 @@ static tdb_socket_t *conn_open(void) {
   return tdb_socket_open(&opts);
 }
 
-/*
- * sem_trywait in a jittered loop, bounded by REG_WAIT_MS. Returns the
+/** sem_trywait in a jittered loop, bounded by REG_WAIT_MS. Returns the
  * semaphore, or NULL.
- *
  * NOT sem_wait(): the textbook blocking wait is an unbounded hang holding a
  * client that has already handshaked, which is the exact failure every
  * deadline in this library exists to remove. NOT sem_timedwait() either -
  * macOS does not implement it and CI runs on macOS. NOT sem_init(): tetrisd
  * forks AND execs the session binary, so an unnamed semaphore in memory does
- * not survive, and macOS does not implement that one either.
- */
+ * not survive, and macOS does not implement that one either. */
 static sem_t *reg_acquire(void) {
   sem_t *sem = sem_open(REG_SEM_NAME, O_CREAT, 0600, 1);
   if (sem == SEM_FAILED) {
@@ -169,15 +164,12 @@ static int field_text(const char *src, size_t len, char *dst, size_t cap) {
   return 0;
 }
 
-/*
- * The id for the next row: max(id) + 1, or 1 on an empty table.
- *
+/** The id for the next row: max(id) + 1, or 1 on an empty table.
  * Returns -1 when the reply is not a table at all, which the caller turns into
  * a 500 rather than a guess: an id chosen from a misread reply collides with a
  * real account, and a token's sub would then name the wrong person. A negative
  * stored value is treated as an empty table, because that is one way an
- * aggregate over no rows can print.
- */
+ * aggregate over no rows can print. */
 static long long next_id(const char *body) {
   int rows = tdb_row_count(body);
   if (rows < 0)
@@ -308,17 +300,13 @@ acct_status_t account_login(const char *name, const cred_t *c, long long *id) {
   return ACCT_OK;
 }
 
-/*
- * One attempt at the registration transaction on an open connection.
- *
+/** One attempt at the registration transaction on an open connection.
  * Returns the tdb status of whatever ended it, so the caller can tell "run it
  * again" (TDB_RETRY) from "give up", and reports the outcome through *taken
  * and *id.
- *
  * THE WHOLE TRANSACTION IS THE RETRY UNIT, never the insert alone: an aborted
  * transaction is gone, so resubmitting the insert by itself would run it
- * outside the existence check that makes it safe.
- */
+ * outside the existence check that makes it safe. */
 static tdb_status_t register_txn(tdb_socket_t *conn, const char *quoted,
                                  const char *salt_hex, const char *digest_hex,
                                  int iters, int *taken, long long *id) {

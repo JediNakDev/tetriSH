@@ -1,8 +1,9 @@
 #ifndef TETRISU_MOCK_H
 #define TETRISU_MOCK_H
 
-/*
- * mock.h - the fake backend, for developing and demoing the UI with no server.
+/**
+ * @file mock.h
+ * @brief The fake backend, for developing and demoing the UI with no server.
  *
  * BallotBox does this too (src/ballotu/mock.c), but there the screens call the
  * mock directly, so the mock IS the application and there is no real path. Here
@@ -48,7 +49,7 @@ typedef enum
     /* --- auth scenarios (#62) --- */
     MOCK_BADPASS,  /* LOGIN -> 401 (wrong password); REGISTER/GUEST -> 200.
                     * The counted failure that re-opens on the password
-                    * field; keep submitting to see auth_fails climb and
+                    * field; keep submitting to see the counter climb and
                     * #57's warning appear from the second one. */
     MOCK_NOUSER,   /* LOGIN -> 404 (no such user); REGISTER/GUEST -> 200.
                     * The other counted failure - re-opens on the username

@@ -1,5 +1,6 @@
-/*
- * tauth.c - the entry point session.c calls.
+/**
+ * @file tauth.c
+ * @brief The entry point session.c calls.
  *
  * Phase 4e (#55). The contract, the invariants and the rejected alternatives
  * are in include/libtetrisauth/tetrisauth.h. Read it before changing a line
@@ -27,11 +28,12 @@
 
 #include "libcommon/limits.h"
 #include "libcommon/logmsg.h"
-#include "libtetrisauth/authstatus.h"
 #include "libtetrisauth/jwt.h"
 #include "libtetrisauth/provision.h"
 #include "libtetrisauth/tetrisauth.h"
 
+#include "libcommon/authbudget.h"
+#include "libcommon/root.h"
 #include "tauth_priv.h"
 
 /* provision.h's upper bound on a usable secret. A local constant rather than
@@ -67,42 +69,25 @@
  * recovers. Reachability is discovered by the login that needs it, every time.
  */
 
-/*
- * The session tauth_login() was handed, retained so tauth_offer() can write.
- *
- * tauth_offer() has no session_t and still has to answer 409 on the wire, so
- * the session is held here, on the same one-process-one-client justification
- * as everything else in this block. The alternative is handing the status back
- * for session_push_reject() to send, which is a line in his file and teaches
- * it that 409 exists.
- */
-static session_t *g_sh;
+static session_t *g_sh; /**< The session tauth_login() was handed; retained
+                          because tauth_offer() takes no session_t and still
+                          has to answer 409 on the wire. */
 
-/*
- * This client's roster display name, and the guest flag.
- *
- * They are one variable rather than two. A username is 1..15 characters, so
- * empty means guest and non-empty means signed in, with no way for the two to
- * disagree. A separate bool would be a second variable with four states, one
- * of them illegal, held correct by whoever remembers to write both - which is
- * the shape #55 overturned #48's design to delete, and it would be odd to
- * reintroduce it three lines below the comment explaining why.
- */
-static char g_name[MAX_PLAYER_NAME];
+static char g_name[MAX_PLAYER_NAME]; /**< Display name AND the guest flag: a
+                                       username is 1..15 characters, so empty
+                                       means guest and the two cannot
+                                       disagree. Read by tauth_name(). */
 
 /* Failed credential attempts on this connection: 401 and 404 only, never
  * reset (#56). Only tauth_login() can move it, because identity is fixed by
  * the exchange it runs and no credential can be offered afterwards. */
-static int g_failures;
+static auth_budget_t g_budget;
 
-/*
- * Answer on the wire. body is NUL-terminated or NULL.
- *
+/** Answer on the wire. body is NUL-terminated or NULL.
  * The serialize buffer is scrubbed because the 200 carries a JWT in its body,
  * and a token left on the stack of a process that goes on to run a game is the
  * same class of residue #59 removed from session_recv(). It costs a memset of
- * one kilobyte per response.
- */
+ * one kilobyte per response. */
 static void reply(int status, const char *body) {
   htttp_response_t res;
   uint8_t out[REPLY_MAX];
@@ -127,41 +112,37 @@ static void reply(int status, const char *body) {
   OPENSSL_cleanse(out, sizeof out);
 }
 
-/*
- * THE ONE PLACE THE COUNTER MOVES. Returns its argument so it can wrap a call.
+/**
+ * The one place the counter moves. Returns its argument so it can wrap a call.
  *
- * It sees only responses to LOGIN and REGISTER, which is what keeps the rule
+ * Called only on responses to LOGIN and REGISTER, which is what keeps the rule
  * honest: a 401 refusing a JOIN that arrived before the client authenticated
- * is a desync, not a wrong password, and spending one of the user's attempts
- * on it would also put the server's count out of step with the client's, which
- * mirrors this predicate from authstatus.h and reports the number to the user.
+ * is a desync, not a wrong password, and spending an attempt on it would also
+ * put this count out of step with the client's, which runs the same
+ * libcommon/authbudget.h and reports the number to the user.
  */
 static int counted(int status) {
-  if (AUTH_STATUS_COUNTS(status))
-    g_failures++;
+  (void)auth_budget_reply(&g_budget, status);
   return status;
 }
 
+/** Has this connection spent its auth_max_attempts. */
 static bool attempts_exhausted(void) {
-  return g_failures >= auth_conf()->max_attempts;
+  return auth_budget_exhausted(&g_budget, auth_conf()->max_attempts);
 }
 
-/*
- * Run a LOGIN or REGISTER to completion, answer it, and return the status
- * sent. On 200 the display name is this client's from here on.
+/** Runs a LOGIN or REGISTER to completion and returns the status sent. Called
+ * by the two method arms of tauth_login()'s loop.
  *
- * ONE FUNCTION, ONE EXIT, because the secret and the token both have to be
- * scrubbed on every path including the failures - which is what makes the
- * scrub correct and also what makes it untestable, so it is closed by review
- * of this function's shape rather than by a case in the suite.
+ * ONE FUNCTION, ONE EXIT, because the secret and the token are scrubbed on
+ * every path including the failures - which is what makes the scrub correct
+ * and also untestable, so it is closed by review of this shape.
  *
- * The order of the first four steps is not arrangement, it is #58's and #60's:
- * the config and the secret are read BEFORE the semaphore, so a broken one
- * never stalls every other registration in the system, and BEFORE any row is
- * written, so REGISTER cannot create an account and then fail to mint - which
- * would answer 500 and then 409 on the retry, corrupting the meaning 409 was
- * given.
- */
+ * The order of the first four steps is #58's and #60's: config and secret are
+ * read BEFORE the semaphore, so a broken one never stalls every other
+ * registration, and BEFORE any row is written, so REGISTER cannot create an
+ * account and then fail to mint - which would answer 500 and then 409 on the
+ * retry, corrupting the meaning 409 was given. */
 static int credential_flow(const htttp_request_t *req, bool is_register) {
   unsigned char secret[SECRET_MAX];
   char token[JWT_MAX_LEN];
@@ -192,7 +173,7 @@ static int credential_flow(const htttp_request_t *req, bool is_register) {
     goto done;
   }
 
-  secret_len = tauth_secret_load(".", secret, sizeof secret);
+  secret_len = tauth_secret_load(tetrish_root(), secret, sizeof secret);
   if (secret_len < 0) {
     status = 500; /* secret.c already named the file and the defect */
     goto done;

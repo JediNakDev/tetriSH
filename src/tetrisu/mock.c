@@ -1,5 +1,6 @@
-/*
- * mock.c - fake backend so the UI can be built and demoed without a server.
+/**
+ * @file mock.c
+ * @brief Fake backend so the UI can be built and demoed without a server.
  *
  * Runs the real rules engine on a real clock. mock_service() advances
  * libtetrisbrain one tick per 50 ms, exactly as tetrisd's session.c does, and
@@ -256,7 +257,7 @@ ClientEvent mock_service(Client *c)
         c->last_reject = g_auth_status;
         /* Folded by client_service()'s fold_auth_reply(), same as the real
          * backend's response arm - mock.c never compares against 401 or
-         * touches AUTH_STATUS_COUNTS() itself (#62). */
+         * consults the budget itself (#62). */
         return CLI_EV_AUTH_REPLY;
     }
 

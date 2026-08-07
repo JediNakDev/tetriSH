@@ -1,5 +1,6 @@
-/*
- * jvm.c - the two things every runner needs before it can start.
+/**
+ * @file jvm.c
+ * @brief The two things every runner needs before it can start.
  */
 
 #include "jvm.h"

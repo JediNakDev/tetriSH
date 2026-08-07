@@ -1,5 +1,6 @@
-/*
- * socket/socket.c - one connection to the shared SocketRunner, under a deadline.
+/**
+ * @file socket/socket.c
+ * @brief One connection to the shared SocketRunner, under a * deadline.
  *
  * The contract and the reasoning are in include/libtetrisdb/socket.h. What is
  * here is the mechanics: connect, greeting, one statement at a time, close.
@@ -14,6 +15,9 @@
 
 /* wire.h, not pipe.h: this path has no child process, no queue and no tdb_t,
  * and taking only the shared header is what keeps it that way. */
+#include "libtetrisdb/dbconf.h"
+#include "libtetrisdb/socket.h"
+
 #include "../wire.h"
 
 #include <errno.h>
@@ -26,8 +30,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define TDB_DEFAULT_SOCK "var/run/tetrisdb.sock"
-#define TDB_DEFAULT_TIMEOUT_MS 2000
+/* The default socket path and deadline are libtetrisdb/dbconf.h's, shared with
+ * the launcher and with libtetrisauth's login path. */
 
 /* The per-connection greeting, exactly as SocketRunner writes it. Unlike
  * PipeRunner's, this one is not preceded by catalog-loading noise: that goes
@@ -37,25 +41,23 @@
 #define TDB_READY "<<READY>>"
 
 struct tdb_socket {
-  tdb_wire_t wire;      /* the socket, and its line buffer */
-  long long  deadline;  /* absolute monotonic ms; set at open */
-  tdb_status_t failed;  /* TDB_OK, or the terminal status this conn is stuck on */
+  tdb_wire_t wire;    /* the socket, and its line buffer */
+  long long deadline; /* absolute monotonic ms; set at open */
+  tdb_status_t
+      failed; /* TDB_OK, or the terminal status this conn is stuck on */
 };
 
 void tdb_socket_opts_default(tdb_socket_opts_t *opts) {
-  snprintf(opts->sock, sizeof(opts->sock), "%s", TDB_DEFAULT_SOCK);
+  snprintf(opts->sock, sizeof(opts->sock), "%s", TDB_DEFAULT_IPC);
   opts->timeout_ms = TDB_DEFAULT_TIMEOUT_MS;
 }
 
-/*
- * Connect to path, non-blocking, bounded by deadline. Returns the fd or -1
+/** Connect to path, non-blocking, bounded by deadline. Returns the fd or -1
  * (message on stderr).
- *
  * A unix-socket connect() usually completes immediately, but it can return
  * EINPROGRESS when the listener's backlog is full - which is exactly the
  * overloaded runner this deadline is for, so it is waited on rather than
- * treated as an error.
- */
+ * treated as an error. */
 static int connect_deadline(const char *path, long long deadline) {
   struct sockaddr_un addr;
 
@@ -138,7 +140,8 @@ static int connect_deadline(const char *path, long long deadline) {
 
 tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts) {
   if (opts == NULL || opts->sock[0] == '\0') {
-    fprintf(stderr, "tetrisdb: no socket path set (see tdb_socket_opts_t.sock)\n");
+    fprintf(stderr,
+            "tetrisdb: no socket path set (see tdb_socket_opts_t.sock)\n");
     return NULL;
   }
 
@@ -178,7 +181,7 @@ tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts) {
 }
 
 tdb_status_t tdb_socket_exec(tdb_socket_t *c, const char *sql, char *body,
-                           size_t cap) {
+                             size_t cap) {
   if (body != NULL && cap > 0)
     body[0] = '\0';
 

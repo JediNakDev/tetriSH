@@ -1,5 +1,6 @@
-/*
- * screen_auth.c - the auth gate: mode choice, credential form, result (#50).
+/**
+ * @file screen_auth.c
+ * @brief The auth gate: mode choice, credential form, result (#50).
  *
  * screen_auth(c) offers LOGIN / REGISTER / GUEST before entering the lobby.
  * Cancelling the mode choice quits the program because the session is gated
@@ -20,6 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "libcommon/playername.h"
 #include "libtetrisui/tetrisui.h"
 #include "tetrisu/mock.h"
 #include "tetrisu/screens.h"
@@ -33,22 +35,13 @@ static void say(const char *title, const char *line)
     tetrisui_message(title, lines, 1);
 }
 
-/* [A-Za-z0-9_-], 1-15 characters (#46, #47) - the allowlist both sides of
- * the wire enforce, so a name this rejects would only ever earn a 400 the
- * server was always going to send anyway (authstatus.h: a 400 from our own
- * client is a bug in our client, not a user mistake). */
+/* The rule is libcommon/playername.h's, shared with the server's credential
+ * reader, so a name this accepts is a name that side accepts. It used to be
+ * spelled here with isalnum(), which is locale-sensitive and could let through
+ * a name the server then refused. */
 static bool valid_username(const char *s)
 {
-    size_t len = strlen(s);
-    if (len < 1 || len > 15)
-        return false;
-    for (size_t i = 0; i < len; i++)
-    {
-        unsigned char ch = (unsigned char)s[i];
-        if (!isalnum(ch) && ch != '_' && ch != '-')
-            return false;
-    }
-    return true;
+    return player_name_ok(s, strlen(s));
 }
 
 /* 8-128 bytes, enforced at REGISTER only (#47, docs/libtetrisauth.md): a
@@ -76,12 +69,12 @@ static void warn_line(const Client *c, int status, char *buf, size_t buflen)
 {
     const char *base = (status == 401) ? "Incorrect password."
                                        : "No account with that username.";
-    if (c->auth_fails >= 2)
+    if (auth_budget_failures(&c->auth) >= 2)
         snprintf(buf, buflen,
                  "%s Attempt failed (%d failed so far on this connection). "
                  "The server closes the connection after auth_max_attempts "
                  "failed attempts on one connection.",
-                 base, c->auth_fails);
+                 base, auth_budget_failures(&c->auth));
     else
         snprintf(buf, buflen, "%s", base);
 }
@@ -260,7 +253,7 @@ static ScreenResult credential_flow(Client *c, bool registering)
         case 400:
             /* This client validated the allowlist above, so a 400 here is a
              * bug in this client, not a mistake the user can fix - nothing
-             * more specific to tell them (authstatus.h). */
+             * more specific to tell them (libcommon/authbudget.h). */
             snprintf(err_buf, sizeof err_buf,
                      "The server rejected that request. Try again.");
             error = err_buf;

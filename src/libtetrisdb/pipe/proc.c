@@ -1,5 +1,6 @@
-/*
- * pipe/proc.c - the PipeRunner child process, and starting and stopping it.
+/**
+ * @file pipe/proc.c
+ * @brief The PipeRunner child process, and starting and stopping it.
  *
  * The protocol (db/docs/c-daemon-integration.md, section 3) is strictly
  * half-duplex: one statement in, one response block out, in lock-step, with
@@ -28,6 +29,17 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#define TDB_DEFAULT_JAR "db/dist/simpledb.jar"
+#define TDB_DEFAULT_JAVA "java"
+#define TDB_DEFAULT_QCAP 256
+
+void tdb_opts_default(tdb_opts_t *opts) {
+  opts->dir[0] = '\0';
+  snprintf(opts->jar, sizeof(opts->jar), "%s", TDB_DEFAULT_JAR);
+  snprintf(opts->java, sizeof(opts->java), "%s", TDB_DEFAULT_JAVA);
+  opts->queue_cap = TDB_DEFAULT_QCAP;
+}
 
 /* The startup handshake, exactly as PipeRunner writes it. */
 #define TDB_READY "<<READY>>"

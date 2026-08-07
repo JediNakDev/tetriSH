@@ -5,10 +5,9 @@
  * exactly this.
  *
  * THIS TARGET IS ALSO AN ARCHITECTURAL ASSERTION. It compiles against
- * src/libtetrisauth/jwt.c, src/libtetrisauth/jwt_helper/b64url.c and
- * src/libtetrisauth/jwt_helper/json.c, and links -lcrypto only, so an
- * #include "libtetrissh/..." in any of them stops it linking. The portability
- * claim they rest on is a build failure rather than a review comment.
+ * src/libtetrisauth/jwt.c and links -lcrypto only, so an
+ * #include "libtetrissh/..." in it stops it linking. The portability claim
+ * that file rests on is a build failure rather than a review comment.
  *
  * Every case here is black box through jwt_mint() and jwt_verify(), including
  * the base64url and JSON ones. Both are reachable directly now that they are

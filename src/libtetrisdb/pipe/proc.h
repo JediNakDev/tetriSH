@@ -1,17 +1,17 @@
 #ifndef LIBTETRISDB_PIPE_PROC_H
 #define LIBTETRISDB_PIPE_PROC_H
 
-/*
- * pipe.h - the PipeRunner child, private to the fire-and-forget path.
+/**
+ * @file proc.h
+ * @brief The PipeRunner child, private to the fire-and-forget path.
  *
- * Split out so the child-process handling (pipe/proc.c) can be reasoned about
- * and tested without the queue and worker thread (pipe/queue.c) around it.
- * Nothing here is visible to callers.
+ * Included by pipe/proc.c and pipe/queue.c and nothing else. Split out so the
+ * child-process handling can be reasoned about without the queue and worker
+ * thread around it.
  *
- * Nothing on the query path includes this file. socket/socket.c takes wire.h alone, so
- * "the login path does not depend on the logging path" is a fact the compiler
- * holds rather than a rule someone has to keep - reaching for tdb_t from
- * socket/socket.c means adding an include first, which is exactly the moment to notice.
+ * Nothing on the query path includes this file: socket/socket.c takes wire.h
+ * alone, so "the login path does not depend on the logging path" is a fact the
+ * compiler holds rather than a rule someone has to keep.
  */
 
 #include "libtetrisdb/pipe.h"
@@ -20,11 +20,11 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-/* One PipeRunner child and the two pipes to it. */
+/** One PipeRunner child and the two pipes to it. */
 typedef struct {
-    pid_t      pid;   /* child, or -1 when not running           */
-    int        in_fd; /* we write statements here -> child stdin  */
-    tdb_wire_t out;   /* we read responses here <- child stdout   */
+    pid_t      pid;   /**< Child, or -1 when not running. */
+    int        in_fd; /**< Statements are written here, to the child's stdin. */
+    tdb_wire_t out;   /**< Responses are read here, from the child's stdout. */
 } tdb_proc_t;
 
 /*

@@ -1,8 +1,9 @@
 #ifndef TETRISU_SCREENS_H
 #define TETRISU_SCREENS_H
 
-/*
- * screens.h - the lobby UI, everything up to the moment the game starts.
+/**
+ * @file screens.h
+ * @brief The lobby UI, everything up to the moment the game starts.
  *
  * Screens read a Client and call client_* on it. They never touch a socket, so
  * the same code drives the real server and the mock backend.

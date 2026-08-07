@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include "libcommon/authbudget.h"
 #include "tetrisu/client.h"
 #include "tetrisu/mock.h"
 
@@ -100,7 +101,7 @@ static void test_which_statuses_count(void) {
         check(ev == (cases[i].status == 200 ? CLI_EV_AUTH_OK : CLI_EV_REJECT),
               cases[i].what);
         check(c.last_reject == cases[i].status, cases[i].what);
-        check(c.auth_fails == cases[i].counts, cases[i].what);
+        check(auth_budget_failures(&c.auth) == cases[i].counts, cases[i].what);
         /* The method the status answered, so a screen can re-open on the
          * right field after client_service() has cleared auth_pending. */
         check(c.auth_reply == cases[i].method, cases[i].what);
@@ -122,13 +123,13 @@ static void test_only_401_arms_the_reconnect_bit(void) {
     printf("  only a 401 arms the reconnect bit\n");
 
     one(&c, MOCK_BADPASS, AUTH_LOGIN);
-    check(c.auth_reply_was_401, "a 401 arms it");
+    check(c.auth.armed, "a 401 arms it");
 
     one(&c, MOCK_NOUSER, AUTH_LOGIN);
-    check(!c.auth_reply_was_401, "a 404 does not arm it, though it counts");
+    check(!c.auth.armed, "a 404 does not arm it, though it counts");
 
     one(&c, MOCK_TAKEN, AUTH_REGISTER);
-    check(!c.auth_reply_was_401, "a 409 does not arm it");
+    check(!c.auth.armed, "a 409 does not arm it");
 }
 
 /* "Valid for exactly one client_service() call." Without that, a 401 followed
@@ -139,10 +140,10 @@ static void test_the_reconnect_bit_expires_after_one_call(void) {
     printf("  the reconnect bit is good for exactly one call\n");
 
     one(&c, MOCK_BADPASS, AUTH_LOGIN);
-    check(c.auth_reply_was_401, "armed by the 401");
+    check(c.auth.armed, "armed by the 401");
 
     client_service(&c); /* nothing in flight; the bit is captured and cleared */
-    check(!c.auth_reply_was_401, "cleared by the next call");
+    check(!c.auth.armed, "cleared by the next call");
     check(!c.reconnect_ok, "and no disconnect means no reconnect offer");
 }
 
@@ -158,13 +159,13 @@ static void test_a_drop_behind_a_401_offers_a_reconnect(void) {
 
     client_login(&c, "alice", "wrong");
     check(pump(&c) == CLI_EV_REJECT, "the first login is refused");
-    check(c.auth_fails == 1, "and it counted");
+    check(auth_budget_failures(&c.auth) == 1, "and it counted");
 
     client_login(&c, "alice", "wrong");
     check(pump(&c) == CLI_EV_DISCONNECT, "the second login drops the link");
     check(c.reconnect_ok, "which is offered as a reconnect, not a dead route");
     /* "No connection implies the count is zero" (#57), on the exit edge. */
-    check(c.auth_fails == 0, "and the count went with the connection");
+    check(auth_budget_failures(&c.auth) == 0, "and the count went with the connection");
     check(c.auth_pending == AUTH_NONE, "with nothing left in flight");
 }
 
@@ -184,26 +185,26 @@ static void test_the_count_is_cumulative_and_connection_scoped(void) {
 
     mock_set_scenario(MOCK_BADPASS);
     client_mock_init(&c);
-    check(c.auth_fails == 0, "a fresh connection starts at zero");
+    check(auth_budget_failures(&c.auth) == 0, "a fresh connection starts at zero");
 
     client_login(&c, "alice", "wrong");
     pump(&c);
     client_login(&c, "alice", "wrong");
     pump(&c);
-    check(c.auth_fails == 2, "two refusals accumulate");
+    check(auth_budget_failures(&c.auth) == 2, "two refusals accumulate");
 
     /* MOCK_BADPASS answers GUEST with 200: a success in the middle must not
      * forgive the failures behind it, because the server does not forget
      * them either. */
     client_guest(&c);
     check(pump(&c) == CLI_EV_AUTH_OK, "guest succeeds under this scenario");
-    check(c.auth_fails == 2, "a success does not reset the count");
+    check(auth_budget_failures(&c.auth) == 2, "a success does not reset the count");
 
     client_disconnect(&c);
-    check(c.auth_fails == 0, "disconnect clears it (the exit edge)");
+    check(auth_budget_failures(&c.auth) == 0, "disconnect clears it (the exit edge)");
 
     client_mock_init(&c);
-    check(c.auth_fails == 0, "and a new connection starts at zero again");
+    check(auth_budget_failures(&c.auth) == 0, "and a new connection starts at zero again");
 }
 
 int main(void) {
