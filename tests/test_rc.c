@@ -381,6 +381,109 @@ static int test_missing_files_are_distinct(void) {
   return 0;
 }
 
+/* Writes text as <dir>/.tetrishrc and points TETRISD_ROOT at dir, which is
+ * where rc_value() looks. Called by the one-key tests; text == NULL leaves the
+ * directory without an rc file. */
+static int rc_fixture(char *dir, size_t cap, const char *text) {
+  snprintf(dir, cap, "/tmp/tetrish-rcvalue-XXXXXX");
+  if (mkdtemp(dir) == NULL)
+    return -1;
+  if (text != NULL) {
+    char rc_path_buf[PATH_MAX];
+    snprintf(rc_path_buf, sizeof(rc_path_buf), "%s/%s", dir, RC_PATH);
+    FILE *rc = fopen(rc_path_buf, "w");
+    if (rc == NULL)
+      return -1;
+    int ok = fputs(text, rc) >= 0;
+    fclose(rc);
+    if (!ok)
+      return -1;
+  }
+  return setenv("TETRISD_ROOT", dir, 1);
+}
+
+static void rc_fixture_free(const char *dir) {
+  char rc_path_buf[PATH_MAX];
+  snprintf(rc_path_buf, sizeof(rc_path_buf), "%s/%s", dir, RC_PATH);
+  unlink(rc_path_buf);
+  rmdir(dir);
+  unsetenv("TETRISD_ROOT");
+}
+
+static int test_rc_value_reads_one_key(void) {
+  char dir[64];
+  CHECK(rc_fixture(dir, sizeof(dir),
+                   "# a comment\n"
+                   "listen_port = 6001\n"
+                   "log_level = debug\n"
+                   "listen_port = 6002\n") == 0,
+        "create rc fixture");
+
+  char value[16];
+  int found = rc_value("listen_port", value, sizeof(value));
+  char absent[16];
+  int missing = rc_value("listen_prot", absent, sizeof(absent));
+  char tiny[4];
+  int toolong = rc_value("listen_port", tiny, sizeof(tiny));
+  rc_fixture_free(dir);
+
+  CHECK(found == 1, "rc_value did not find a key that is there");
+  /* Last one wins: an operator appending a line to the bottom of the file
+   * expects the bottom line to be the one in force. */
+  CHECK(strcmp(value, "6002") == 0, "rc_value took the first value, not the last");
+  CHECK(missing == 0, "rc_value invented a value for an absent key");
+  /* Silently truncating a port or a path is how a daemon ends up on an
+   * endpoint nobody configured. */
+  CHECK(toolong == -1, "rc_value truncated a value into a short buffer");
+  return 0;
+}
+
+static int test_rc_value_without_an_rc_file(void) {
+  char dir[64];
+  CHECK(rc_fixture(dir, sizeof(dir), NULL) == 0, "create rc fixture");
+
+  char value[16];
+  int found = rc_value("listen_port", value, sizeof(value));
+  char path[PATH_MAX];
+  rc_path("ca_path", "auth/cacsertificate.crt", path, sizeof(path));
+  char expect[PATH_MAX];
+  snprintf(expect, sizeof(expect), "%s/auth/cacsertificate.crt", dir);
+  rc_fixture_free(dir);
+
+  CHECK(found == 0, "a missing rc file was not reported as an absent key");
+  CHECK(strcmp(path, expect) == 0,
+        "rc_path did not fall back to the caller's default under the root");
+  return 0;
+}
+
+static int test_rc_path_joins_the_root(void) {
+  char dir[64];
+  CHECK(rc_fixture(dir, sizeof(dir),
+                   "cert_path = etc/server.crt\n"
+                   "key_path = /etc/tetrish/server.key\n"
+                   "ca_path =\n") == 0,
+        "create rc fixture");
+
+  char cert[PATH_MAX], key[PATH_MAX], ca[PATH_MAX];
+  rc_path("cert_path", "auth/server_signed.crt", cert, sizeof(cert));
+  rc_path("key_path", "auth/private_key.pem", key, sizeof(key));
+  rc_path("ca_path", "auth/cacsertificate.crt", ca, sizeof(ca));
+  char expect_cert[PATH_MAX], expect_ca[PATH_MAX];
+  snprintf(expect_cert, sizeof(expect_cert), "%s/etc/server.crt", dir);
+  snprintf(expect_ca, sizeof(expect_ca), "%s/auth/cacsertificate.crt", dir);
+  rc_fixture_free(dir);
+
+  CHECK(strcmp(cert, expect_cert) == 0,
+        "a relative path was not resolved against the root");
+  /* An absolute path is the operator's own answer: joining it against the
+   * root would point at nothing. */
+  CHECK(strcmp(key, "/etc/tetrish/server.key") == 0,
+        "an absolute path was joined against the root");
+  CHECK(strcmp(ca, expect_ca) == 0,
+        "an empty value beat the caller's default");
+  return 0;
+}
+
 static int wait_for_exit(pid_t pid, int *status) {
   struct timespec pause = {.tv_sec = 0, .tv_nsec = 10000000};
   for (int i = 0; i < 200; i++) {
@@ -444,6 +547,9 @@ int main(void) {
   run("invalid values and unknown owned keys",
       test_invalid_values_and_unknown_owned_keys);
   run("socket path bounds", test_socket_path_bounds);
+  run("rc_value reads one key", test_rc_value_reads_one_key);
+  run("rc_value without an rc file", test_rc_value_without_an_rc_file);
+  run("rc_path joins the root", test_rc_path_joins_the_root);
   run("missing files are distinct", test_missing_files_are_distinct);
   run("invalid log config refuses startup",
       test_invalid_log_config_refuses_startup);

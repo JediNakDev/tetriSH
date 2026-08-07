@@ -24,7 +24,7 @@
 ## 3. `tetrisd` (game daemon)
 
 - [x] Detaches from controlling terminal when backgrounded from `tetrish` (via `dspawn2`)
-- [ ] **Bind to the TCP port configured in** `.tetrishrc` - currently hardcoded: `src/tetrisd/tetrisd.c:29` `#define TETRISD_PORT 5555 /* TODO: read from .tetrishrc */`
+- [x] **Bind to the TCP port configured in** `.tetrishrc` - `listen_port`, read once in `main()` with `rc_value()` after `resolve_root()` and passed to `make_listen_socket()`
 - [x] Accepts multiple concurrent clients (listener thread + `fork()` per session)
 - [x] Secure session established before any HTTTP traffic (`session_accept` in `src/tetrisd/session.c`)
 - [x] Parses/serialises HTTTP via `libhtttp`
@@ -156,16 +156,18 @@
 
 Required directives (the daemons cannot start without these):
 
-- [ ] `listen_port` - missing from `sample.tetrishrc`; port is hardcoded (§3)
-- [ ] `cert_path` - missing; `src/tetrisd/session.c:366` hardcodes `auth/server_signed.crt`
-- [ ] `key_path` - missing; `src/tetrisd/session.c:365` hardcodes `auth/private_key.pem`
-- [ ] `ca_path` - missing; the client takes it as an argument instead
+- [x] `listen_port` - read by `tetrisd` (binds it) and `tetrisu` (dials it, unless a `[port]` argument overrides)
+- [x] `cert_path` - read by `bin/session` before the handshake
+- [x] `key_path` - read by `bin/session` before the handshake
+- [x] `ca_path` - read by `tetrisu`, which no longer carries a compiled-in CA
+
+All four are read with `rc_value()` / `rc_path()` (`libcommon/rc.h`), which take a key and no path and resolve against `TETRISD_ROOT` exactly as `ctl_ipc` does. Tests: `tests/test_rc.c`, "rc_value reads one key", "rc_value without an rc file", "rc_path joins the root"
 - [x] `log_path`
 - [x] `log_ipc`
 - [x] Shell executes every line as in PA1
 - [x] Tunables present (`log_level`, `db_*`, `auth_*`, `ctl_ipc`)
-- [ ] **No hard-coded paths anywhere**; every path relative to the project root and configurable. The cert/key pair above is the current violation.
-- [ ] Sensible defaults when an optional directive is absent
+- [x] **No hard-coded paths anywhere**; every path relative to the project root and configurable. The cert/key/CA trio was the last violation
+- [x] Sensible defaults when an optional directive is absent - `NETCFG_*_DEFAULT` for the endpoint, and the existing defaults elsewhere; a checkout with no rc file at all still starts
 
 ## 15. Documentation
 

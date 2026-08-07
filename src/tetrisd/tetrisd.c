@@ -21,14 +21,19 @@
 #include <netinet/in.h>
 #include <limits.h>   /* PATH_MAX */
 
+#include "libcommon/rc.h"
 #include "tetrisd/tetrisd.h"
 #include "tetrisd/adminmsg.h"
 #include "tetrisd/logpath.h"
 #include "tetrisd/room.h"
 #include "tetrisctl/control_plane.h"
 
-#define TETRISD_PORT   5555            /* TODO: read from .tetrishrc */
+#define DEFAULT_PORT   5555            /* listen_port, when .tetrishrc is silent */
 #define LISTEN_BACKLOG 16
+
+/* The port from .tetrishrc, read once in main() before any thread starts and
+ * read-only afterwards. Used by listener_thread(). */
+static int g_port = DEFAULT_PORT;
 
 /* How long a session gets to exit on its own before it is killed outright. */
 #define REAP_TIMEOUT_MS 500
@@ -207,7 +212,7 @@ static int make_listen_socket(int port) {
 static void *listener_thread(void *arg) {
     (void)arg;
 
-    int lfd = make_listen_socket(TETRISD_PORT);
+    int lfd = make_listen_socket(g_port);
     if (lfd < 0) {
         /* Nothing will ever be accepted, so do not leave the rest of the
          * daemon waiting on a listener that cannot work. */
@@ -542,6 +547,17 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
 
     resolve_root();
+
+    /* After resolve_root() for the same reason as the logger below: the rc
+     * file is looked up under TETRISD_ROOT, which that call is what sets. */
+    char port[16];
+    if (rc_value("listen_port", port, sizeof port) == 1) {
+        g_port = atoi(port);
+        if (g_port <= 0 || g_port > 65535) {
+            fprintf(stderr, "tetrisd: .tetrishrc: bad listen_port '%s'\n", port);
+            return 1;
+        }
+    }
 
     /* After resolve_root(), never before: that call is what puts TETRISD_ROOT
      * in the environment, and the socket path hangs off it. atexit rather than

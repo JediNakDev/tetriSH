@@ -25,6 +25,7 @@
 
 #include <openssl/pem.h>
 
+#include "libcommon/rc.h"
 #include "libhtttp/htttp.h"
 #include "libtetrisauth/tetrisauth.h"
 #include "libtetrisbrain/board.h" /* board_add_garbage */
@@ -360,17 +361,13 @@ void session_main(int client_fd, int admin_fd) {
 
   /* --- handshake (libtetrissh) ---
    *
-   * Paths are taken from TETRISD_ROOT when tetrisd exports it, falling back
-   * to the cwd. They must not be plain relative strings: a daemonised parent
-   * (bin/dspawn) chdir()s to / before exec, and we inherit that cwd. */
-  const char *root = getenv("TETRISD_ROOT");
-  if (root == NULL)
-    root = ".";
-
+   * key_path and cert_path come from .tetrishrc; rc_path() has already made
+   * them absolute. They must not be plain relative strings: a daemonised
+   * parent (bin/dspawn) chdir()s to / before exec, and we inherit that cwd. */
   char key_path[PATH_MAX], cert_path_buf[PATH_MAX];
-  snprintf(key_path, sizeof key_path, "%s/auth/private_key.pem", root);
-  snprintf(cert_path_buf, sizeof cert_path_buf, "%s/auth/server_signed.crt",
-           root);
+  rc_path("key_path", "auth/private_key.pem", key_path, sizeof key_path);
+  rc_path("cert_path", "auth/server_signed.crt", cert_path_buf,
+          sizeof cert_path_buf);
 
   EVP_PKEY *priv = load_server_key(key_path);
   if (priv == NULL) {

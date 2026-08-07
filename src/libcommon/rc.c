@@ -64,6 +64,68 @@ int rc_load(const char *path, rc_directive_fn fn, void *ctx)
 }
 
 /* ====================================================================== *
+ * One key, from the one rc file                                           *
+ * ====================================================================== */
+
+/* Where the checkout is. Exported by tetrish and re-exported by tetrisd; "."
+ * when nobody set it, which is only right for a process that was not
+ * daemonised. Called by rc_value() to find the file and by rc_path() to
+ * resolve a relative value against the same place. */
+static const char *rc_root(void)
+{
+    const char *root = getenv("TETRISD_ROOT");
+    return (root != NULL && root[0] != '\0') ? root : ".";
+}
+
+/* What rc_value() is looking for, and what it found. Called per directive. */
+typedef struct {
+    const char *key;
+    char       *out;
+    size_t      cap;
+    int         status; /* the eventual rc_value() return */
+} rc_value_ctx_t;
+
+static void take_value(const char *key, const char *value, void *ctx)
+{
+    rc_value_ctx_t *c = ctx;
+
+    if (strcmp(key, c->key) != 0)
+        return;
+    /* Last one wins, so a later line overwrites whatever an earlier one left
+     * here - including a -1 from an earlier oversized value. */
+    if (strlen(value) >= c->cap) {
+        c->status = -1;
+        return;
+    }
+    memcpy(c->out, value, strlen(value) + 1);
+    c->status = 1;
+}
+
+int rc_value(const char *key, char *out, size_t cap)
+{
+    char rc_file[PATH_MAX];
+    snprintf(rc_file, sizeof rc_file, "%s/%s", rc_root(), RC_PATH);
+
+    rc_value_ctx_t c = {.key = key, .out = out, .cap = cap, .status = 0};
+    if (rc_load(rc_file, take_value, &c) < 0)
+        return 0; /* no rc file at all: the key is absent, not malformed */
+    return c.status;
+}
+
+void rc_path(const char *key, const char *fallback, char *out, size_t cap)
+{
+    char value[PATH_MAX];
+
+    if (rc_value(key, value, sizeof value) != 1 || value[0] == '\0')
+        snprintf(value, sizeof value, "%s", fallback);
+
+    if (value[0] == '/')
+        snprintf(out, cap, "%s", value);
+    else
+        snprintf(out, cap, "%s/%s", rc_root(), value);
+}
+
+/* ====================================================================== *
  * Typed keys - the rc_bind() layer over rc_load()                         *
  * ====================================================================== */
 

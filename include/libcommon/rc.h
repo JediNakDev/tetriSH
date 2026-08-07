@@ -20,6 +20,9 @@
  * always has the same answer. */
 #define RC_PATH ".tetrishrc"
 
+#include <stdbool.h>
+#include <stddef.h>
+
 /** Called once per recognised "key=value" line. Both arguments are trimmed and
  * NUL-terminated, and point into a buffer valid only for the call. */
 typedef void (*rc_directive_fn)(const char *key, const char *value, void *ctx);
@@ -43,6 +46,50 @@ typedef void (*rc_directive_fn)(const char *key, const char *value, void *ctx);
 int rc_load(const char *path, rc_directive_fn fn, void *ctx)
     __attribute__((warn_unused_result));
 
+/* --- one key, from the one rc file -------------------------------------- *
+ *
+ * rc_load() and rc_bind() below both take a path, because both are used
+ * against fixtures as well as against the real file. A reader that wants one
+ * directive wants neither: there is exactly one .tetrishrc, and finding it is
+ * not a question each caller should answer for itself.
+ */
+
+/**
+ * Reads one directive out of .tetrishrc.
+ *
+ * The file is <$TETRISD_ROOT>/.tetrishrc, falling back to the working
+ * directory. The root matters because bin/dspawn chdir()s to "/" before exec,
+ * so a daemonised reader looking in its cwd finds nothing and runs on defaults
+ * nobody wrote.
+ *
+ * The LAST assignment of key wins, matching what an operator appending a line
+ * to the bottom of the file expects.
+ *
+ * @param key  Directive name, matched exactly.
+ * @param out  Receives the trimmed value; untouched unless 1 is returned.
+ * @param cap  sizeof out.
+ * @returns 1 when key was found and fits, 0 when the file or the key is
+ *          absent, -1 when the value is too long for out.
+ */
+int rc_value(const char *key, char *out, size_t cap)
+    __attribute__((warn_unused_result));
+
+/**
+ * rc_value() for a path directive, with the fallback applied and the result
+ * made absolute.
+ *
+ * A relative value - which every path in sample.tetrishrc is, so that two
+ * checkouts on one machine do not fight - is joined against the same root
+ * rc_value() reads the file from. An absolute one is the operator's own
+ * answer and is used as written.
+ *
+ * @param key       Directive name.
+ * @param fallback  Used when the directive is absent or unusable.
+ * @param out       Always written.
+ * @param cap       sizeof out.
+ */
+void rc_path(const char *key, const char *fallback, char *out, size_t cap);
+
 /* --- typed keys --------------------------------------------------------- *
  *
  * rc_load() hands out strings, which left tetrislogd, libtetrisdb's runner and
@@ -54,9 +101,6 @@ int rc_load(const char *path, rc_directive_fn fn, void *ctx)
  * called, what it holds, where it lands and what range it takes are data, so
  * drift between two readers of one key is visible by reading two tables.
  */
-
-#include <stdbool.h>
-#include <stddef.h>
 
 typedef enum {
   RC_INT,   /**< Whole-string strtol in [lo, hi], stored as int. */

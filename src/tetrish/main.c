@@ -71,16 +71,18 @@ static void execute_command_line(char *line) {
  *
  * A key in neither list is claimed by nobody. It applies nothing, no reader
  * can name it, and the shell is the only process that reads every line of the
- * file, so this is the one place it can be reported at all. A key the spec
- * requires but nothing reads yet - listen_port, cert_path, key_path, ca_path -
- * is deliberately absent, because "no reader claims it" is exactly the true
- * statement about it today. Move one here when a reader starts consuming it.
+ * file, so this is the one place it can be reported at all. Move a key here
+ * when a reader starts consuming it, and not before: the four endpoint keys
+ * below sat outside this list for exactly as long as nothing read them.
  */
 static int key_is_claimed(const char *key) {
   /**< Namespaces whose owner refuses an unknown key inside them. */
   static const char *const prefixes[] = {"log_", "db_", "auth_"};
-  /**< Keys whose reader matches exactly, so the namespace is not claimed. */
-  static const char *const exact[] = {"ctl_ipc"};
+  /**< Keys whose reader matches exactly, so the namespace is not claimed.
+       The four endpoint keys share no prefix either: each is read by name
+       with rc_value(), which ignores every other line. */
+  static const char *const exact[] = {"ctl_ipc", "listen_port", "cert_path",
+                                      "key_path", "ca_path"};
 
   for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
     if (strncmp(key, prefixes[i], strlen(prefixes[i])) == 0)

@@ -364,6 +364,10 @@ static int test_rc_directives(void) {
                              "db_timeout = 2000\n"
                              "auth_max_attempts = 5\n"
                              "ctl_ipc = var/run/tetrisd.ctl\n"
+                             "listen_port = 5555\n"
+                             "cert_path = auth/server_signed.crt\n"
+                             "key_path = auth/private_key.pem\n"
+                             "ca_path = auth/cacsertificate.crt\n"
                              "# a comment\n",
                              "exit\n", out, sizeof(out));
   if (survived(status, "directives in claimed namespaces") != 0)
@@ -384,6 +388,17 @@ static int test_rc_directives(void) {
         "a misspelt ctl_ key was absolved by prefix matching");
   CHECK(strstr(out, "ctl_ipcc") != NULL,
         "the report did not name the misspelt ctl_ key");
+
+  /* The endpoint keys are claimed the same way, one at a time, so a
+   * misspelling has to reach this report too: rc_value() would not find the
+   * key and the daemon would start on a port the operator did not choose. */
+  status = feed_shell_rc("listen_prot = 5555\n", "exit\n", out, sizeof(out));
+  if (survived(status, "a misspelt endpoint key") != 0)
+    return -1;
+  CHECK(strstr(out, "no reader claims") != NULL,
+        "a misspelt endpoint key was dropped in silence");
+  CHECK(strstr(out, "listen_prot") != NULL,
+        "the report did not name the misspelt endpoint key");
 
   /* Outside every namespace, nothing downstream will ever mention this key. */
   status = feed_shell_rc("nonsense_key = 1\n", "exit\n", out, sizeof(out));

@@ -96,7 +96,7 @@ A key that no reader claims is reported at startup, because nothing downstream w
 tetrish: /path/.tetrishrc: no reader claims 'listen_prot', directive ignored
 ```
 
-A key counts as claimed when it is inside a namespace whose owner refuses unknown keys (`log_`, `db_`, `auth_`, each validated by `rc_bind`'s `owned_prefix`), or when it is one a reader matches exactly (`ctl_ipc`).
+A key counts as claimed when it is inside a namespace whose owner refuses unknown keys (`log_`, `db_`, `auth_`, each validated by `rc_bind`'s `owned_prefix`), or when it is one a reader matches exactly (`ctl_ipc`, `listen_port`, `cert_path`, `key_path`, `ca_path`).
 `ctl_` is deliberately not treated as a namespace: `tetrisctl` reads `ctl_ipc` and ignores everything else, so `ctl_ipcc` would otherwise be dropped by every reader in silence.
 
 ---
@@ -168,7 +168,7 @@ Both daemons resolve by bare name under `dspawn2`, since `execvp` inherits the
 ### Client arguments
 
 ```
-tetrisu [server-ip] [port]         # default 127.0.0.1:5555
+tetrisu [server-ip] [port]         # default 127.0.0.1:listen_port
 tetrisu --mock [scenario]          # no server needed
 ```
 
@@ -340,6 +340,11 @@ so nothing can fork a session while the table is being dismantled.
 ```
 PATH=PATH_TO_THIS_PROGRAM/bin:/usr/bin:/bin
 
+listen_port = 5555
+cert_path   = auth/server_signed.crt
+key_path    = auth/private_key.pem
+ca_path     = auth/cacsertificate.crt
+
 log_path  = var/log/tetrisd.log
 log_ipc   = var/run/tetrislogd.sock
 log_level = debug
@@ -356,12 +361,22 @@ resolves against `$TETRISD_ROOT`, which `tetrish` exports at startup — that is
 what keeps `tetrisd` and `tetrisctl` agreeing on one path even though `bin/dspawn`
 `chdir()`s to `/`. An absolute value is used as-is.
 
-Three independent readers share this one file and ignore keys they do not own:
-the shell's line classifier, `tetrislogd`'s config loader, and `libcommon`'s log
-settings. Precedence is built-in defaults, then `.tetrishrc`, then CLI flags.
+Four independent readers share this one file and ignore keys they do not own:
+the shell's line classifier, `tetrislogd`'s config loader, `libcommon`'s log
+settings, and the endpoint below. Precedence is built-in defaults, then
+`.tetrishrc`, then CLI flags.
 
-The listening port (5555) and the CA path are compile-time constants, not rc
-keys.
+### The endpoint
+
+`tetrisd` binds `listen_port`, `bin/session` reads `cert_path` and `key_path` before the handshake, and `tetrisu` reads `ca_path` and the same `listen_port`.
+Each reads what it needs with `rc_value()` or `rc_path()` (`libcommon/rc.h`), which take a key and no path: there is only ever one `.tetrishrc`, so finding it is not a question each caller answers for itself.
+The client reading the server's own directives is deliberate: a checkout is one deployment, and a client that carried its own port would be a second place to change it.
+
+`rc_path()` resolves exactly as `ctl_ipc` does - relative against `$TETRISD_ROOT`, absolute used as written - so no path in the tree is compiled in.
+`tetrisu`'s optional `[port]` argument overrides `listen_port`; nothing overrides the key material.
+
+Defaults are the values shown above, so a checkout with no `.tetrishrc` at all still starts and still talks to itself.
+A file that exists and carries an unusable value - a port outside 1-65535, an empty path - is refused at startup rather than half-applied.
 
 ### Certificates
 

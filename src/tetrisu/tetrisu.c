@@ -17,6 +17,7 @@
  *
  */
 
+#include <limits.h>
 #include <ncurses.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -29,12 +30,14 @@
 #include "tetrisu/mock.h"
 #include "tetrisu/screens.h"
 #include "libtetrisui/tetrisui.h"
+#include "libcommon/rc.h"
 
 #define DEFAULT_HOST "127.0.0.1"
-#define DEFAULT_PORT 5555
-#define CA_PATH "auth/cacsertificate.crt" /* TODO: from .tetrishrc */
+#define DEFAULT_PORT 5555 /* listen_port, when .tetrishrc is silent */
 
-static void usage(const char *argv0)
+/* port is the configured default, not a constant: .tetrishrc owns it, so the
+ * help text has to be told what it currently is. */
+static void usage(const char *argv0, int port)
 {
     fprintf(stderr,
             "usage: %s [server-ip] [port]\n"
@@ -45,7 +48,7 @@ static void usage(const char *argv0)
             "  scenario          normal | slow | notowner | drop\n"
             "                    badpass | nouser | taken | dbdown |\n"
             "                    conflict | capdrop   (auth screens, #62)\n",
-            argv0, argv0, DEFAULT_HOST, DEFAULT_PORT);
+            argv0, argv0, DEFAULT_HOST, port);
 }
 
 /* Map the scenario name to the enum. Unknown names are an error rather than a
@@ -119,12 +122,31 @@ static bool offer_reconnect(void)
 int main(int argc, char **argv)
 {
     const char *host = DEFAULT_HOST;
-    int port = DEFAULT_PORT;
     bool mock = false;
+
+    /* The server's own directives, read by the client on purpose: a checkout
+     * is one deployment, and a client carrying its own port and CA would be a
+     * second place to change them. Before the argument scan, because an
+     * explicit [port] overrides listen_port. */
+    char ca_path[PATH_MAX];
+    rc_path("ca_path", "auth/cacsertificate.crt", ca_path, sizeof ca_path);
+
+    int port = DEFAULT_PORT;
+    char configured[16];
+    if (rc_value("listen_port", configured, sizeof configured) == 1)
+    {
+        port = atoi(configured);
+        if (port <= 0 || port > 65535)
+        {
+            fprintf(stderr, "tetrisu: .tetrishrc: bad listen_port '%s'\n",
+                    configured);
+            return 1;
+        }
+    }
 
     if (argc >= 2 && strcmp(argv[1], "--help") == 0)
     {
-        usage(argv[0]);
+        usage(argv[0], port);
         return 0;
     }
 
@@ -137,7 +159,7 @@ int main(int argc, char **argv)
             if (parse_scenario(argv[2], &s) != 0)
             {
                 fprintf(stderr, "unknown scenario: %s\n", argv[2]);
-                usage(argv[0]);
+                usage(argv[0], port);
                 return 1;
             }
             mock_set_scenario(s);
@@ -147,12 +169,17 @@ int main(int argc, char **argv)
     {
         if (argc >= 2)
             host = argv[1];
+        /* The check belongs inside the argc test, not after it: a bad
+         * listen_port is already refused above, and reporting it as argv[2]
+         * would name an argument nobody passed. */
         if (argc >= 3)
-            port = atoi(argv[2]);
-        if (port <= 0 || port > 65535)
         {
-            fprintf(stderr, "bad port: %s\n", argv[2]);
-            return 1;
+            port = atoi(argv[2]);
+            if (port <= 0 || port > 65535)
+            {
+                fprintf(stderr, "bad port: %s\n", argv[2]);
+                return 1;
+            }
         }
     }
 
@@ -174,7 +201,7 @@ int main(int argc, char **argv)
     }
     else
     {
-        r = screen_connect(&c, host, port, CA_PATH);
+        r = screen_connect(&c, host, port, ca_path);
     }
 
     /*
@@ -314,7 +341,7 @@ int main(int argc, char **argv)
         else
         {
             client_disconnect(&c); /* close the dead fd first */
-            r = screen_connect(&c, host, port, CA_PATH);
+            r = screen_connect(&c, host, port, ca_path);
         }
     }
 

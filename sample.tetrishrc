@@ -1,5 +1,15 @@
 PATH = PATH_TO_THIS_PROGRAM/bin:/usr/bin:/bin
 
+# the game endpoint (read by bin/tetrisd, bin/session and bin/tetrisu).
+# Paths are relative to the project root; an absolute one is honoured as
+# written. tetrisu's optional [port] argument overrides listen_port, nothing
+# overrides the key material.
+listen_port = 5555
+
+cert_path   = auth/server_signed.crt
+key_path    = auth/private_key.pem
+ca_path     = auth/cacsertificate.crt
+
 # log configuration (read by bin/tetrislogd, log_send/log_open)
 log_path  = var/log/tetrisd.log
 log_ipc   = var/run/tetrislogd.sock
