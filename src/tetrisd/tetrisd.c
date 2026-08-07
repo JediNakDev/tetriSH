@@ -550,13 +550,9 @@ int main(void) {
 
     /* After resolve_root() for the same reason as the logger below: the rc
      * file is looked up under TETRISD_ROOT, which that call is what sets. */
-    char port[16];
-    if (rc_value("listen_port", port, sizeof port) == 1) {
-        g_port = atoi(port);
-        if (g_port <= 0 || g_port > 65535) {
-            fprintf(stderr, "tetrisd: .tetrishrc: bad listen_port '%s'\n", port);
-            return 1;
-        }
+    if (rc_get_int("listen_port", 1, 65535, &g_port) < 0) {
+        fprintf(stderr, "tetrisd: %s: bad listen_port\n", RC_PATH);
+        return 1;
     }
 
     /* After resolve_root(), never before: that call is what puts TETRISD_ROOT

@@ -48,9 +48,9 @@
 /*
  * Default socket path, used when .tetrishrc names no ctl_ipc.
  *
- * Relative on purpose: it is resolved against TETRISD_ROOT, so a checkout
- * anywhere works with no edit, and two checkouts on one machine do not fight
- * over a single absolute path.
+ * Relative on purpose: it hangs off the project root both ends are started
+ * from, so a checkout anywhere works with no edit, and two checkouts on one
+ * machine do not fight over a single absolute path.
  */
 #define CTL_SOCK_DEFAULT "var/run/tetrisd.ctl"
 
@@ -90,51 +90,16 @@ typedef struct {
 
 /* ---- path resolution ---------------------------------------------------- */
 
-/* rc_load callback: pick ctl_ipc out of .tetrishrc, ignore everything else. */
-static inline void ctl_rc_directive(const char *key, const char *value,
-                                    void *ctx)
-{
-    char *dst = (char *)ctx;
-    if (strcmp(key, "ctl_ipc") == 0)
-        snprintf(dst, PATH_MAX, "%s", value);
-}
-
 /*
  * Work out the control socket path, identically on both ends.
  *
- * Two joins, in this order:
- *   1. TETRISD_ROOT (exported by tetrish, re-exported by tetrisd) tells us
- *      where the project is. Without it we fall back to the cwd, which is only
- *      correct when nobody daemonised us - bin/dspawn chdir()s to /.
- *   2. ctl_ipc from <root>/.tetrishrc overrides CTL_SOCK_DEFAULT.
- *
- * The rc file is read from the root, not the cwd. Reading it from the cwd is
- * how a daemonised process ends up silently running on defaults it never
- * chose, because rc_load treats a missing file as "not an error".
- *
- * An absolute ctl_ipc is honoured as-is; anything else hangs off the root.
+ * ctl_ipc from .tetrishrc overrides CTL_SOCK_DEFAULT, and both are used as
+ * written - relative to the project root, which is where both ends of the
+ * control plane are started from.
  */
 static inline void ctl_socket_path(char *out, size_t out_len)
 {
-    const char *root = getenv("TETRISD_ROOT");
-    if (root == NULL || root[0] == '\0')
-        root = ".";
-
-    char rc_file[PATH_MAX];
-    snprintf(rc_file, sizeof rc_file, "%s/%s", root, RC_PATH);
-
-    char configured[PATH_MAX];
-    snprintf(configured, sizeof configured, "%s", CTL_SOCK_DEFAULT);
-    if (rc_load(rc_file, ctl_rc_directive, configured) < 0)
-        configured[0] = '\0';
-
-    if (configured[0] == '\0')
-        snprintf(configured, sizeof configured, "%s", CTL_SOCK_DEFAULT);
-
-    if (configured[0] == '/')
-        snprintf(out, out_len, "%s", configured);
-    else
-        snprintf(out, out_len, "%s/%s", root, configured);
+    (void)rc_get("ctl_ipc", CTL_SOCK_DEFAULT, out, out_len);
 }
 
 /* ---- framing ------------------------------------------------------------ */

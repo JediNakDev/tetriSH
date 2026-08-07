@@ -34,6 +34,9 @@
 
 #define DEFAULT_HOST "127.0.0.1"
 #define DEFAULT_PORT 5555 /* listen_port, when .tetrishrc is silent */
+/* ca_path, when .tetrishrc is silent. Relative to the project root, which is
+ * where the client is run from. */
+#define DEFAULT_CA_PATH "auth/cacsertificate.crt"
 
 /* port is the configured default, not a constant: .tetrishrc owns it, so the
  * help text has to be told what it currently is. */
@@ -129,19 +132,13 @@ int main(int argc, char **argv)
      * second place to change them. Before the argument scan, because an
      * explicit [port] overrides listen_port. */
     char ca_path[PATH_MAX];
-    rc_path("ca_path", "auth/cacsertificate.crt", ca_path, sizeof ca_path);
+    (void)rc_get("ca_path", DEFAULT_CA_PATH, ca_path, sizeof ca_path);
 
     int port = DEFAULT_PORT;
-    char configured[16];
-    if (rc_value("listen_port", configured, sizeof configured) == 1)
+    if (rc_get_int("listen_port", 1, 65535, &port) < 0)
     {
-        port = atoi(configured);
-        if (port <= 0 || port > 65535)
-        {
-            fprintf(stderr, "tetrisu: .tetrishrc: bad listen_port '%s'\n",
-                    configured);
-            return 1;
-        }
+        fprintf(stderr, "tetrisu: %s: bad listen_port\n", RC_PATH);
+        return 1;
     }
 
     if (argc >= 2 && strcmp(argv[1], "--help") == 0)

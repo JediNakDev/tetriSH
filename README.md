@@ -87,17 +87,16 @@ make rc
 It never overwrites an existing `.tetrishrc`.
 The local file is meant to diverge from the sample - that is the point of it being gitignored - so edit it freely and delete it if you want a fresh copy.
 
-Spacing around the `=` is free, here and on every other directive: both the shell's classifier and `libcommon`'s `rc_load` trim it.
+Spacing around the `=` is free, here and on every other directive: both the shell's classifier and `libcommon`'s `rc_get` trim it.
 
 Directives belong to whichever daemon reads them, and the shell passes over them without running them.
-A key that no reader claims is reported at startup, because nothing downstream will ever mention it:
+Each reader asks `rc_get()`, `rc_get_int()` or `rc_get_bool()` (`libcommon/rc.h`) for the keys it owns, by name, and never sees another line of the file - not another reader's directives, not the shell's `PATH`, not a bare command.
+Each takes the caller's fallback, so "default unless the file says otherwise" is one call rather than a call and a branch.
+The file is read once per process and answered from that snapshot, so a process cannot end up half-configured from before an edit and half from after; `rc_reload()` takes a fresh one.
 
-```
-tetrish: /path/.tetrishrc: no reader claims 'listen_prot', directive ignored
-```
-
-A key counts as claimed when it is inside a namespace whose owner refuses unknown keys (`log_`, `db_`, `auth_`, each validated by `rc_bind`'s `owned_prefix`), or when it is one a reader matches exactly (`ctl_ipc`, `listen_port`, `cert_path`, `key_path`, `ca_path`).
-`ctl_` is deliberately not treated as a namespace: `tetrisctl` reads `ctl_ipc` and ignores everything else, so `ctl_ipcc` would otherwise be dropped by every reader in silence.
+The cost of that simplicity is worth stating plainly: **a misspelled key is silently ignored.**
+`listen_prot = 5555` reaches no reader, so no reader can complain about it, and the daemon starts on the default port.
+Check a key's spelling against `sample.tetrishrc`, which lists every directive tetriSH reads, when something is not taking effect.
 
 ---
 
@@ -361,18 +360,18 @@ resolves against `$TETRISD_ROOT`, which `tetrish` exports at startup — that is
 what keeps `tetrisd` and `tetrisctl` agreeing on one path even though `bin/dspawn`
 `chdir()`s to `/`. An absolute value is used as-is.
 
-Four independent readers share this one file and ignore keys they do not own:
-the shell's line classifier, `tetrislogd`'s config loader, `libcommon`'s log
-settings, and the endpoint below. Precedence is built-in defaults, then
-`.tetrishrc`, then CLI flags.
+Independent readers share this one file and never see keys they do not own:
+the shell's line classifier, `tetrislogd`'s config loader, `libtetrisdb`'s
+launcher, `libtetrisauth`'s login path, `libcommon`'s log settings, and the
+endpoint below. Precedence is built-in defaults, then `.tetrishrc`, then CLI
+flags.
 
 ### The endpoint
 
 `tetrisd` binds `listen_port`, `bin/session` reads `cert_path` and `key_path` before the handshake, and `tetrisu` reads `ca_path` and the same `listen_port`.
-Each reads what it needs with `rc_value()` or `rc_path()` (`libcommon/rc.h`), which take a key and no path: there is only ever one `.tetrishrc`, so finding it is not a question each caller answers for itself.
 The client reading the server's own directives is deliberate: a checkout is one deployment, and a client that carried its own port would be a second place to change it.
 
-`rc_path()` resolves exactly as `ctl_ipc` does - relative against `$TETRISD_ROOT`, absolute used as written - so no path in the tree is compiled in.
+Every path is used as written and is relative to the project root, which is where the shell and both daemons are started from - so no path in the tree is compiled in.
 `tetrisu`'s optional `[port]` argument overrides `listen_port`; nothing overrides the key material.
 
 Defaults are the values shown above, so a checkout with no `.tetrishrc` at all still starts and still talks to itself.

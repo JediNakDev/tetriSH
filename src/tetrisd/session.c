@@ -361,13 +361,13 @@ void session_main(int client_fd, int admin_fd) {
 
   /* --- handshake (libtetrissh) ---
    *
-   * key_path and cert_path come from .tetrishrc; rc_path() has already made
-   * them absolute. They must not be plain relative strings: a daemonised
-   * parent (bin/dspawn) chdir()s to / before exec, and we inherit that cwd. */
+   * key_path and cert_path come from .tetrishrc, used as written: relative to
+   * the project root, which is the working directory tetrisd is started from
+   * and the one dspawn2 preserves. */
   char key_path[PATH_MAX], cert_path_buf[PATH_MAX];
-  rc_path("key_path", "auth/private_key.pem", key_path, sizeof key_path);
-  rc_path("cert_path", "auth/server_signed.crt", cert_path_buf,
-          sizeof cert_path_buf);
+  (void)rc_get("key_path", "auth/private_key.pem", key_path, sizeof key_path);
+  (void)rc_get("cert_path", "auth/server_signed.crt", cert_path_buf,
+               sizeof cert_path_buf);
 
   EVP_PKEY *priv = load_server_key(key_path);
   if (priv == NULL) {

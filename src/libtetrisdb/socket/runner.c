@@ -39,49 +39,12 @@
  * readiness wait is this file's alone. */
 #define TDB_RUNNER_DEFAULT_WAIT_MS 10000
 
-const char *const tdb_rc_keys[] = {
-    "db_dir", "db_ipc", "db_sessions", "db_jar", "db_java", "db_timeout",
-    NULL,
-};
-
-/*
- * The complete db_ namespace, as a table.
- *
- * db_timeout is check_only here: bin/tetrisdb owns the namespace and refuses a
- * bad value while an operator is watching, but the key is consumed by
- * bin/session's login path (libtetrisauth's authconf.c), not by the launcher.
- * It used to be validated into a local called `ignored`, which read like dead
- * code and was the opposite.
- */
-static const rc_key_t DB_KEYS[] = {
-    {.key = "db_dir",
-     .type = RC_STR,
-     .off = offsetof(tdb_runner_opts_t, dir),
-     .cap = sizeof(((tdb_runner_opts_t *)0)->dir)},
-    {.key = "db_ipc",
-     .type = RC_STR,
-     .off = offsetof(tdb_runner_opts_t, ipc),
-     .cap = sizeof(((tdb_runner_opts_t *)0)->ipc),
-     .max_len = TDB_IPC_MAX},
-    {.key = "db_sessions",
-     .type = RC_INT,
-     .off = offsetof(tdb_runner_opts_t, sessions),
-     .lo = 1,
-     .hi = MAX_SESSIONS},
-    {.key = "db_jar",
-     .type = RC_STR,
-     .off = offsetof(tdb_runner_opts_t, jar),
-     .cap = sizeof(((tdb_runner_opts_t *)0)->jar)},
-    {.key = "db_java",
-     .type = RC_STR,
-     .off = offsetof(tdb_runner_opts_t, java),
-     .cap = sizeof(((tdb_runner_opts_t *)0)->java)},
-    {.key = "db_timeout",
-     .type = RC_INT,
-     .lo = TDB_TIMEOUT_MIN_MS,
-     .hi = TDB_TIMEOUT_MAX_MS,
-     .check_only = true},
-};
+/** Names the directive that stopped the launcher. Called by
+ * tdb_runner_opts_load() at the first bad value. */
+static int refuse(const char *key) {
+  fprintf(stderr, "tetrisdb: %s: invalid directive '%s'\n", RC_PATH, key);
+  return -1;
+}
 
 void tdb_runner_opts_default(tdb_runner_opts_t *opts) {
   snprintf(opts->dir, sizeof(opts->dir), "%s", TDB_DEFAULT_DIR);
@@ -92,28 +55,33 @@ void tdb_runner_opts_default(tdb_runner_opts_t *opts) {
   opts->recover = 1;
 }
 
-int tdb_runner_opts_load(const char *rc_path, tdb_runner_opts_t *opts) {
-  if (rc_path == NULL || opts == NULL)
+int tdb_runner_opts_load(tdb_runner_opts_t *opts) {
+  if (opts == NULL)
     return -1;
 
-  tdb_runner_opts_t scratch = *opts;
-  rc_defect_t defect;
+  /* Seeded by the caller, written back only if every directive is usable. */
+  tdb_runner_opts_t o = *opts;
 
-  int applied = rc_bind(rc_path, DB_KEYS, sizeof DB_KEYS / sizeof DB_KEYS[0],
-                        &scratch, "db_", &defect);
-  if (applied == RC_E_OPEN) {
-    fprintf(stderr, "tetrisdb: cannot read %s: %s\n", rc_path,
-            strerror(errno));
-    return -1;
-  }
-  if (applied < 0) {
-    fprintf(stderr, "tetrisdb: %s: invalid directive (%s = %s)\n", rc_path,
-            defect.key, defect.value);
-    return -1;
-  }
+  if (rc_get("db_dir", NULL, o.dir, sizeof o.dir) < 0)
+    return refuse("db_dir");
+  /* o.ipc is MAX_IPC_PATH, so "longer than a unix socket path can be" is the
+   * same failure as "longer than the buffer" and needs no separate rule. */
+  if (rc_get("db_ipc", NULL, o.ipc, sizeof o.ipc) < 0)
+    return refuse("db_ipc");
+  if (rc_get("db_jar", NULL, o.jar, sizeof o.jar) < 0)
+    return refuse("db_jar");
+  if (rc_get("db_java", NULL, o.java, sizeof o.java) < 0)
+    return refuse("db_java");
+  if (rc_get_int("db_sessions", 1, MAX_SESSIONS, &o.sessions) < 0)
+    return refuse("db_sessions");
+  /* db_timeout is validated with a NULL destination: bin/tetrisdb owns the
+   * namespace and refuses a bad value while an operator is watching, but the
+   * key is consumed by bin/session's login path, not by the launcher. */
+  if (rc_get_int("db_timeout", TDB_TIMEOUT_MIN_MS, TDB_TIMEOUT_MAX_MS, NULL) < 0)
+    return refuse("db_timeout");
 
-  *opts = scratch;
-  return applied;
+  *opts = o;
+  return 0;
 }
 
 /** The lockfile inside a data directory. Called by tdb_runner_lock(). */

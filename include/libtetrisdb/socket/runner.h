@@ -30,13 +30,10 @@
  */
 
 #include <limits.h>
+
+#include "libcommon/limits.h"
 #include <stddef.h>
 #include <sys/types.h>
-
-/** Complete db_ namespace, kept beside the parser that owns its meaning.
- * NULL-terminated so validators and drift tests cannot disagree about a
- * separately maintained count. */
-extern const char *const tdb_rc_keys[];
 
 /** How to start a runner. Fixed buffers so an rc overlay can rewrite a field
  * in place, matching tdb_opts_t and tdb_socket_opts_t. */
@@ -44,7 +41,7 @@ typedef struct {
     char dir[PATH_MAX];  /**< Data directory holding catalog.txt and *.dat. */
     char jar[PATH_MAX];  /**< simpledb.jar for the classpath. */
     char java[PATH_MAX]; /**< java binary, resolved through PATH. */
-    char ipc[PATH_MAX];  /**< Unix socket to bind; the db_ipc rc key. */
+    char ipc[MAX_IPC_PATH]; /**< Unix socket to bind; the db_ipc rc key. */
     int  sessions;       /**< Concurrent sessions served; 0 = the default. */
     int  recover;        /**< Run the startup recovery pass; see below. */
 } tdb_runner_opts_t;
@@ -71,18 +68,17 @@ typedef struct {
 void tdb_runner_opts_default(tdb_runner_opts_t *opts);
 
 /**
- * Overlays db_ directives from rc_path onto *opts, ignoring other namespaces.
+ * Overlays .tetrishrc's db_ directives onto *opts, asking for the keys it
+ * owns by name and never seeing another namespace's line.
  *
- * The update is transactional: *opts is unchanged on failure. db_timeout is
- * validated even though the launcher does not consume it, because this module
- * owns the complete db_ namespace and bin/tetrisdb is its validator.
+ * Called by bin/tetrisdb after tdb_runner_opts_default(), so the result is
+ * "default, unless the rc file says otherwise".
  *
- * @param rc_path  File to read.
- * @param opts     Seeded with defaults by the caller; overlaid here.
- * @returns The directive count, or -1 when the file is missing, a db_ value is
- *          invalid, or an unknown db_ key is present (message on stderr).
+ * @param opts  Seeded by the caller; unchanged on failure.
+ * @returns 0, or -1 when a db_ value is invalid (named on stderr). A missing
+ *          file is not a failure: every key is absent and the defaults stand.
  */
-int tdb_runner_opts_load(const char *rc_path, tdb_runner_opts_t *opts)
+int tdb_runner_opts_load(tdb_runner_opts_t *opts)
     __attribute__((warn_unused_result));
 
 /**

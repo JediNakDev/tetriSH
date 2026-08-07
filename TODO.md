@@ -24,7 +24,7 @@
 ## 3. `tetrisd` (game daemon)
 
 - [x] Detaches from controlling terminal when backgrounded from `tetrish` (via `dspawn2`)
-- [x] **Bind to the TCP port configured in** `.tetrishrc` - `listen_port`, read once in `main()` with `rc_value()` after `resolve_root()` and passed to `make_listen_socket()`
+- [x] **Bind to the TCP port configured in** `.tetrishrc` - `listen_port`, read once in `main()` with `rc_get_int()` after `resolve_root()` and passed to `make_listen_socket()`
 - [x] Accepts multiple concurrent clients (listener thread + `fork()` per session)
 - [x] Secure session established before any HTTTP traffic (`session_accept` in `src/tetrisd/session.c`)
 - [x] Parses/serialises HTTTP via `libhtttp`
@@ -161,7 +161,7 @@ Required directives (the daemons cannot start without these):
 - [x] `key_path` - read by `bin/session` before the handshake
 - [x] `ca_path` - read by `tetrisu`, which no longer carries a compiled-in CA
 
-All four are read with `rc_value()` / `rc_path()` (`libcommon/rc.h`), which take a key and no path and resolve against `TETRISD_ROOT` exactly as `ctl_ipc` does. Tests: `tests/test_rc.c`, "rc_value reads one key", "rc_value without an rc file", "rc_path joins the root"
+All four are read with `rc_get()` / `rc_get_int()` (`libcommon/rc.h`), which take a key and a fallback and no path; the server-side paths are joined against `TETRISD_ROOT` exactly as `ctl_ipc` is. Tests: `tests/test_rc.c`, "rc_get finds a key", "a missing file is not an absent key", "sample is usable"
 - [x] `log_path`
 - [x] `log_ipc`
 - [x] Shell executes every line as in PA1

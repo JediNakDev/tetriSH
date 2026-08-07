@@ -186,16 +186,16 @@ No game is interrupted, because no session holds a connection while playing.
 ## `.tetrishrc`
 
 Three namespaces, one validator each.
-`rc_load()` returns a directive count or `-1` and is `warn_unused_result` under `-Werror=unused-result`, so "missing file" and "no directives for me" stop being the same answer and a reader cannot decline to look.
-`bin/session` reads `.tetrishrc` from its working directory.
-Relative path-valued keys use that directory unchanged.
+Each asks `rc_get_int()` / `rc_get()` for the keys it owns, by name.
+`rc_get()` answers `RC_NO_FILE` when there is no `.tetrishrc` at all - positive, so a reader testing `< 0` for a bad value never mistakes it for one - which is the one case this library must not paper over: with no file, `LOGIN` and `REGISTER` answer `500` and `GUEST` is unaffected.
+`bin/session` reads `.tetrishrc` from `$TETRISD_ROOT`, falling back to its working directory.
 The supported `dspawn2` launch path preserves the project root as the working directory.
 
-An unknown or unparseable key **refuses to start** rather than keeping a default.
+An unparseable value **refuses to start** rather than keeping a default.
 Keeping a default after an operator has demonstrably tried to set something else is the same silent-wrong-configuration bug as a missing file, scoped to one line.
 
-Validators own a whole namespace because a reader cannot otherwise tell "misspelled mine" from "correctly spelled someone else's".
-Each owning library exports its key table beside the code that parses it.
+A MISSPELLED KEY IS NOT CAUGHT, and cannot be: a reader that asks for `auth_token_ttl` by name never learns that `auth_token_tll` is in the file.
+Nothing else reads it either, so it applies nothing and says nothing.
 
 | Namespace | Validator | Why it can see the whole list |
 |---|---|---|

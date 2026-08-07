@@ -233,20 +233,26 @@ static void stop_failed_child(pid_t pid) {
 /*
  * Loads and validates the rc file. Called by start() and check().
  *
- * RC_PATH is relative, so it resolves against the working directory, which is
- * the checkout under the supported launcher (ADR 0003). A missing file is a
- * refusal rather than a silent run on defaults: rc_bind() reports RC_E_OPEN
- * and both verbs stop here, before the lock, the semaphore or the socket.
+ * A missing file is a refusal rather than a silent run on defaults, so it is
+ * probed for here: rc_get() answers RC_NO_FILE for every key, which each
+ * reader below is right to treat as "use the default" and this verb is not.
+ * Both verbs stop here, before the lock, the semaphore or the socket.
  */
 static int load_config(tdb_runner_opts_t *opts, int validate_auth) {
+  char probe[PATH_MAX];
+
+  if (rc_get("db_ipc", NULL, probe, sizeof probe) == RC_NO_FILE) {
+    fprintf(stderr, "tetrisdb: cannot read %s\n", RC_PATH);
+    return -1;
+  }
+
   tdb_runner_opts_default(opts);
 
-  int applied = tdb_runner_opts_load(RC_PATH, opts);
-  if (applied < 0)
+  if (tdb_runner_opts_load(opts) < 0)
     return -1;
-  if (validate_auth && tauth_rc_validate(RC_PATH) < 0)
+  if (validate_auth && tauth_rc_validate() < 0)
     return -1;
-  return applied;
+  return 0;
 }
 
 static int start(void) {
@@ -343,15 +349,13 @@ fail:
 
 static int check(void) {
   tdb_runner_opts_t opts;
-  int directives = load_config(&opts, 1);
-  if (directives < 0)
+  if (load_config(&opts, 1) < 0)
     return 1;
 
   fprintf(stderr,
-          "tetrisdb: configuration: rc=%s directives=%d db_dir=%s "
+          "tetrisdb: configuration: rc=%s db_dir=%s "
           "db_ipc=%s db_sessions=%d db_jar=%s db_java=%s\n",
-          RC_PATH, directives, opts.dir, opts.ipc, opts.sessions, opts.jar,
-          opts.java);
+          RC_PATH, opts.dir, opts.ipc, opts.sessions, opts.jar, opts.java);
 
   unsigned char secret[64];
   int secret_len = tauth_secret_load(".", secret, sizeof secret);

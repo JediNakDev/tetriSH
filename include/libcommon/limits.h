@@ -54,4 +54,17 @@
 /* Display name, including the terminating NUL. */
 #define MAX_PLAYER_NAME 16
 
+/* ---- what a directive can hold ------------------------------------------ */
+/*
+ * A unix socket path, including the terminating NUL.
+ *
+ * Every ipc directive lands in a buffer this size rather than PATH_MAX, so
+ * "too long to bind" is caught by the ordinary "too long for out" check in
+ * rc_get() instead of by a second length rule each reader carries. sun_path is
+ * 104 bytes on macOS and 108 on Linux, and the shorter one is the limit that
+ * matters: a path that works on one and not the other is worse than one that
+ * is refused on both.
+ */
+#define MAX_IPC_PATH 104
+
 #endif /* LIBCOMMON_LIMITS_H */

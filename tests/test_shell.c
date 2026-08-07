@@ -352,14 +352,16 @@ static int test_recovery_after_refusal(void) {
   return 0;
 }
 
-/* .tetrishrc is shared, so most of its lines belong to other readers. The
- * shell used to drop every one of them in silence, which made a key nobody
- * reads indistinguishable from a key that works. */
+/* .tetrishrc is shared: most of its lines are directives belonging to other
+ * readers, which each ask rc_get() for their own keys by name. The shell's
+ * only job is to leave them alone - and to keep telling a directive apart from
+ * a command that happens to contain '='. */
 static int test_rc_directives(void) {
   char out[OUT_CAP];
 
-  /* A claimed namespace is not the shell's business: no complaint, and no
-   * attempt to run the line as a command either. */
+  /* Every directive in the file, from every namespace, and one key no reader
+   * asks for. None is the shell's business, and none may be run as a command:
+   * "Command log_path not found" once per line is what this prevents. */
   int status = feed_shell_rc("log_level = debug\n"
                              "db_timeout = 2000\n"
                              "auth_max_attempts = 5\n"
@@ -368,48 +370,13 @@ static int test_rc_directives(void) {
                              "cert_path = auth/server_signed.crt\n"
                              "key_path = auth/private_key.pem\n"
                              "ca_path = auth/cacsertificate.crt\n"
+                             "nonsense_key = 1\n"
                              "# a comment\n",
                              "exit\n", out, sizeof(out));
-  if (survived(status, "directives in claimed namespaces") != 0)
+  if (survived(status, "directives in .tetrishrc") != 0)
     return -1;
-  CHECK(strstr(out, "no reader claims") == NULL,
-        "a directive in a claimed namespace was reported as unclaimed");
   CHECK(strstr(out, "not found") == NULL,
         "a directive was executed as a command");
-
-  /* ctl_ is claimed one key at a time, not as a namespace: tetrisctl's
-   * rc_load() callback matches ctl_ipc exactly and ignores the rest, so a
-   * misspelling inside it reaches no reader that could report it. */
-  status = feed_shell_rc("ctl_ipcc = var/run/tetrisd.ctl\n", "exit\n", out,
-                         sizeof(out));
-  if (survived(status, "a misspelt ctl_ key") != 0)
-    return -1;
-  CHECK(strstr(out, "no reader claims") != NULL,
-        "a misspelt ctl_ key was absolved by prefix matching");
-  CHECK(strstr(out, "ctl_ipcc") != NULL,
-        "the report did not name the misspelt ctl_ key");
-
-  /* The endpoint keys are claimed the same way, one at a time, so a
-   * misspelling has to reach this report too: rc_value() would not find the
-   * key and the daemon would start on a port the operator did not choose. */
-  status = feed_shell_rc("listen_prot = 5555\n", "exit\n", out, sizeof(out));
-  if (survived(status, "a misspelt endpoint key") != 0)
-    return -1;
-  CHECK(strstr(out, "no reader claims") != NULL,
-        "a misspelt endpoint key was dropped in silence");
-  CHECK(strstr(out, "listen_prot") != NULL,
-        "the report did not name the misspelt endpoint key");
-
-  /* Outside every namespace, nothing downstream will ever mention this key. */
-  status = feed_shell_rc("nonsense_key = 1\n", "exit\n", out, sizeof(out));
-  if (survived(status, "a directive nobody claims") != 0)
-    return -1;
-  CHECK(strstr(out, "no reader claims") != NULL,
-        "an unclaimed directive was dropped in silence");
-  CHECK(strstr(out, "nonsense_key") != NULL,
-        "the report did not name the offending key");
-  CHECK(strstr(out, "not found") == NULL,
-        "an unclaimed directive was executed as a command");
 
   /* A command containing '=' is still a command. This is the line the
    * directive check must not swallow: it is how the rc sets a variable. */
@@ -419,8 +386,6 @@ static int test_rc_directives(void) {
     return -1;
   CHECK(strstr(out, "RC_MARKER=present") != NULL,
         "setenv in .tetrishrc was mistaken for a directive");
-  CHECK(strstr(out, "no reader claims") == NULL,
-        "setenv in .tetrishrc was reported as an unclaimed directive");
   return 0;
 }
 

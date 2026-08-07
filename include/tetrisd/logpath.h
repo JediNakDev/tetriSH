@@ -30,33 +30,8 @@
 
 #define LOG_SOCK_DEFAULT "var/run/tetrislogd.sock"
 
-static inline void log_rc_directive(const char *key, const char *value,
-                                    void *ctx) {
-  char *dst = (char *)ctx;
-  if (strcmp(key, "log_ipc") == 0)
-    snprintf(dst, PATH_MAX, "%s", value);
-}
-
 static inline void log_socket_path(char *out, size_t out_len) {
-  const char *root = getenv("TETRISD_ROOT");
-  if (root == NULL || root[0] == '\0')
-    root = ".";
-
-  char rc_file[PATH_MAX];
-  snprintf(rc_file, sizeof rc_file, "%s/%s", root, RC_PATH);
-
-  char configured[PATH_MAX];
-  snprintf(configured, sizeof configured, "%s", LOG_SOCK_DEFAULT);
-  /* A missing rc file is not an error to rc_load, and must not be one here
-   * either: the default is a working answer. */
-  if (rc_load(rc_file, log_rc_directive, configured) < 0 ||
-      configured[0] == '\0')
-    snprintf(configured, sizeof configured, "%s", LOG_SOCK_DEFAULT);
-
-  if (configured[0] == '/')
-    snprintf(out, out_len, "%s", configured);
-  else
-    snprintf(out, out_len, "%s/%s", root, configured);
+  (void)rc_get("log_ipc", LOG_SOCK_DEFAULT, out, out_len);
 }
 
 static inline int log_open_configured(void) {

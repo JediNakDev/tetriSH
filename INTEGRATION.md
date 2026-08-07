@@ -45,17 +45,13 @@ path, read it yourself:
 ```c
 #include "libcommon/rc.h"
 
-static void pick_ipc(const char *key, const char *value, void *ctx) {
-    if (strcmp(key, "log_ipc") == 0)
-        snprintf((char *)ctx, PATH_MAX, "%s", value);
-}
-
-char sock[PATH_MAX] = "var/run/tetrislogd.sock";   /* built-in default */
-rc_load(RC_PATH, pick_ipc, sock);                  /* .tetrishrc overrides */
+char sock[PATH_MAX];
+/* .tetrishrc if it says, the fallback if it does not */
+(void)rc_get("log_ipc", "var/run/tetrislogd.sock", sock, sizeof sock);
 log_open(sock);
 ```
 
-`rc_load` ignores every line it is not asked about, which is why several
+`rc_get` never shows you a line you did not ask for, which is why several
 independent readers share one `.tetrishrc` without stepping on each other.
 
 ## Rules
@@ -361,8 +357,11 @@ If your daemon forks after `tdb_start()`:
 
 ## Configuration
 
-Follow `tetrislogd`'s pattern: prefix your keys, read them with `rc_load`, and
-ignore everything else in the file.
+Follow `tetrislogd`'s pattern: prefix your keys and ask for each one by name
+with `rc_get`, `rc_get_int` or `rc_get_bool`. Anything with a
+shape of its own - a level, an enum - you parse yourself, next to the code that
+has to be right about it. Size an ipc buffer `MAX_IPC_PATH`
+(`libcommon/limits.h`) and "too long to bind" is caught for you.
 
 ```
 game_db       = on

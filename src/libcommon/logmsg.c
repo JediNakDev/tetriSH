@@ -32,25 +32,10 @@ static unsigned long g_unreported; /**< Drops tetrislogd has not been told
                                       about; rides the next successful send. */
 static int g_max_attempts = 2;     /* overridable via log_send_attempts in rc */
 
-static void apply_rc(const char *key, const char *value, void *ctx) {
-  (void)ctx;
-  if (strcmp(key, "log_send_attempts") != 0)
-    return;
-
-  char *end = NULL;
-  long n = strtol(value, &end, 10);
-  if (end == value || *end != '\0' || n < 1 || n > 1000) {
-    fprintf(stderr,
-            "libcommon: rc: invalid log_send_attempts '%s', keeping %d\n",
-            value, g_max_attempts);
-    return;
-  }
-  g_max_attempts = (int)n;
-}
-
-void log_load_rc(const char *rc_path) {
-  if (rc_load(rc_path, apply_rc, NULL) < 0)
-    return; /* sender has no startup to refuse; keep the current value */
+void log_load_rc(void) {
+  if (rc_get_int("log_send_attempts", 1, 1000, &g_max_attempts) < 0)
+    fprintf(stderr, "libcommon: rc: invalid log_send_attempts, keeping %d\n",
+            g_max_attempts);
 }
 
 const char *log_level_str(log_level_t level) {
@@ -161,7 +146,7 @@ int log_open(const char *socket_path) {
 
   log_close();
   memcpy(g_path, socket_path, strlen(socket_path) + 1);
-  log_load_rc(RC_PATH);
+  log_load_rc();
   return sender_connect();
 }
 
