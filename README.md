@@ -338,6 +338,30 @@ Regenerate with `auth/generate_keys.sh`. The server signs a client nonce with
 its private key; the client verifies the returned certificate against the CA
 before wrapping a session key for it.
 
+### What in `auth/` is committed, and what must never be
+
+**Committed on purpose: the TLS material.** `private_key.pem` and the two
+certificates are in the repository so a fresh clone can complete a tetrissh
+handshake and run `make test` without a setup step. They are development
+keys for a coursework project and protect nothing outside it - treat them as
+public. Anything resembling a real deployment regenerates them with
+`auth/generate_keys.sh` and keeps the result out of git.
+
+**Never committed: `auth/jwt_secret`.** It is the HS256 key `bin/tetrisdb
+start` provisions at 32 bytes and `0600`, and it is gitignored. A copy in
+history would forge a token for any account.
+
+It *was* committed briefly, in `5e3808b`, by a `git add -A` that swept it up,
+and that commit is on `origin/jedi/auth`. The exposed value is dev material
+that guarded nothing real, so it is left in history as a dead value rather
+than force-rewriting a pushed branch. Rotating it, if you ever want to, is
+`tetrisdb stop`, delete the file, `tetrisdb start` - every old token stops
+verifying, which costs nothing because the client discards its token
+immediately (#46 decision 5).
+
+Also gitignored and not to be committed: `compile_commands.json`, which is
+generated and carries absolute paths from whichever machine produced it.
+
 ---
 
 ## Protocol
