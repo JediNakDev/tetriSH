@@ -36,6 +36,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 
 #include "tetrisd/room.h"
@@ -996,7 +997,23 @@ static int t_full_server_answers_anyway(void) {
 
 /* ---- main --------------------------------------------------------------- */
 
+/*
+ * t_full_server_answers_anyway opens MAX_SESSIONS socketpairs (2 fds each) in
+ * one case. macOS's default per-process limit is 256, well under that, so a
+ * plain shell fails this case on an OS fd limit, not a room.c defect. Raise
+ * the soft limit to the hard limit up front so the suite does not depend on
+ * the caller's ulimit. Best effort: a sandbox that caps the hard limit too
+ * just leaves the limit as found, and the case fails as it did before.
+ */
+static void raise_fd_limit(void) {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return;
+    rl.rlim_cur = rl.rlim_max;
+    (void)setrlimit(RLIMIT_NOFILE, &rl);
+}
+
 int main(void) {
+    raise_fd_limit();
     printf("test_room: session <-> admin protocol (room.c)\n\n");
 
     RUN(t_join_new_room_owns_it);

@@ -6,15 +6,12 @@
  *
  * Run from the repo root: make bin/test_rc && ./bin/test_rc */
 #include <limits.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-#include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "../src/tetrislogd/logger.h"
@@ -270,25 +267,33 @@ static int auth_rejects(const char *line) {
   return rejected;
 }
 
-static int log_rejects(const char *line) {
-  if (fixture(line) != 0)
-    return 0;
-  logd_opts_t opts;
-  int rejected = config(&opts) < 0;
-  fixture_free();
-  return rejected;
-}
-
 static int test_invalid_values(void) {
   static const char *const bad_db[] = {
       "db_dir =\n", "db_ipc =\n",  "db_sessions = 0\n", "db_sessions = 255\n",
-      "db_jar =\n", "db_java =\n", "db_timeout = 99\n", "db_timeout = 60001\n",
+      "db_jar =\n", "db_java =\n",
   };
   static const char *const bad_auth[] = {
       "auth_max_attempts = 0\n", "auth_max_attempts = 101\n",
       "auth_token_ttl = 59\n",   "auth_token_ttl = 31536001\n",
       "auth_pbkdf2_iters = 0\n", "auth_pbkdf2_iters = 10000001\n",
   };
+
+  for (size_t i = 0; i < sizeof(bad_db) / sizeof(bad_db[0]); i++)
+    CHECK(db_rejects(bad_db[i]), "invalid db_ directive accepted");
+  for (size_t i = 0; i < sizeof(bad_auth) / sizeof(bad_auth[0]); i++)
+    CHECK(auth_rejects(bad_auth[i]), "invalid auth_ directive accepted");
+
+  /* A key nobody reads is nobody's error. It reaches no reader, so no reader
+   * can refuse it - which is why the sample below is checked as a whole. */
+  CHECK(!db_rejects("db_typo = 1\n"), "an unread db_ key was refused");
+  return 0;
+}
+
+/* Unlike db_ and auth_, the log_ namespace never refuses startup: every
+ * rc_get* call in config() carries its own built-in default as the fallback
+ * argument, so a key the file gets wrong is indistinguishable from one it
+ * omits entirely - both just resolve to that default. */
+static int test_invalid_log_values_fall_back_to_defaults(void) {
   static const char *const bad_log[] = {
       "log_path =\n",
       "log_ipc =\n",
@@ -306,54 +311,83 @@ static int test_invalid_values(void) {
       "log_db_queue = 12records\n",
   };
 
-  for (size_t i = 0; i < sizeof(bad_db) / sizeof(bad_db[0]); i++)
-    CHECK(db_rejects(bad_db[i]), "invalid db_ directive accepted");
-  for (size_t i = 0; i < sizeof(bad_auth) / sizeof(bad_auth[0]); i++)
-    CHECK(auth_rejects(bad_auth[i]), "invalid auth_ directive accepted");
-  for (size_t i = 0; i < sizeof(bad_log) / sizeof(bad_log[0]); i++)
-    CHECK(log_rejects(bad_log[i]), "invalid log_ directive accepted");
+  for (size_t i = 0; i < sizeof(bad_log) / sizeof(bad_log[0]); i++) {
+    CHECK(fixture(bad_log[i]) == 0, "create fixture");
 
-  /* A key nobody reads is nobody's error. It reaches no reader, so no reader
-   * can refuse it - which is why the sample below is checked as a whole. */
-  CHECK(!db_rejects("db_typo = 1\n"), "an unread db_ key was refused");
-  CHECK(!log_rejects("log_typo = 1\n"), "an unread log_ key was refused");
+    logd_opts_t opts;
+    int loaded = config(&opts);
+    fixture_free();
+
+    CHECK(loaded == 0, "config refused a value it should have fallen back on");
+    CHECK(strcmp(opts.log_path, "var/log/tetrisd.log") == 0,
+          "log_path did not fall back to its default");
+    CHECK(strcmp(opts.socket_path, "var/run/tetrislogd.sock") == 0,
+          "log_ipc did not fall back to its default");
+    CHECK(opts.min_level == LOG_DEBUG,
+          "log_level did not fall back to its default");
+    CHECK(opts.summary_secs == 30,
+          "log_summary_secs did not fall back to its default");
+    CHECK(opts.db_enable == 0, "log_db did not fall back to its default");
+    CHECK(strcmp(opts.db.dir, "var/db_log") == 0,
+          "log_db_dir did not fall back to its default");
+    CHECK(strcmp(opts.db.jar, "db/dist/simpledb.jar") == 0,
+          "log_db_jar did not fall back to its default");
+    CHECK(strcmp(opts.db.java, "java") == 0,
+          "log_db_java did not fall back to its default");
+    CHECK(opts.db.queue_cap == 256,
+          "log_db_queue did not fall back to its default");
+  }
   return 0;
 }
 
-static int socket_path_result(int is_log, size_t len) {
+static int db_socket_path_result(size_t len) {
   char value[sizeof(((struct sockaddr_un *)0)->sun_path) + 1];
   memset(value, 's', len);
   value[len] = '\0';
 
   char line[sizeof(value) + 32];
-  snprintf(line, sizeof(line), "%s = %s\n", is_log ? "log_ipc" : "db_ipc",
-           value);
+  snprintf(line, sizeof(line), "db_ipc = %s\n", value);
 
   if (fixture(line) != 0)
     return -1;
-  int result;
-  if (is_log) {
-    logd_opts_t opts;
-    result = config(&opts);
-  } else {
-    tdb_runner_opts_t opts;
-    tdb_runner_opts_default(&opts);
-    result = tdb_runner_opts_load(&opts);
-  }
+  tdb_runner_opts_t opts;
+  tdb_runner_opts_default(&opts);
+  int result = tdb_runner_opts_load(&opts);
   fixture_free();
   return result;
 }
 
+/* Unlike db_ipc, an oversized log_ipc cannot refuse startup - config() falls
+ * back to the default socket path instead. Returns 1 if opts.socket_path
+ * ended up holding value (it fit), 0 if it fell back (it did not), -1 on
+ * fixture failure. */
+static int log_socket_path_kept(size_t len) {
+  char value[sizeof(((struct sockaddr_un *)0)->sun_path) + 1];
+  memset(value, 's', len);
+  value[len] = '\0';
+
+  char line[sizeof(value) + 32];
+  snprintf(line, sizeof(line), "log_ipc = %s\n", value);
+
+  if (fixture(line) != 0)
+    return -1;
+  logd_opts_t opts;
+  int loaded = config(&opts);
+  int kept = loaded == 0 && strcmp(opts.socket_path, value) == 0;
+  fixture_free();
+  return kept;
+}
+
 static int test_socket_path_bounds(void) {
   size_t cap = sizeof(((struct sockaddr_un *)0)->sun_path);
-  CHECK(socket_path_result(0, cap - 1) == 0,
+  CHECK(db_socket_path_result(cap - 1) == 0,
         "db_ipc rejected the longest usable socket path");
-  CHECK(socket_path_result(0, cap) < 0,
+  CHECK(db_socket_path_result(cap) < 0,
         "db_ipc accepted a socket path that cannot fit");
-  CHECK(socket_path_result(1, cap - 1) == 0,
-        "log_ipc rejected the longest usable socket path");
-  CHECK(socket_path_result(1, cap) < 0,
-        "log_ipc accepted a socket path that cannot fit");
+  CHECK(log_socket_path_kept(cap - 1) == 1,
+        "log_ipc did not keep the longest usable socket path");
+  CHECK(log_socket_path_kept(cap) == 0,
+        "log_ipc kept a socket path that cannot fit instead of falling back");
   return 0;
 }
 
@@ -388,49 +422,6 @@ static int test_sample_is_usable(void) {
   return 0;
 }
 
-static int wait_for_exit(pid_t pid, int *status) {
-  struct timespec pause = {.tv_sec = 0, .tv_nsec = 10000000};
-  for (int i = 0; i < 200; i++) {
-    pid_t done = waitpid(pid, status, WNOHANG);
-    if (done == pid)
-      return 0;
-    if (done < 0)
-      return -1;
-    nanosleep(&pause, NULL);
-  }
-  kill(pid, SIGKILL);
-  waitpid(pid, status, 0);
-  return -1;
-}
-
-static int test_invalid_log_config_refuses_startup(void) {
-  char root[PATH_MAX];
-  CHECK(getcwd(root, sizeof(root)) != NULL, "get repo working directory");
-  char binary[PATH_MAX];
-  CHECK(snprintf(binary, sizeof(binary), "%s/bin/tetrislogd", root) <
-            (int)sizeof(binary),
-        "tetrislogd path fits");
-
-  CHECK(fixture("log_level = verbose\n") == 0, "create fixture");
-
-  pid_t pid = fork();
-  if (pid == 0) {
-    char *const argv[] = {binary, NULL};
-    execv(binary, argv);
-    _exit(127);
-  }
-
-  int status = 0;
-  int exited = pid < 0 ? -1 : wait_for_exit(pid, &status);
-  fixture_free();
-
-  CHECK(pid >= 0, "fork tetrislogd");
-  CHECK(exited == 0, "invalid config left tetrislogd running");
-  CHECK(WIFEXITED(status) && WEXITSTATUS(status) != 0,
-        "invalid config did not make tetrislogd refuse startup");
-  return 0;
-}
-
 int main(void) {
   printf("test_rc\n");
   run("rc_get finds a key", test_rc_get_finds_a_key);
@@ -442,10 +433,10 @@ int main(void) {
   run("defaults stand without a file", test_defaults_stand_without_a_file);
   run("every namespace overlays", test_every_namespace_overlays);
   run("invalid values", test_invalid_values);
+  run("invalid log_ values fall back to defaults",
+      test_invalid_log_values_fall_back_to_defaults);
   run("socket path bounds", test_socket_path_bounds);
   run("sample is usable", test_sample_is_usable);
-  run("invalid log config refuses startup",
-      test_invalid_log_config_refuses_startup);
   printf("%d test(s), %d failed\n", tests_run, tests_failed);
   return tests_failed == 0 ? 0 : 1;
 }

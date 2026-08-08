@@ -456,26 +456,31 @@ static int test_drop_summary(void)
     CHECK(sent == 0, "sender never got a record through after the flood");
     unsigned long lost = log_dropped() - before;
 
-    CHECK(wait_for_count("records in last", 1) >= 1, "no summary line emitted");
+    CHECK(wait_for_count(" in last ", 1) >= 1, "no summary line emitted");
     log_close();
     CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
 
     char buf[8192];
     CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
-    /* Anchored on the record prefix the daemon writes ("pid=123: "), so this
-     * cannot match the dropped= field of the shutdown banner. */
-    const char *line = strstr(buf, ": dropped ");
-    CHECK(line != NULL, "summary line missing its count");
-    CHECK(strstr(line, " records in last ") != NULL, "summary line malformed");
+    /* Anchored on the daemon's own pid immediately followed by "received=":
+     * the shutdown banner also carries every one of these fields, but with
+     * "tetrislogd stopping: " sitting between the pid and "received=", so
+     * this cannot match that line instead of the periodic one. */
+    char prefix[32];
+    snprintf(prefix, sizeof(prefix), "pid=%d: received=", (int)pid);
+    const char *line = strstr(buf, prefix);
+    CHECK(line != NULL, "summary line missing or malformed");
     /* The window is the configured one, give or take the tick the daemon was
      * mid-drain for. */
     CHECK(strstr(line, "in last 1s") != NULL || strstr(line, "in last 2s") != NULL,
           "summary window is not the one configured");
 
-    /* The daemon's total must agree with what the sender says it lost. */
+    /* The daemon's total must agree with what the sender says it lost. Leading
+     * space matters: "db_dropped=" also ends in "dropped=", and without it
+     * this could match that field instead. */
     char expect[64];
     snprintf(expect, sizeof(expect), " dropped=%lu ", lost);
-    CHECK(strstr(buf, expect) != NULL, "daemon total disagrees with sender");
+    CHECK(strstr(line, expect) != NULL, "daemon total disagrees with sender");
     return 0;
 }
 
