@@ -1,7 +1,7 @@
 /* Public-interface tests for the .tetrishrc configuration contract.
  *
  * Every reader now asks rc_get() for the keys it owns, by name, so a fixture
- * is a directory holding a .tetrishrc with TETRISD_ROOT pointed at it - the
+ * is a directory holding a .tetrishrc with TETRISH_ROOT pointed at it - the
  * same thing the daemons see.
  *
  * Run from the repo root: make bin/test_rc && ./bin/test_rc */
@@ -40,7 +40,7 @@ static void run(const char *name, int (*fn)(void)) {
     tests_failed++;
 }
 
-/* The fixture directory currently pointed at by TETRISD_ROOT. */
+/* The fixture directory currently pointed at by TETRISH_ROOT. */
 static char g_fixture[64];
 
 /**
@@ -69,7 +69,7 @@ static int fixture(const char *text) {
   /* The snapshot is per process and this one is about to point somewhere
    * new, which is exactly what rc_reload() is for. */
   rc_reload();
-  return setenv("TETRISD_ROOT", g_fixture, 1);
+  return setenv("TETRISH_ROOT", g_fixture, 1);
 }
 
 static void fixture_free(void) {
@@ -77,7 +77,7 @@ static void fixture_free(void) {
   snprintf(path, sizeof(path), "%s/%s", g_fixture, RC_PATH);
   unlink(path);
   rmdir(g_fixture);
-  unsetenv("TETRISD_ROOT");
+  unsetenv("TETRISH_ROOT");
   rc_reload();
 }
 
@@ -122,7 +122,8 @@ static int test_rc_get_last_assignment_wins(void) {
   /* An operator appending a line to the bottom of the file expects the bottom
    * line to be the one in force. */
   CHECK(found == 1, "rc_get lost a duplicated key");
-  CHECK(strcmp(value, "6002") == 0, "rc_get took the first value, not the last");
+  CHECK(strcmp(value, "6002") == 0,
+        "rc_get took the first value, not the last");
   return 0;
 }
 
@@ -283,24 +284,29 @@ static int log_rejects(const char *line) {
 
 static int test_invalid_values(void) {
   static const char *const bad_db[] = {
-      "db_dir =\n",          "db_ipc =\n",         "db_sessions = 0\n",
-      "db_sessions = 255\n", "db_jar =\n",         "db_java =\n",
-      "db_timeout = 99\n",   "db_timeout = 60001\n",
+      "db_dir =\n", "db_ipc =\n",  "db_sessions = 0\n", "db_sessions = 255\n",
+      "db_jar =\n", "db_java =\n", "db_timeout = 99\n", "db_timeout = 60001\n",
   };
   static const char *const bad_auth[] = {
-      "auth_max_attempts = 0\n",       "auth_max_attempts = 101\n",
-      "auth_token_ttl = 59\n",         "auth_token_ttl = 31536001\n",
-      "auth_pbkdf2_iters = 0\n",       "auth_pbkdf2_iters = 10000001\n",
+      "auth_max_attempts = 0\n", "auth_max_attempts = 101\n",
+      "auth_token_ttl = 59\n",   "auth_token_ttl = 31536001\n",
+      "auth_pbkdf2_iters = 0\n", "auth_pbkdf2_iters = 10000001\n",
   };
   static const char *const bad_log[] = {
-      "log_path =\n",           "log_ipc =\n",
-      "log_level = verbose\n",  "log_send_attempts = 0\n",
+      "log_path =\n",
+      "log_ipc =\n",
+      "log_level = verbose\n",
+      "log_send_attempts = 0\n",
       "log_send_attempts = 1001\n",
-      "log_summary_secs = -1\n", "log_summary_secs = 3601\n",
+      "log_summary_secs = -1\n",
+      "log_summary_secs = 3601\n",
       "log_summary_secs = 30s\n",
-      "log_db = maybe\n",       "log_db_dir =\n",
-      "log_db_jar =\n",         "log_db_java =\n",
-      "log_db_queue = 0\n",     "log_db_queue = 12records\n",
+      "log_db = maybe\n",
+      "log_db_dir =\n",
+      "log_db_jar =\n",
+      "log_db_java =\n",
+      "log_db_queue = 0\n",
+      "log_db_queue = 12records\n",
   };
 
   for (size_t i = 0; i < sizeof(bad_db) / sizeof(bad_db[0]); i++)

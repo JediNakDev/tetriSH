@@ -1,4 +1,4 @@
-#include "tetrish/system_program.h"
+#include "../system_program.h"
 
 static int spawn_daemon(void) {
   pid_t pid;
@@ -73,5 +73,6 @@ int main(int argc, char *argv[]) {
   execvp(argv[1], &argv[1]);
 
   /* execvp only returns on failure. */
+  perror("dspawn: exec failed");
   return EXIT_FAILURE;
 }

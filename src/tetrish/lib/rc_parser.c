@@ -9,13 +9,13 @@
  *   make bin/test_shell && ./bin/test_shell
  */
 
-#include "tetrish/lib/rc_parser.h"
+#include "rc_parser.h"
 
 #include <ctype.h>
 #include <string.h>
 
 /* Is key = value ? */
-static int is_directive(const char *p) {
+static int is_declare_var(const char *p) {
   const char *eq = strchr(p, '=');
   if (eq == NULL)
     return 0;
@@ -62,7 +62,7 @@ rc_line_type_t classify_rc_line(const char *line, const char **value) {
   if (*p == '#')
     return RC_LINE_EMPTY;
 
-  if (is_directive(p)) {
+  if (is_declare_var(p)) {
     *value = p;
     return RC_LINE_DIRECTIVE;
   }

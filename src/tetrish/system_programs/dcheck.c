@@ -1,4 +1,4 @@
-#include "tetrish/system_program.h"
+#include "../system_program.h"
 
 int main(void) {
   /* -e: every process, -o: choose columns. We print the controlling

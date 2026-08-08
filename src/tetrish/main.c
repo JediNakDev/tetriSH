@@ -1,5 +1,5 @@
-#include "tetrish/lib/rc_parser.h"
-#include "tetrish/shell.h"
+#include "lib/rc_parser.h"
+#include "shell.h"
 
 #include <ctype.h>
 
@@ -88,8 +88,8 @@ int main(void) {
     return 1;
   }
 
-  if (setenv("TETRISD_ROOT", shell_dir, 1) != 0)
-    perror("setenv TETRISD_ROOT");
+  if (setenv("TETRISH_ROOT", shell_dir, 1) != 0)
+    perror("setenv TETRISH_ROOT");
 
   process_rc_file(shell_dir);
 

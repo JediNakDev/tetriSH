@@ -17,7 +17,7 @@ sent; they never simulate the board.
 | `bin/session`                                        | One process per connected player. Runs the tetrissh handshake, drives that player's board at 20 Hz, talks to the admin thread over a `socketpair`. |
 | `bin/tetrisu`                                        | Player client. ncurses lobby and board renderer.                                                                                                   |
 | `bin/tetrislogd`                                     | Log collector. Reads `AF_UNIX SOCK_DGRAM` datagrams and appends timestamped lines.                                                                 |
-| `bin/tetrisctl`                                      | Admin client. Speaks HTTTP over a local AF_UNIX control socket: status, shutdown, rooms, players, kick.                                             |
+| `bin/tetrisctl`                                      | Admin client. Speaks HTTTP over a local AF_UNIX control socket: status, shutdown, rooms, players, kick.                                            |
 | `./tetrish`                                          | Interactive shell. Built to the repo root, not `bin/`.                                                                                             |
 | `bin/{ld,ldr,find,sys,dcheck,dspawn,dspawn2,backup}` | Standalone system programs, run from the shell via `PATH`. `dspawn2` is `dspawn` for daemons that need the project root or a pidfile.              |
 
@@ -29,7 +29,7 @@ sent; they never simulate the board.
 | `libtetrisbrain` | Rules engine: collision, locking, line clears, scoring, deterministic piece stream. No I/O, no clock. | libcommon     |
 | `libhtttp`       | HTTTP grammar — parse and serialize, both directions                                                  | **libc only** |
 | `libtetrissh`    | Encrypted session: RSA-PSS + X.509 handshake, AES/HMAC framing                                        | OpenSSL       |
-| `libtetrisui`   | ncurses widgets — menus, forms, modals, progress                                                      | ncurses       |
+| `libtetrisui`    | ncurses widgets — menus, forms, modals, progress                                                      | ncurses       |
 | `libtetrisdb`    | SimpleDB access: a `PipeRunner` child, a bounded queue, one worker thread                             | pthreads      |
 
 `libhtttp` and `libtetrissh` have no compile-time or link-time dependency on
@@ -46,13 +46,13 @@ Use WSL2 if you need it there.
 
 ### Required packages
 
-| Package          | Needed for                                                |
-| ---------------- | --------------------------------------------------------- |
-| `clang` or `gcc` | Everything. The Makefile defaults to `cc`.                |
-| `make`           | The build itself.                                         |
-| OpenSSL 3        | `libtetrissh`: the handshake and the AES/HMAC framing.    |
-| ncurses          | `bin/tetrisu` and `libtetrisui`: board and lobby UI.      |
-| `java`           | Database                                                  |
+| Package          | Needed for                                             |
+| ---------------- | ------------------------------------------------------ |
+| `clang` or `gcc` | Everything. The Makefile defaults to `cc`.             |
+| `make`           | The build itself.                                      |
+| OpenSSL 3        | `libtetrissh`: the handshake and the AES/HMAC framing. |
+| ncurses          | `bin/tetrisu` and `libtetrisui`: board and lobby UI.   |
+| `java`           | Database                                               |
 
 macOS:
 
@@ -175,11 +175,11 @@ Mock scenarios — `normal`, `slow`, `notowner`, `drop` — drive the UI against
 fake backend that runs the real rules engine on a real timer, so the client can
 be exercised with no server present.
 
-Session workers locate `auth/` through `TETRISD_ROOT`, falling back to the
+Session workers locate `auth/` through `TETRISH_ROOT`, falling back to the
 working directory when it is unset. Under `dspawn2` the working directory is
 already the project root, so it needs no setting. It exists for the
 `chdir("/")` case, and can be set from the shell with
-`setenv TETRISD_ROOT=/absolute/path/to/tetriSH`.
+`setenv TETRISH_ROOT=/absolute/path/to/tetriSH`.
 
 ### Keys
 
@@ -215,7 +215,7 @@ A window that lost nothing prints nothing.
 
 **Who reports:** `tetrisd`, `bin/session`, `tetrisctl` and `tetrisdb` open a
 sender at the top of `main` — the first three through `log_open_configured()`
-(`include/tetrisd/logpath.h`), which resolves `log_ipc` against `TETRISD_ROOT`
+(`include/tetrisd/logpath.h`), which resolves `log_ipc` against `TETRISH_ROOT`
 the same way `ctl_socket_path()` resolves `ctl_ipc`. `tetrisu` does **not**
 log, deliberately: it is the untrusted end, its records would be a player's
 claims about a player's machine, and everything a client causes is already
@@ -274,15 +274,15 @@ local-only by requirement, so there is nothing to encrypt against, and a
 handshake would only add a failure mode to the one command that has to work
 when everything else is broken.
 
-| Method | Path | Success | Errors |
-|--------|------|---------|--------|
-| `STATUS` | `/` | `200` `{uptime,sessions,rooms}` | `500` |
-| `SHUTDOWN` | `/` | `200`, then graceful teardown | — |
-| `ROOMS` | `/` | `200` `[{id,phase,members,owner}]` | `500` |
-| `PLAYERS` | `/` | `200` `[{room,player,pid,owner,score,lines,name}]` | `500` |
-| `KICK` | `/room/<id>/player/<pid>` | `200` | `404` unknown room or player |
-| `RELOAD` | `/` | — | `501` not implemented |
-| anything else | — | — | `400` |
+| Method        | Path                      | Success                                            | Errors                       |
+| ------------- | ------------------------- | -------------------------------------------------- | ---------------------------- |
+| `STATUS`      | `/`                       | `200` `{uptime,sessions,rooms}`                    | `500`                        |
+| `SHUTDOWN`    | `/`                       | `200`, then graceful teardown                      | —                            |
+| `ROOMS`       | `/`                       | `200` `[{id,phase,members,owner}]`                 | `500`                        |
+| `PLAYERS`     | `/`                       | `200` `[{room,player,pid,owner,score,lines,name}]` | `500`                        |
+| `KICK`        | `/room/<id>/player/<pid>` | `200`                                              | `404` unknown room or player |
+| `RELOAD`      | `/`                       | —                                                  | `501` not implemented        |
+| anything else | —                         | —                                                  | `400`                        |
 
 `KICK` is room-scoped because `player_id` is only unique within a room — room 1
 and room 3 both have a player 0, so a bare player id cannot name a target.
@@ -312,7 +312,7 @@ routing.
 The socket is created `0600` with the umask narrowed around the `bind`, because
 `bin/dspawn` daemonises with `umask(0)` and would otherwise publish a
 world-writable control plane. On startup a leftover socket file is replaced, but
-anything that is *not* a socket is refused rather than deleted.
+anything that is _not_ a socket is refused rather than deleted.
 
 ### Shutdown
 
@@ -327,7 +327,7 @@ reply 200 -> wake the accepting threads (self-pipe)
 
 The accepting threads `poll()` a quit pipe alongside their listening socket
 rather than blocking in `accept()`, so there is no lost-wakeup window and no
-race on a closed fd. Both accepting threads are joined *before* teardown begins,
+race on a closed fd. Both accepting threads are joined _before_ teardown begins,
 so nothing can fork a session while the table is being dismantled.
 
 ---
@@ -356,7 +356,7 @@ clear
 ```
 
 `ctl_ipc` is the control socket, default `var/run/tetrisd.ctl`. A relative value
-resolves against `$TETRISD_ROOT`, which `tetrish` exports at startup — that is
+resolves against `$TETRISH_ROOT`, which `tetrish` exports at startup — that is
 what keeps `tetrisd` and `tetrisctl` agreeing on one path even though `bin/dspawn`
 `chdir()`s to `/`. An absolute value is used as-is.
 
@@ -397,7 +397,7 @@ public. Anything resembling a real deployment regenerates them with
 start` provisions at 32 bytes and `0600`, and it is gitignored. A copy in
 history would forge a token for any account.
 
-It *was* committed briefly, in `5e3808b`, by a `git add -A` that swept it up,
+It _was_ committed briefly, in `5e3808b`, by a `git add -A` that swept it up,
 and that commit is on `origin/jedi/auth`. The exposed value is dev material
 that guarded nothing real, so it is left in history as a dead value rather
 than force-rewriting a pushed branch. Rotating it, if you ever want to, is
@@ -576,7 +576,7 @@ The failure is silent, which is what makes it expensive.
 successfully, so `dspawn tetrislogd` returns 0, prints nothing, and leaves
 no process running.
 `session.c` already works around the same `chdir` by routing its paths through
-`TETRISD_ROOT`; `dspawn2` removes the need for that workaround rather than
+`TETRISH_ROOT`; `dspawn2` removes the need for that workaround rather than
 adding another one.
 
 ### What `dspawn2` does differently
@@ -657,11 +657,11 @@ daemon.
 Three properties decided it, and each one removes code that would otherwise
 have to exist:
 
-| Property           | What it buys                                                                                 |
-| ------------------ | -------------------------------------------------------------------------------------------- |
-| Connectionless     | A sender never waits for a handshake, and the daemon never tracks peers. A crashed `tetrisd` is not an event the logger can even observe. |
-| Message-framed     | One datagram is one record, indivisibly. A dozen forked session workers cannot tear each other's lines, which is the whole reason logging is centralised. |
-| Local-only         | No port, no network exposure. Access control is the filesystem.                                |
+| Property       | What it buys                                                                                                                                              |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connectionless | A sender never waits for a handshake, and the daemon never tracks peers. A crashed `tetrisd` is not an event the logger can even observe.                 |
+| Message-framed | One datagram is one record, indivisibly. A dozen forked session workers cannot tear each other's lines, which is the whole reason logging is centralised. |
+| Local-only     | No port, no network exposure. Access control is the filesystem.                                                                                           |
 
 The alternatives, and why not:
 
@@ -685,12 +685,12 @@ The fixed-size C struct in `include/libcommon/logmsg.h`, sent raw. Both ends
 compile from that one header, so agreement is a build-time property rather than
 a parser.
 
-| Field     | Type          | Bytes | Meaning                                          |
-| --------- | ------------- | ----- | ------------------------------------------------ |
-| `pid`     | `pid_t`       | 4     | Sender's `getpid()`                              |
-| `level`   | `log_level_t` | 4     | `0` INFO, `1` WARN, `2` ERROR, `3` DEBUG         |
+| Field     | Type          | Bytes | Meaning                                               |
+| --------- | ------------- | ----- | ----------------------------------------------------- |
+| `pid`     | `pid_t`       | 4     | Sender's `getpid()`                                   |
+| `level`   | `log_level_t` | 4     | `0` INFO, `1` WARN, `2` ERROR, `3` DEBUG              |
 | `dropped` | `uint32_t`    | 4     | Records this sender lost since its last delivered one |
-| `msg`     | `char[256]`   | 256   | NUL-terminated text                              |
+| `msg`     | `char[256]`   | 256   | NUL-terminated text                                   |
 
 268 bytes, and a datagram of any other length is malformed by definition -
 which is the entire validation step. Fields are append-only: order and widths
@@ -742,7 +742,7 @@ Three details are load-bearing:
 The timer is `SO_RCVTIMEO` on the receive socket: `recvfrom()` returns `EAGAIN`
 once a second, and the loop looks at the clock. No thread, no `timerfd` (Linux
 only), no `EVFILT_TIMER` (BSD only) - and, importantly, the summary still lands
-on time when the channel is dropping *everything* and no record is arriving to
+on time when the channel is dropping _everything_ and no record is arriving to
 drive the loop.
 
 `log_summary_secs` in `.tetrishrc` sets the window (default 30, `0` disables);

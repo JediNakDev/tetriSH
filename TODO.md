@@ -161,7 +161,8 @@ Required directives (the daemons cannot start without these):
 - [x] `key_path` - read by `bin/session` before the handshake
 - [x] `ca_path` - read by `tetrisu`, which no longer carries a compiled-in CA
 
-All four are read with `rc_get()` / `rc_get_int()` (`libcommon/rc.h`), which take a key and a fallback and no path; the server-side paths are joined against `TETRISD_ROOT` exactly as `ctl_ipc` is. Tests: `tests/test_rc.c`, "rc_get finds a key", "a missing file is not an absent key", "sample is usable"
+All four are read with `rc_get()` / `rc_get_int()` (`libcommon/rc.h`), which take a key and a fallback and no path; the server-side paths are joined against `TETRISH_ROOT` exactly as `ctl_ipc` is. Tests: `tests/test_rc.c`, "rc_get finds a key", "a missing file is not an absent key", "sample is usable"
+
 - [x] `log_path`
 - [x] `log_ipc`
 - [x] Shell executes every line as in PA1

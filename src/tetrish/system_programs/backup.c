@@ -1,4 +1,4 @@
-#include "tetrish/system_program.h"
+#include "../system_program.h"
 
 /*
     backup: zip the file or directory named by the BACKUP_DIR

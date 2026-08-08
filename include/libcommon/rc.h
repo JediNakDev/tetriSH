@@ -50,7 +50,7 @@
 /**
  * Reads one directive as a string, with the caller's default applied.
  *
- * The file is <$TETRISD_ROOT>/.tetrishrc, falling back to the working
+ * The file is <$TETRISH_ROOT>/.tetrishrc, falling back to the working
  * directory. The root matters because bin/dspawn chdir()s to "/" before exec,
  * so a daemonised reader looking in its cwd finds nothing and runs on defaults
  * nobody wrote. The LAST assignment of a key wins, matching what an operator
@@ -106,7 +106,7 @@ int rc_get_bool(const char *key, int *out) __attribute__((warn_unused_result));
 /**
  * Drops the snapshot, so the next rc_get* call reads the file again.
  *
- * For a SIGHUP reload, and for a test that points TETRISD_ROOT somewhere new
+ * For a SIGHUP reload, and for a test that points TETRISH_ROOT somewhere new
  * mid-process. Not async-signal-safe: set a flag in the handler and call this
  * from the loop, like every other reload step.
  */

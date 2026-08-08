@@ -1,5 +1,5 @@
-#include "tetrish/lib/perms.h"
-#include "tetrish/system_program.h"
+#include "../lib/perms.h"
+#include "../system_program.h"
 
 /*
     List the items in the directory

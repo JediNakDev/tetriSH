@@ -1,4 +1,4 @@
-#include "tetrish/system_program.h"
+#include "../system_program.h"
 
 #define PID_DIR "var/run"
 #define ERR_DIR "var/log"
@@ -65,11 +65,9 @@ static int spawn_daemon(const char *pidfile, const char *errfile) {
 
   /* --- daemon process from here on --- */
 
-  /* no umask(0) - inherit the caller's, so the log file and the
-     database keep the permissions they were created with. */
+  //* no umask(0) - keep file permission */
 
-  /* no chdir("/") - keep the project root, or every relative path
-     the daemon opens resolves under / instead. */
+  //* no chdir("/") - keep the project root */
 
   /* close all open file descriptors and redirect fd 0,1,2 */
   for (x = sysconf(_SC_OPEN_MAX); x >= 0; x--)
@@ -77,8 +75,7 @@ static int spawn_daemon(const char *pidfile, const char *errfile) {
 
   fd0 = open("/dev/null", O_RDONLY); /* stdin  -> fd 0 */
 
-  /* stdout and stderr go to the daemon's error log instead of
-     /dev/null, so a daemon that dies during startup says why. */
+  //* stdout and stderr go to the daemon's error log instead of /dev/null */
   fd1 = open(errfile, O_WRONLY | O_CREAT | O_APPEND, 0640);
   if (fd1 < 0)
     fd1 = open("/dev/null", O_WRONLY);
@@ -86,9 +83,7 @@ static int spawn_daemon(const char *pidfile, const char *errfile) {
   (void)fd0;
   (void)fd2;
 
-  /* record the pid. Written here, by the daemon itself, because
-     after two forks nobody else knows it - and getpid() is unchanged by the
-     execvp below, so it stays correct. */
+  //* record the pid to prevent spawning multiple daemon. */
   FILE *f = fopen(pidfile, "w");
   if (f == NULL)
     return EXIT_FAILURE; /* a daemon nobody can signal is worse than none */

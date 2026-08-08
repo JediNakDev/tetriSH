@@ -1,4 +1,4 @@
-#include "tetrish/shell.h"
+#include "shell.h"
 
 /** Frees the tokens collected so far and empties cmd[], so a refused line
     reads back exactly as a blank one. Called by read_command() on refusal. */
