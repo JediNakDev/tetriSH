@@ -115,13 +115,13 @@ request and response, room state change, and admin action **must** be logged
 with a timestamp"). The timestamp is not your problem - `tetrislogd` stamps
 every record on arrival. Getting a `log_send` to each of these sites is.
 
-| # | Category                    | Where it belongs                                     | Level   |
-| - | --------------------------- | ---------------------------------------------------- | ------- |
-| 1 | Connection event            | after `accept()` and on session teardown             | `INFO`  |
-| 2 | Secure session established  | after the handshake completes, before the first frame | `INFO`  |
-| 3 | HTTTP request and response  | per message, method + path + status                  | `DEBUG` |
-| 4 | Room state change           | join, leave, start, game over, line clear            | `INFO`  |
-| 5 | Admin action                | every `tetrisctl` command that changes something     | `INFO`  |
+| #   | Category                   | Where it belongs                                      | Level   |
+| --- | -------------------------- | ----------------------------------------------------- | ------- |
+| 1   | Connection event           | after `accept()` and on session teardown              | `INFO`  |
+| 2   | Secure session established | after the handshake completes, before the first frame | `INFO`  |
+| 3   | HTTTP request and response | per message, method + path + status                   | `DEBUG` |
+| 4   | Room state change          | join, leave, start, game over, line clear             | `INFO`  |
+| 5   | Admin action               | every `tetrisctl` command that changes something      | `INFO`  |
 
 Notes that save a round of rework:
 
@@ -163,7 +163,7 @@ carries the count with it, so the gap shows up in the daemon's log as
 ## Testing your integration
 
 ```sh
-./bin/tetrislogd -f - -e          # foreground, log to stdout, echo to stderr
+./bin/tetrislogd                  # foreground; log_path = - in .tetrishrc for stdout
 ```
 
 Run your daemon against it and watch the records arrive. `tests/test_logd.c`
@@ -394,11 +394,11 @@ everything else.
 `tetrislogd` is the reference implementation, and small enough to read in one
 sitting:
 
-| Step                         | Where                                                        |
-| ---------------------------- | ------------------------------------------------------------ |
-| options and rc keys          | `src/tetrislogd/config.c`, `include/tetrislogd/tetrislogd.h` |
-| directory default            | `DEFAULT_DB_DIR` in `src/tetrislogd/main.c`                  |
-| create, start, seed the id   | `mirror_open()` in `src/tetrislogd/sink.c`                   |
-| build and submit a statement | `mirror_write()` in `src/tetrislogd/sink.c`                  |
-| clean shutdown and counters  | end of `logd_run()` in `src/tetrislogd/sink.c`               |
-| tests, including injection   | `tests/test_db.c`                                            |
+| Step                         | Where                                                    |
+| ---------------------------- | -------------------------------------------------------- |
+| options and rc keys          | `src/tetrislogd/config.c`, `include/tetrislogd/logger.h` |
+| directory default            | `DEFAULT_DB_DIR` in `src/tetrislogd/main.c`              |
+| create, start, seed the id   | `mirror_open()` in `src/tetrislogd/sink.c`               |
+| build and submit a statement | `mirror_write()` in `src/tetrislogd/sink.c`              |
+| clean shutdown and counters  | end of `logd_run()` in `src/tetrislogd/sink.c`           |
+| tests, including injection   | `tests/test_db.c`                                        |

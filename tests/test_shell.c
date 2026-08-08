@@ -16,7 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "tetrish/shell.h"
+#include "../src/tetrish/shell.h"
 
 #define SHELL_BIN "./tetrish"
 #define OUT_CAP 65536

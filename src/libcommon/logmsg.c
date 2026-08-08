@@ -30,28 +30,7 @@ static unsigned long
     g_dropped; /**< Lifetime drops; returned by log_dropped(). */
 static unsigned long g_unreported; /**< Drops tetrislogd has not been told
                                       about; rides the next successful send. */
-static int g_max_attempts = 2;     /* overridable via log_send_attempts in rc */
-
-void log_load_rc(void) {
-  if (rc_get_int("log_send_attempts", 1, 1000, &g_max_attempts) !=
-      RC_VALUE_FOUND)
-    fprintf(stderr, "libcommon: rc: invalid log_send_attempts, keeping %d\n",
-            g_max_attempts);
-}
-
-const char *log_level_str(log_level_t level) {
-  switch (level) {
-  case LOG_INFO:
-    return "INFO ";
-  case LOG_WARN:
-    return "WARN ";
-  case LOG_ERROR:
-    return "ERROR";
-  case LOG_DEBUG:
-    return "DEBUG";
-  }
-  return "?????";
-}
+static int g_max_attempts;         /* overridable via log_send_attempts in rc */
 
 int log_level_rank(log_level_t level) {
   switch (level) {
@@ -147,7 +126,7 @@ int log_open(const char *socket_path) {
 
   log_close();
   memcpy(g_path, socket_path, strlen(socket_path) + 1);
-  log_load_rc();
+  (void)rc_get_int("log_send_attempts", 2, 1, 1000, &g_max_attempts);
   return sender_connect();
 }
 

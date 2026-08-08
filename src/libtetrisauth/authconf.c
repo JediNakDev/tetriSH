@@ -62,19 +62,20 @@ static int g_frozen;
  * auth_pbkdf2_iters has no floor beyond 1, deliberately: any floor low enough
  * for the test suite's four-process sweep to run in under a second stops
  * nobody in production (#60 decision 8). Called by both loaders below; an
- * absent key leaves dst's current value alone, which is the default.
+ * absent key writes the default the call carries, so nothing is seeded and
+ * then overwritten.
  *
  * @returns NULL when every value is usable, or the first key that is not.
  */
 static const char *take_auth_keys(auth_conf_t *dst) {
-  if (rc_get_int("auth_max_attempts", 1, 100, &dst->max_attempts) !=
-      RC_VALUE_FOUND)
+  if (rc_get_int("auth_max_attempts", TAUTH_DEFAULT_MAX_ATTEMPTS, 1, 100,
+                 &dst->max_attempts) == RC_VALUE_INVALID)
     return "auth_max_attempts";
-  if (rc_get_int("auth_token_ttl", 60, 31536000, &dst->token_ttl) !=
-      RC_VALUE_FOUND)
+  if (rc_get_int("auth_token_ttl", TAUTH_DEFAULT_TOKEN_TTL, 60, 31536000,
+                 &dst->token_ttl) == RC_VALUE_INVALID)
     return "auth_token_ttl";
-  if (rc_get_int("auth_pbkdf2_iters", 1, 10000000, &dst->pbkdf2_iters) !=
-      RC_VALUE_FOUND)
+  if (rc_get_int("auth_pbkdf2_iters", TAUTH_DEFAULT_PBKDF2_ITERS, 1, 10000000,
+                 &dst->pbkdf2_iters) == RC_VALUE_INVALID)
     return "auth_pbkdf2_iters";
   return NULL;
 }
@@ -116,13 +117,15 @@ int auth_conf_load(void) {
    * login path cannot disagree about them. */
   const char *bad = take_auth_keys(&scratch);
   if (bad == NULL &&
-      rc_get_int("db_timeout", TDB_TIMEOUT_MIN_MS, TDB_TIMEOUT_MAX_MS,
-                 &scratch.db_timeout_ms) != RC_VALUE_FOUND)
+      rc_get_int("db_timeout", TDB_DEFAULT_TIMEOUT_MS, TDB_TIMEOUT_MIN_MS,
+                 TDB_TIMEOUT_MAX_MS,
+                 &scratch.db_timeout_ms) == RC_VALUE_INVALID)
     bad = "db_timeout";
   /* db_sock is MAX_IPC_PATH, so a value too long to bind is refused here as
    * "too long for out" rather than by a length rule of this file's own. */
-  if (bad == NULL && rc_get("db_ipc", NULL, scratch.db_sock,
-                            sizeof scratch.db_sock) != RC_VALUE_FOUND)
+  if (bad == NULL &&
+      rc_get("db_ipc", TDB_DEFAULT_IPC, scratch.db_sock,
+             sizeof scratch.db_sock) == RC_VALUE_INVALID)
     bad = "db_ipc";
 
   if (bad != NULL) {

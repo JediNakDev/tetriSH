@@ -34,6 +34,9 @@ rc_get_status_t rc_get(const char *key, const char *fallback, char *out, size_t 
  * Reads one directive as a whole number and check if inside [lo, hi].
  *
  * @param key  Directive name.
+ * @param fallback  Written to out whenever the return is not 1. NULL leaves
+ *                  out untouched, for a reader that has already seeded it or
+ *                  that only wants the return value.
  * @param lo   Smallest accepted value, inclusive.
  * @param hi   Largest accepted value, inclusive.
  * @param out  Written only when 1 is returned, so whatever the caller seeded
@@ -41,18 +44,21 @@ rc_get_status_t rc_get(const char *key, const char *fallback, char *out, size_t 
  *             reader owns but does not consume.
  * @returns rc get status
  */
-rc_get_status_t rc_get_int(const char *key, long lo, long hi, int *out)
+rc_get_status_t rc_get_int(const char *key, long fallback, long lo, long hi, int *out)
     __attribute__((warn_unused_result));
 
 /**
  * Reads one directive as on/yes/true/1 or off/no/false/0, case-insensitively.
  *
  * @param key  Directive name.
+ * @param fallback  Written to out whenever the return is not 1. NULL leaves
+ *                  out untouched, for a reader that has already seeded it or
+ *                  that only wants the return value.
  * @param out  Written only when 1 is returned, so whatever the caller seeded
  *             it with is the default.
  * @returns rc get status
  */
-rc_get_status_t rc_get_bool(const char *key, int *out) __attribute__((warn_unused_result));
+rc_get_status_t rc_get_bool(const char *key, int fallback, int *out) __attribute__((warn_unused_result));
 
 /**
  * Drops the snapshot, so the next rc_get* call reads the file again.

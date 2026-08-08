@@ -49,15 +49,11 @@ typedef enum {
 typedef struct {
     pid_t       pid;    /* sender's getpid(), advisory (see header comment) */
     log_level_t level;
-    uint32_t    dropped;
+    uint32_t    dropped; /* every drop this sender has counted but hasn't yet handed to tetrislogd, piggy backing log */
     char        msg[LOG_MSG_MAX];
 } log_msg_t;
 
 /* === Level helpers (no I/O, safe anywhere) === */
-
-/* Fixed-width name for use in log columns: "INFO ", "WARN ", "ERROR",
- * "DEBUG", or "?????" for a level outside the enum. Never returns NULL. */
-const char *log_level_str(log_level_t level);
 
 /* Severity rank for filtering: DEBUG < INFO < WARN < ERROR. An out-of-range
  * level ranks highest, so a corrupt record is never silently filtered out. */
@@ -75,26 +71,10 @@ int log_level_parse(const char *name, log_level_t *out);
  * a slow or wedged tetrislogd can never stall the caller - excess records are
  * dropped and counted instead (see log_dropped()).
  *
- * Also reads the log_send_attempts directive from .tetrishrc (libcommon/rc.h)
- * if it is set - see log_load_rc().
- *
  * Returns 0 on success, -1 on failure (errno set); on failure log_send() is
  * still safe to call, it just drops everything.
  */
 int log_open(const char *socket_path);
-
-/*
- * Read the log_send_attempts directive from .tetrishrc and use it for every
- * future log_send()/log_vsend() call in this process: the total number of
- * attempts (including the first) before a record is counted as dropped - see
- * the retry comment in log_vsend(). Must be a positive integer; an invalid
- * value is reported to stderr and the current setting is kept.
- *
- * A missing file, or a file without the directive, leaves the current value
- * (2, until changed) in place. log_open() already calls this, so most callers
- * never need to call it directly.
- */
-void log_load_rc(void);
 
 /*
  * Send one printf-formatted record at the given level. The text is truncated

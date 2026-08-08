@@ -17,10 +17,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../src/tetrislogd/logger.h"
 #include "libcommon/rc.h"
 #include "libtetrisauth/config.h"
 #include "libtetrisdb/socket/runner.h"
-#include "tetrislogd/tetrislogd.h"
 
 static int tests_run;
 static int tests_failed;
@@ -172,8 +172,7 @@ static int test_defaults_stand_without_a_file(void) {
   int db_loaded = tdb_runner_opts_load(&db);
 
   logd_opts_t log;
-  logd_opts_default(&log);
-  int log_loaded = logd_load_rc(&log);
+  int log_loaded = config(&log);
   fixture_free();
 
   CHECK(db_loaded == 0, "the db loader refused a checkout with no rc file");
@@ -226,8 +225,7 @@ static int test_every_namespace_overlays(void) {
   int db_loaded = tdb_runner_opts_load(&db);
 
   logd_opts_t log;
-  logd_opts_default(&log);
-  int log_loaded = logd_load_rc(&log);
+  int log_loaded = config(&log);
 
   int auth_ok = tauth_rc_validate();
   fixture_free();
@@ -276,8 +274,7 @@ static int log_rejects(const char *line) {
   if (fixture(line) != 0)
     return 0;
   logd_opts_t opts;
-  logd_opts_default(&opts);
-  int rejected = logd_load_rc(&opts) < 0;
+  int rejected = config(&opts) < 0;
   fixture_free();
   return rejected;
 }
@@ -337,8 +334,7 @@ static int socket_path_result(int is_log, size_t len) {
   int result;
   if (is_log) {
     logd_opts_t opts;
-    logd_opts_default(&opts);
-    result = logd_load_rc(&opts);
+    result = config(&opts);
   } else {
     tdb_runner_opts_t opts;
     tdb_runner_opts_default(&opts);
@@ -379,8 +375,7 @@ static int test_sample_is_usable(void) {
   tdb_runner_opts_default(&db);
   int db_loaded = tdb_runner_opts_load(&db);
   logd_opts_t log;
-  logd_opts_default(&log);
-  int log_loaded = logd_load_rc(&log);
+  int log_loaded = config(&log);
   int auth_ok = tauth_rc_validate();
   char port[16];
   int has_port = rc_get("listen_port", NULL, port, sizeof(port));

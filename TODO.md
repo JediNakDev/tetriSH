@@ -45,7 +45,7 @@
 - [x] Receives log records over IPC (Unix datagram socket, `log_ipc`)
 - [x] Writes to `log_path` from `.tetrishrc`
 - [x] Dropped-records counter - senders piggyback their drop count on the next delivered record (`log_msg_t.dropped`); `tetrislogd` sums it into `logd_stats_t.dropped` and reports it in the shutdown banner
-- [x] **Periodic summary line** (`dropped 47 records in last 30s`) - `summarise()` in `src/tetrislogd/sink.c`, driven by an `SO_RCVTIMEO` tick so it fires on the clock even when no record arrives. Window is `log_summary_secs` (default 30, `-t` overrides); a window that lost nothing prints nothing. Test: `tests/test_logd.c`, "periodic drop summary"
+- [x] **Periodic summary line** (`dropped 47 records in last 30s`) - `summarise()` in `src/tetrislogd/sink.c`, driven by an `SO_RCVTIMEO` tick so it fires on the clock even when no record arrives. Window is `log_summary_secs` (default 30); a window that lost nothing prints nothing. Test: `tests/test_logd.c`, "periodic drop summary"
 - [x] `SIGTERM` - flush, close, exit
 - [x] `SIGHUP` - reopen log file for rotation
 - [x] **Survive a** `tetrisd` **restart** - `tests/test_logd.c`, "survives peer restart": SIGKILLs one sender mid-life, then serves a second from the same untouched daemon (asserted by the absence of a second startup banner)

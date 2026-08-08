@@ -3,8 +3,15 @@
  * records through the public libcommon sender (exactly as tetrisd would),
  * stops the daemon with SIGTERM, then inspects the file it wrote.
  *
+ * The daemon takes its whole configuration from .tetrishrc, so a test that
+ * wants a different socket, level or summary window writes one: rc_fixture()
+ * plants a file in a scratch directory and points the child at it with
+ * TETRISH_ROOT. The paths inside stay relative, resolved against the working
+ * directory the child inherits - the repo root, same as the test's own.
+ *
  * Run from the repo root: make test */
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -95,30 +102,68 @@ static int slurp(const char *path, char *buf, size_t cap)
     return 0;
 }
 
-/* Start the daemon with extra arguments (a NULL-terminated array, or NULL for
- * none) and wait until its socket is bound. Returns the child pid, or -1. */
-static pid_t start_logd(const char *const *extra)
+/* The scratch directory holding the .tetrishrc the running daemon was started
+ * with. One at a time: a test that restarts the daemon gets a fresh one, and
+ * the old one is removed rather than left in /tmp. */
+static char g_rc_dir[64];
+
+static void rc_fixture_free(void)
+{
+    if (g_rc_dir[0] == '\0')
+        return;
+
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/.tetrishrc", g_rc_dir);
+    unlink(path);
+    rmdir(g_rc_dir);
+    g_rc_dir[0] = '\0';
+}
+
+/*
+ * Write the .tetrishrc the next daemon will read: log_ipc, log_path, and
+ * whatever else the caller needs (extra is appended verbatim, or NULL).
+ *
+ * Deliberately a file of its own rather than the repo's .tetrishrc: the daemon
+ * must not pick up the developer's log_db or log_level, and a test that asserts
+ * on the level filter has to be the one that chose it. Returns 0 on success.
+ */
+static int rc_fixture(const char *sock, const char *extra)
+{
+    rc_fixture_free();
+    snprintf(g_rc_dir, sizeof(g_rc_dir), "/tmp/tetrish-logd-XXXXXX");
+    if (mkdtemp(g_rc_dir) == NULL) {
+        g_rc_dir[0] = '\0';
+        return -1;
+    }
+
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/.tetrishrc", g_rc_dir);
+    FILE *f = fopen(path, "w");
+    if (f == NULL)
+        return -1;
+    fprintf(f, "log_ipc = %s\nlog_path = %s\n%s", sock, LOG_PATH,
+            extra != NULL ? extra : "");
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+/* Start the daemon with extra directives in its rc file (or NULL for none) and
+ * wait until its socket is bound. Returns the child pid, or -1. */
+static pid_t start_logd(const char *extra)
 {
     unlink(SOCK_PATH);
     unlink(LOG_PATH);
+
+    if (rc_fixture(SOCK_PATH, extra) != 0)
+        return -1;
 
     pid_t pid = fork();
     if (pid < 0)
         return -1;
     if (pid == 0) {
-        char *argv[16];
-        int i = 0;
-        argv[i++] = (char *)LOGD_BIN;
-        argv[i++] = (char *)"-s";
-        argv[i++] = (char *)SOCK_PATH;
-        argv[i++] = (char *)"-f";
-        argv[i++] = (char *)LOG_PATH;
-        for (int j = 0; extra != NULL && extra[j] != NULL; j++) {
-            if (i >= (int)(sizeof(argv) / sizeof(argv[0])) - 1)
-                _exit(126); /* caller passed more flags than argv holds */
-            argv[i++] = (char *)extra[j];
-        }
-        argv[i] = NULL;
+        /* The child's whole configuration, and nothing the parent's own
+         * environment brought along. */
+        setenv("TETRISH_ROOT", g_rc_dir, 1);
+        char *const argv[] = {(char *)LOGD_BIN, NULL};
         execv(LOGD_BIN, argv);
         perror("execv " LOGD_BIN);
         _exit(127);
@@ -127,6 +172,7 @@ static pid_t start_logd(const char *const *extra)
     if (wait_for_path(SOCK_PATH) < 0) {
         kill(pid, SIGKILL);
         waitpid(pid, NULL, 0);
+        rc_fixture_free();
         return -1;
     }
     g_logd = pid;
@@ -142,6 +188,7 @@ static int stop_logd(pid_t pid)
     if (waitpid(pid, &status, 0) != pid)
         return -1;
     g_logd = -1;
+    rc_fixture_free();
     if (!WIFEXITED(status))
         return -1;
     return WEXITSTATUS(status);
@@ -203,10 +250,10 @@ static int test_basic_delivery(void)
     return 0;
 }
 
-/* -l warn keeps WARN/ERROR and discards INFO/DEBUG. */
+/* log_level = warn keeps WARN/ERROR and discards INFO/DEBUG. */
 static int test_level_filter(void)
 {
-    pid_t pid = start_logd((const char *[]){"-l", "warn", NULL});
+    pid_t pid = start_logd("log_level = warn\n");
     CHECK(pid > 0, "daemon did not start");
 
     CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
@@ -372,8 +419,8 @@ static int test_burst_never_blocks(void)
 /* Drops must reach the daemon and surface on their own, on a timer: an
  * operator learns the channel is losing records without asking anything.
  *
- * -t 1 makes a window a second rather than the default thirty. -l warn is what
- * keeps the assertions readable: the flood is sent at INFO, so the ~1000
+ * log_summary_secs = 1 makes a window a second rather than the default thirty.
+ * log_level = warn is what keeps the assertions readable: the flood is sent at INFO, so the ~1000
  * records the kernel did accept are filtered instead of written, leaving a
  * short file - and proving on the way that a record discarded by the level
  * filter still hands over the drop count it was carrying.
@@ -382,7 +429,7 @@ static int test_burst_never_blocks(void)
  * the daemon for anything: the summary appears because its clock said so. */
 static int test_drop_summary(void)
 {
-    pid_t pid = start_logd((const char *[]){"-t", "1", "-l", "warn", NULL});
+    pid_t pid = start_logd("log_summary_secs = 1\nlog_level = warn\n");
     CHECK(pid > 0, "daemon did not start");
 
     CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
@@ -498,14 +545,18 @@ static int test_refuses_non_socket(void)
     CHECK(write(fd, "precious", 8) == 8, "cannot write decoy");
     close(fd);
 
+    CHECK(rc_fixture(decoy, NULL) == 0, "cannot write rc fixture");
     pid_t pid = fork();
     CHECK(pid >= 0, "fork failed");
     if (pid == 0) {
-        execl(LOGD_BIN, LOGD_BIN, "-s", decoy, "-f", LOG_PATH, (char *)NULL);
+        setenv("TETRISH_ROOT", g_rc_dir, 1);
+        char *const argv[] = {(char *)LOGD_BIN, NULL};
+        execv(LOGD_BIN, argv);
         _exit(127);
     }
     int status = 0;
     CHECK(waitpid(pid, &status, 0) == pid, "waitpid failed");
+    rc_fixture_free();
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1,
           "daemon should have failed to start");
 
@@ -532,6 +583,7 @@ static void run(const char *name, int (*fn)(void))
         waitpid(g_logd, NULL, 0);
         g_logd = -1;
     }
+    rc_fixture_free();
 }
 
 int main(void)

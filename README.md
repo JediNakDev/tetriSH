@@ -142,7 +142,7 @@ is a bare name.
 At the `$$` prompt:
 
 ```
-tetrislogd -e &                    # log collector, mirroring to stderr
+tetrislogd &                       # log collector
 tetrisd &                          # game server, port 5555
 tetrisu                            # player client
 ```
@@ -198,9 +198,11 @@ other non-empty line is run as a command at startup. Builtins are `cd`, `help`,
 
 ### Logging
 
-`tetrislogd` binds the socket and appends to the log file. Flags: `-s`
-socket path, `-f` log file (`-` for stdout), `-l` minimum level, `-e` mirror to
-stderr, `-t` drop-summary interval in seconds, `-h` help. `SIGHUP` rotates.
+`tetrislogd` binds the socket and appends to the log file. It takes no flags:
+every setting is a `log_` directive in `.tetrishrc` (`log_ipc`, `log_path` -
+`-` for stdout, `log_level`, `log_summary_secs`, `log_db*`), so the running
+daemon's configuration is the file you can read rather than a command line you
+have to remember. `SIGHUP` rotates.
 
 Senders never block: `log_send` is a non-blocking `sendto`, and a wedged
 collector costs dropped records — counted by `log_dropped()` — not a stalled
@@ -606,7 +608,7 @@ why any daemon using `libtetrisdb` should be started through `dspawn2`.
 The command line is `dspawn`'s, unchanged. From the `tetrish` prompt:
 
 ```
-dspawn2 tetrislogd -d var/db_log
+dspawn2 tetrislogd
 ```
 
 ```sh
@@ -802,7 +804,7 @@ Table `log`, created on first run:
 ### Flow 1: startup
 
 ```
-dspawn2 tetrislogd -d var/db_log                src/tetrish/system_programs/dspawn2.c
+dspawn2 tetrislogd                src/tetrish/system_programs/dspawn2.c
   spawn_daemon()                                fork, setsid, fork; no chdir("/")
     fd 0 -> /dev/null, fd 1,2 -> var/log/tetrislogd.err
     write var/run/tetrislogd.pid                getpid() survives the exec below
