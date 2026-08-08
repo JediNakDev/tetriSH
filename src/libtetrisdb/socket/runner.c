@@ -13,21 +13,21 @@
  * up, which is the sharing ADR 0001 asked for.
  */
 
+#include "libtetrisdb/socket/runner.h"
 #include "../jvm.h"
 #include "libcommon/limits.h"
 #include "libcommon/rc.h"
 #include "libtetrisdb/schema.h"
-#include "libtetrisdb/socket/runner.h"
 
+#include "libtetrisdb/socket/conf.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "libtetrisdb/socket/conf.h"
 
 #include <stddef.h>
-#include <sys/file.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -62,22 +62,23 @@ int tdb_runner_opts_load(tdb_runner_opts_t *opts) {
   /* Seeded by the caller, written back only if every directive is usable. */
   tdb_runner_opts_t o = *opts;
 
-  if (rc_get("db_dir", NULL, o.dir, sizeof o.dir) < 0)
+  if (rc_get("db_dir", NULL, o.dir, sizeof o.dir) != RC_VALUE_FOUND)
     return refuse("db_dir");
   /* o.ipc is MAX_IPC_PATH, so "longer than a unix socket path can be" is the
    * same failure as "longer than the buffer" and needs no separate rule. */
-  if (rc_get("db_ipc", NULL, o.ipc, sizeof o.ipc) < 0)
+  if (rc_get("db_ipc", NULL, o.ipc, sizeof o.ipc) != RC_VALUE_FOUND)
     return refuse("db_ipc");
-  if (rc_get("db_jar", NULL, o.jar, sizeof o.jar) < 0)
+  if (rc_get("db_jar", NULL, o.jar, sizeof o.jar) != RC_VALUE_FOUND)
     return refuse("db_jar");
-  if (rc_get("db_java", NULL, o.java, sizeof o.java) < 0)
+  if (rc_get("db_java", NULL, o.java, sizeof o.java) != RC_VALUE_FOUND)
     return refuse("db_java");
-  if (rc_get_int("db_sessions", 1, MAX_SESSIONS, &o.sessions) < 0)
+  if (rc_get_int("db_sessions", 1, MAX_SESSIONS, &o.sessions) != RC_VALUE_FOUND)
     return refuse("db_sessions");
   /* db_timeout is validated with a NULL destination: bin/tetrisdb owns the
    * namespace and refuses a bad value while an operator is watching, but the
    * key is consumed by bin/session's login path, not by the launcher. */
-  if (rc_get_int("db_timeout", TDB_TIMEOUT_MIN_MS, TDB_TIMEOUT_MAX_MS, NULL) < 0)
+  if (rc_get_int("db_timeout", TDB_TIMEOUT_MIN_MS, TDB_TIMEOUT_MAX_MS, NULL) !=
+      RC_VALUE_FOUND)
     return refuse("db_timeout");
 
   *opts = o;
@@ -122,8 +123,8 @@ int tdb_runner_lock(const char *db_dir, char *path, size_t cap) {
   }
 
   if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-    fprintf(stderr, "tetrisdb: %s is locked - a runner already owns %s\n",
-            path, db_dir);
+    fprintf(stderr, "tetrisdb: %s is locked - a runner already owns %s\n", path,
+            db_dir);
     close(fd);
     return -1;
   }
@@ -153,8 +154,9 @@ pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd) {
 
   tdb_catalog_path(catalog, sizeof(catalog), opts->dir);
   if (access(catalog, R_OK) != 0) {
-    fprintf(stderr, "tetrisdb: %s: %s - create the tables before starting the "
-                    "runner, it reads the catalog once\n",
+    fprintf(stderr,
+            "tetrisdb: %s: %s - create the tables before starting the "
+            "runner, it reads the catalog once\n",
             catalog, strerror(errno));
     return -1;
   }
@@ -260,15 +262,17 @@ int tdb_runner_wait(const char *ipc, pid_t pid, int timeout_ms) {
            * unrelated failures land here with the same exit status, and a
            * confident wrong answer sends the reader further from the real one
            * than no answer would - the runner's own stderr has it. */
-          fprintf(stderr, "tetrisdb: the runner exited (status %d) instead of "
-                          "listening on %s - its stderr says why. A jar built "
-                          "by a newer JDK than the java on PATH looks like "
-                          "this; so does a socket path whose directory does "
-                          "not exist.\n",
+          fprintf(stderr,
+                  "tetrisdb: the runner exited (status %d) instead of "
+                  "listening on %s - its stderr says why. A jar built "
+                  "by a newer JDK than the java on PATH looks like "
+                  "this; so does a socket path whose directory does "
+                  "not exist.\n",
                   WEXITSTATUS(status), ipc);
         else
-          fprintf(stderr, "tetrisdb: the runner was killed by signal %d "
-                          "instead of listening on %s\n",
+          fprintf(stderr,
+                  "tetrisdb: the runner was killed by signal %d "
+                  "instead of listening on %s\n",
                   WTERMSIG(status), ipc);
         return -1;
       }

@@ -50,30 +50,33 @@ int logd_load_rc(logd_opts_t *opts) {
    * refusal leaves *opts untouched. */
   logd_opts_t o = *opts;
 
-  if (rc_get("log_path", NULL, o.log_path, sizeof o.log_path) < 0)
+  if (rc_get("log_path", NULL, o.log_path, sizeof o.log_path) != RC_VALUE_FOUND)
     return refuse("log_path");
-  if (rc_get("log_ipc", NULL, o.socket_path, sizeof o.socket_path) < 0)
+  if (rc_get("log_ipc", NULL, o.socket_path, sizeof o.socket_path) !=
+      RC_VALUE_FOUND)
     return refuse("log_ipc");
-  if (rc_get("log_db_dir", NULL, o.db.dir, sizeof o.db.dir) < 0)
+  if (rc_get("log_db_dir", NULL, o.db.dir, sizeof o.db.dir) != RC_VALUE_FOUND)
     return refuse("log_db_dir");
-  if (rc_get("log_db_jar", NULL, o.db.jar, sizeof o.db.jar) < 0)
+  if (rc_get("log_db_jar", NULL, o.db.jar, sizeof o.db.jar) != RC_VALUE_FOUND)
     return refuse("log_db_jar");
-  if (rc_get("log_db_java", NULL, o.db.java, sizeof o.db.java) < 0)
+  if (rc_get("log_db_java", NULL, o.db.java, sizeof o.db.java) !=
+      RC_VALUE_FOUND)
     return refuse("log_db_java");
 
-  if (rc_get_int("log_summary_secs", 0, MAX_SUMMARY_SECS, &o.summary_secs) < 0)
+  if (rc_get_int("log_summary_secs", 0, MAX_SUMMARY_SECS, &o.summary_secs) !=
+      RC_VALUE_FOUND)
     return refuse("log_summary_secs");
-  if (rc_get_bool("log_db", &o.db_enable) < 0)
+  if (rc_get_bool("log_db", &o.db_enable) != RC_VALUE_FOUND)
     return refuse("log_db");
 
   /* Validated with a NULL destination: libcommon's sender is what consumes
    * log_send_attempts, but tetrislogd owns the log_ namespace, and an operator
    * who mistypes it should hear so from the daemon that owns the spelling. */
-  if (rc_get_int("log_send_attempts", 1, 1000, NULL) < 0)
+  if (rc_get_int("log_send_attempts", 1, 1000, NULL) != RC_VALUE_FOUND)
     return refuse("log_send_attempts");
 
   int queue_cap = (int)o.db.queue_cap;
-  if (rc_get_int("log_db_queue", 1, INT_MAX, &queue_cap) < 0)
+  if (rc_get_int("log_db_queue", 1, INT_MAX, &queue_cap) != RC_VALUE_FOUND)
     return refuse("log_db_queue");
   o.db.queue_cap = (size_t)queue_cap;
 
@@ -81,7 +84,8 @@ int logd_load_rc(logd_opts_t *opts) {
    * than turned into a shape libcommon would have to know about. */
   char level[16];
   int found = rc_get("log_level", NULL, level, sizeof level);
-  if (found < 0 || (found == 1 && log_level_parse(level, &o.min_level) < 0))
+  if (found != RC_VALUE_FOUND ||
+      (found == 1 && log_level_parse(level, &o.min_level) < 0))
     return refuse("log_level");
 
   *opts = o;

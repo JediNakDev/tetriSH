@@ -33,7 +33,8 @@ static unsigned long g_unreported; /**< Drops tetrislogd has not been told
 static int g_max_attempts = 2;     /* overridable via log_send_attempts in rc */
 
 void log_load_rc(void) {
-  if (rc_get_int("log_send_attempts", 1, 1000, &g_max_attempts) < 0)
+  if (rc_get_int("log_send_attempts", 1, 1000, &g_max_attempts) !=
+      RC_VALUE_FOUND)
     fprintf(stderr, "libcommon: rc: invalid log_send_attempts, keeping %d\n",
             g_max_attempts);
 }

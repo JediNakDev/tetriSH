@@ -1,8 +1,3 @@
-/**
- * @file rc.c
- * @brief The whole .tetrishrc reader: one key, by name, off one snapshot.
- */
-
 #include "libcommon/rc.h"
 
 #include <ctype.h>
@@ -12,11 +7,9 @@
 #include <string.h>
 #include <strings.h>
 
-/* The file as it was when this process first asked for a directive, NUL
- * terminated. NULL means "not read yet"; g_no_file is what says the last read
- * found nothing to read, which is a different answer (RC_NO_FILE). */
-static char *g_text;
-static int g_no_file;
+/* pointer to cached rc file */
+static char *content_ptr;
+static int file_not_found;
 
 /* Skip leading whitespace, returning a pointer into s. */
 static char *lstrip(char *s) {
@@ -32,24 +25,14 @@ static void rstrip(char *s) {
     s[--n] = '\0';
 }
 
-/* Where the checkout is: exported by tetrish, re-exported by tetrisd. "." when
- * nobody set it. Called to find the rc file. */
 static const char *root(void) {
   const char *env = getenv("TETRISH_ROOT");
   return (env != NULL && env[0] != '\0') ? env : ".";
 }
 
-/*
- * Read the whole file into g_text, once.
- *
- * Whole-file rather than per-key because the snapshot is the point: a reader
- * that opened the file for every key could see a value written after the one
- * it read a moment ago, and half its configuration would be from before an
- * edit and half from after. Called before every lookup; every call after the
- * first returns immediately.
- */
+/* Read the whole file save to heap and add content_ptr as a pointer */
 static void snapshot(void) {
-  if (g_text != NULL || g_no_file)
+  if (content_ptr != NULL || file_not_found)
     return;
 
   char path[PATH_MAX];
@@ -57,52 +40,50 @@ static void snapshot(void) {
 
   FILE *f = fopen(path, "r");
   if (f == NULL) {
-    g_no_file = 1;
+    file_not_found = 1;
     return;
   }
 
   size_t len = 0, cap = 4096;
-  char *text = malloc(cap);
-  while (text != NULL) {
-    len += fread(text + len, 1, cap - len - 1, f);
+  char *content = malloc(cap);
+  while (content != NULL) {
+    len += fread(content + len, 1, cap - len - 1, f);
     if (len + 1 < cap)
       break; /* short read: that was the end of the file */
 
     cap *= 2;
-    char *grown = realloc(text, cap);
+    char *grown = realloc(content, cap);
     if (grown == NULL) {
-      free(text);
-      text = NULL;
+      free(content);
+      content = NULL;
       break;
     }
-    text = grown;
+    content = grown;
   }
   fclose(f);
 
-  /* Out of memory lands on the same answer as a file that could not be
-   * opened, which is the right one: a reader that cannot see the file must
-   * not be told its keys are merely absent. */
-  if (text == NULL)
-    g_no_file = 1;
+  /* Out of memory lands = file that could not be opened */
+  if (content == NULL)
+    file_not_found = 1;
   else
-    text[len] = '\0';
-  g_text = text;
+    content[len] = '\0';
+  content_ptr = content;
 }
 
 void rc_reload(void) {
-  free(g_text);
-  g_text = NULL;
-  g_no_file = 0;
+  free(content_ptr);
+  content_ptr = NULL;
+  file_not_found = 0;
 }
 
 /* The lookup itself, with no fallback applied. Called by rc_get(). */
 static int lookup(const char *key, char *out, size_t cap) {
   snapshot();
-  if (g_text == NULL)
+  if (content_ptr == NULL)
     return RC_NO_FILE;
 
   int found = 0;
-  const char *at = g_text;
+  const char *at = content_ptr;
   while (*at != '\0') {
     const char *nl = strchr(at, '\n');
     size_t n = nl != NULL ? (size_t)(nl - at) : strlen(at);
@@ -164,14 +145,14 @@ int rc_get_int(const char *key, long lo, long hi, int *out) {
   long n = strtol(value, &end, 10);
   /* Whole-string: "30s" is a typo, not the number 30. */
   if (end == value || *end != '\0' || n < lo || n > hi)
-    return -1;
+    return RC_VALUE_INVALID;
 
   if (out != NULL)
     *out = (int)n;
-  return 1;
+  return RC_VALUE_FOUND;
 }
 
-int rc_get_bool(const char *key, int *out) {
+rc_get_status_t rc_get_bool(const char *key, int *out) {
   static const char *const yes[] = {"on", "yes", "true", "1"};
   static const char *const no[] = {"off", "no", "false", "0"};
   char value[16];
@@ -183,12 +164,12 @@ int rc_get_bool(const char *key, int *out) {
   for (size_t i = 0; i < sizeof yes / sizeof yes[0]; i++) {
     if (strcasecmp(value, yes[i]) == 0) {
       *out = 1;
-      return 1;
+      return RC_VALUE_FOUND;
     }
     if (strcasecmp(value, no[i]) == 0) {
       *out = 0;
-      return 1;
+      return RC_VALUE_FOUND;
     }
   }
-  return -1;
+  return RC_VALUE_INVALID;
 }
