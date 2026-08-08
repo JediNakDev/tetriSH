@@ -14,7 +14,8 @@ typedef enum {
     RC_VALUE_FOUND = 1,
     RC_VALUE_ABSENT = 0,
     RC_VALUE_INVALID = -1,
-    RC_NO_FILE = -2
+    RC_NO_FILE = -2,
+    RC_OUT_NULL_POINTER = -3
   } rc_get_status_t;
 
 /**
@@ -44,7 +45,7 @@ rc_get_status_t rc_get(const char *key, const char *fallback, char *out, size_t 
  *             reader owns but does not consume.
  * @returns rc get status
  */
-rc_get_status_t rc_get_int(const char *key, long fallback, long lo, long hi, int *out)
+rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi, int *out)
     __attribute__((warn_unused_result));
 
 /**

@@ -9,25 +9,16 @@
 #include "libtetrisdb/pipe/db.h"
 
 
-/* Receive queue depth. A burst from every session worker at once (a wave of
- * game-over records, say) must not be dropped just because the daemon is
- * mid-fsync, so ask for far more than the default. Advisory: the kernel may
- * clamp it, and failure is not fatal. */
+/* Socket receive buffer. */
  #define LOGD_RCVBUF (256 * 1024)
 
- /* How long recvfrom() waits before returning EAGAIN so the loop can look at
-  * the clock. One second is short enough that a summary lands within a second
-  * of its deadline and long enough that an idle daemon is invisible in top. */
- #define LOGD_TICK_SECS 1
+ /* Period between summary */
+#define LOGD_TICK_SECS 1
  
- /* Largest drop count one record may claim (see serve_one). A sender spinning
-  * against a stopped daemon loses tens of thousands in a fraction of a second,
-  * so the bound has to be generous; 16M is far past any real burst and far
-  * short of the 4-billion values a corrupt field produces. */
- #define LOGD_DROP_CLAIM_MAX (1u << 24)
+/* Largest drop count one record may claim = 2^24 */
+#define LOGD_DROP_CLAIM_MAX (1u << 24)
 
-/* Upper bound on the shutdown drain, so a sender flooding the socket cannot
- * keep a terminating daemon alive indefinitely. */
+/* Upper bound on the shutdown drain */
 #define LOGD_DRAIN_MAX 100000
 
 #define LOGD_DB_TABLE "log"

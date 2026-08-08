@@ -128,6 +128,9 @@ static int lookup(const char *key, char *out, size_t cap) {
 
 rc_get_status_t rc_get(const char *key, const char *fallback, char *out,
                        size_t cap) {
+  if (out == NULL)
+    return RC_OUT_NULL_POINTER;
+
   int found = lookup(key, out, cap);
 
   if (found != 1 && fallback != NULL)
@@ -135,39 +138,43 @@ rc_get_status_t rc_get(const char *key, const char *fallback, char *out,
   return found;
 }
 
-rc_get_status_t rc_get_int(const char *key, long fallback, long lo, long hi,
+rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi,
                            int *out) {
+  if (out == NULL)
+    return RC_OUT_NULL_POINTER;
+
   char value[64];
 
   int found = lookup(key, value, sizeof value);
   if (found != 1) {
-    /* out is NULL for a key this reader validates but does not consume, and
-     * that is exactly the path an absent key takes. */
-    if (out != NULL)
-      *out = (int)fallback;
+    *out = fallback;
     return found;
   }
 
   char *end;
   long n = strtol(value, &end, 10);
   /* Whole-string: "30s" is a typo, not the number 30. */
-  if (end == value || *end != '\0' || n < lo || n > hi)
+  if (end == value || *end != '\0' || n < lo || n > hi) {
+    *out = fallback;
     return RC_VALUE_INVALID;
+  }
 
-  if (out != NULL)
-    *out = (int)n;
+  *out = (int)n;
   return RC_VALUE_FOUND;
 }
 
+static const char *const yes[] = {"on", "yes", "true", "1"};
+static const char *const no[] = {"off", "no", "false", "0"};
+
 rc_get_status_t rc_get_bool(const char *key, int fallback, int *out) {
-  static const char *const yes[] = {"on", "yes", "true", "1"};
-  static const char *const no[] = {"off", "no", "false", "0"};
+  if (out == NULL)
+    return RC_OUT_NULL_POINTER;
+
   char value[16];
 
   int found = lookup(key, value, sizeof value);
   if (found != 1) {
-    if (out != NULL)
-      *out = fallback;
+    *out = fallback;
     return found;
   }
 
@@ -181,5 +188,6 @@ rc_get_status_t rc_get_bool(const char *key, int fallback, int *out) {
       return RC_VALUE_FOUND;
     }
   }
+  *out = fallback;
   return RC_VALUE_INVALID;
 }

@@ -37,9 +37,7 @@ static int install(int sig, void (*handler)(int)) {
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
-  /* Zeroed first: echo is not a .tetrishrc directive, and config() leaves it
-   * alone, so it must start at its default (off) rather than at whatever was
-   * on the stack. */
+
   logd_opts_t opts;
   memset(&opts, 0, sizeof opts);
   if (config(&opts) < 0)

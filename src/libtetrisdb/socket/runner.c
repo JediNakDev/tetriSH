@@ -79,12 +79,6 @@ int tdb_runner_opts_load(tdb_runner_opts_t *opts) {
   if (rc_get_int("db_sessions", TDB_DEFAULT_SESSIONS, 1, MAX_SESSIONS,
                  &opts->sessions) == RC_VALUE_INVALID)
     return refuse("db_sessions");
-  /* db_timeout is validated with a NULL destination: bin/tetrisdb owns the
-   * namespace and refuses a bad value while an operator is watching, but the
-   * key is consumed by bin/session's login path, not by the launcher. */
-  if (rc_get_int("db_timeout", TDB_DEFAULT_TIMEOUT_MS, TDB_TIMEOUT_MIN_MS,
-                 TDB_TIMEOUT_MAX_MS, NULL) == RC_VALUE_INVALID)
-    return refuse("db_timeout");
 
   return 0;
 }

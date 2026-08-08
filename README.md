@@ -368,6 +368,31 @@ launcher, `libtetrisauth`'s login path, `libcommon`'s log settings, and the
 endpoint below. Precedence is built-in defaults, then `.tetrishrc`, then CLI
 flags.
 
+### Fallback vs refusal
+
+Every reader treats an absent key, or no `.tetrishrc` at all, the same way:
+fall back to the built-in default and start normally. Readers differ on what
+happens when a key is *present* with a value they cannot use:
+
+- **`log_*` (tetrislogd, `src/tetrislogd/config.c`) never refuses.** Every
+  `log_` directive falls back to its default on any failure - absent,
+  missing file, or present-but-unusable (`log_summary_secs = -1`,
+  `log_level = verbose`, and so on). `tetrislogd` always starts.
+- **`listen_port`, `cert_path`/`key_path`/`ca_path`, the `db_*` keys
+  `tetrisdb` consumes (`db_dir`/`db_ipc`/`db_jar`/`db_java`/`db_sessions`),
+  and `auth_max_attempts`/`auth_token_ttl`/`auth_pbkdf2_iters` still refuse
+  startup** on a present-but-unusable value, so an operator watching
+  `tetrisd`/`tetrisdb` start sees the mistake instead of the process quietly
+  running on a value nobody chose.
+- **`db_timeout`** is validated only where it is consumed -
+  `libtetrisauth`'s login path (`auth_conf_load()`) - not by the `tetrisdb`
+  launcher, which reads the rest of the `db_` namespace but does not check
+  this one on your behalf.
+
+Adding a new `.tetrishrc` key: decide up front which of these two behaviors
+it needs, and match the existing readers in that namespace rather than
+assuming the other one applies.
+
 ### The endpoint
 
 `tetrisd` binds `listen_port`, `bin/session` reads `cert_path` and `key_path` before the handshake, and `tetrisu` reads `ca_path` and the same `listen_port`.
@@ -723,7 +748,8 @@ log_send()            a later send() succeeds
 serve_one()           st->dropped += m.dropped         before the level filter
   |
 summarise()           once per log_summary_secs, from the daemon's own clock
-                        "dropped 47 records in last 30s"
+                        "received=8412 filtered=120 malformed=0 truncated=0
+                         dropped=47 db_dropped=0 db_errors=0 in last 30s"
 ```
 
 A dropped record cannot report itself - it never arrived - so the next one that
@@ -738,8 +764,12 @@ Three details are load-bearing:
   with the record would make a lossy log look healthy.
 - **`log_close()` sends a final record if anything is outstanding**, so a
   sender that goes quiet and exits does not take its tail of the count with it.
-- **The summary is silent in a clean window.** A line every 30s reading zero
-  trains an operator to skip the line that finally reads 47.
+- **The summary reports every counter, not only drops** - received, filtered,
+  malformed, truncated, dropped, db_dropped, db_errors - so throughput is
+  visible even in a window that lost nothing. It logs at `WARN` if anything
+  in the window was lost or rejected, `INFO` otherwise, and stays silent only
+  when every counter is zero: a fully idle window trains no one to skip
+  anything, because there is nothing to skip past.
 
 The timer is `SO_RCVTIMEO` on the receive socket: `recvfrom()` returns `EAGAIN`
 once a second, and the loop looks at the clock. No thread, no `timerfd` (Linux
