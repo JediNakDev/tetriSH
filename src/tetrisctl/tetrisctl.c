@@ -36,6 +36,7 @@
 #include "tetrisctl/ctl_client.h"
 #include "tetrisctl/ctl_lifecycle.h"
 #include "tetrisctl/ctl_tui.h"
+#include "tetrisd/logpath.h"
 
 #define EXIT_OK 0
 #define EXIT_REFUSED 1
@@ -108,6 +109,7 @@ static void format_players(const CtlPlayer *p, int n)
         printf("%-6s %-7d %-8d %-6s %-8d %s\n", room, p[i].player, p[i].pid,
                p[i].is_owner ? "yes" : "no", p[i].score, p[i].name);
     }
+  }
 }
 
 /* ---- lifecycle from the CLI ---------------------------------------------- */
@@ -192,7 +194,9 @@ int main(int argc, char **argv)
     char sock[PATH_MAX] = "";
     const char *args[8];
     int n_args = 0;
-
+    (void)log_open_configured();
+    atexit(log_close);
+    log_send(LOG_INFO, "tetrisctl init");
     for (int i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "--json") == 0)
@@ -261,10 +265,12 @@ int main(int argc, char **argv)
                                          : cmd_stop(args[1], sock);
     }
 
+  if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
     /*
-     * Decide the verb before opening anything: an unknown command should cost
-     * no connection, and a kick with missing arguments should fail here rather
-     * than reach the daemon as a 400.
+     * Print the path actually resolved, not the one configured. When the
+     * daemon and the CLI disagree about where the socket is, the resolved
+     * path is the only thing that reveals it - the configured value looks
+     * correct on both sides.
      */
     const char *method;
     char path[HTTTP_MAX_PATH] = "/";
@@ -360,7 +366,27 @@ int main(int argc, char **argv)
     else if (strcmp(cmd, "kick") == 0)
         printf("kicked room %s player %s\n", args[1], args[2]);
     else
-        printf("%s\n", body);
+      fprintf(stderr, "tetrisctl: %d %s\n", res.status, reason ? reason : "");
+    return EXIT_REFUSED;
+  }
 
+  if (as_json) {
+    printf("%s\n", body);
     return EXIT_OK;
+  }
+
+  if (strcmp(cmd, "status") == 0)
+    format_status(body);
+  else if (strcmp(cmd, "rooms") == 0)
+    format_list(body, room_row, "no rooms");
+  else if (strcmp(cmd, "players") == 0)
+    format_list(body, player_row, "no players connected");
+  else if (strcmp(cmd, "shutdown") == 0)
+    printf("tetrisd shutting down\n");
+  else if (strcmp(cmd, "kick") == 0)
+    printf("kicked room %s player %s\n", args[1], args[2]);
+  else
+    printf("%s\n", body);
+
+  return EXIT_OK;
 }

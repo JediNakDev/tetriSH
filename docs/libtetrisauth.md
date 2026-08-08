@@ -17,14 +17,14 @@ Every decision links to the ticket that took it, and the tickets are the archive
 Five statuses reach the client, and every one of them is a code `htttp_reason()` already knows.
 That matters mechanically: `htttp_serialize_response` silently refuses a status it has no phrase for.
 
-| Status | Cause | What the client does |
-|---|---|---|
-| `200` | `LOGIN`, `REGISTER` or `GUEST` succeeded | Proceed. The `LOGIN`/`REGISTER` body carries a JWT, which the client discards ([#46](https://github.com/JediNakDev/tetriSH/issues/46)). |
-| `400` | Malformed body, empty field, username outside the allowlist, password outside 8..128 at `REGISTER` | Back to the credential form. The client validates locally first, so a `400` from `tetrisu` is a bug in `tetrisu`. |
-| `401` | Wrong password | Back to the form, re-opened on the **password** field. |
-| `404` | No such user | Back to the form, re-opened on the **username** field. |
-| `409` | Duplicate username on `REGISTER`, or any credential offered after the exchange has already resolved | Separated by whether the client has authenticated yet, which it knows. See below. |
-| `500` | Account service unreachable: runner down, socket missing, deadline expired, `.tetrishrc` unreadable, JWT secret unusable | "Could not reach the account service, continuing as a guest", then send `GUEST` and proceed. |
+| Status | Cause                                                                                                                    | What the client does                                                                                                                    |
+| ------ | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`  | `LOGIN`, `REGISTER` or `GUEST` succeeded                                                                                 | Proceed. The `LOGIN`/`REGISTER` body carries a JWT, which the client discards ([#46](https://github.com/JediNakDev/tetriSH/issues/46)). |
+| `400`  | Malformed body, empty field, username outside the allowlist, password outside 8..128 at `REGISTER`                       | Back to the credential form. The client validates locally first, so a `400` from `tetrisu` is a bug in `tetrisu`.                       |
+| `401`  | Wrong password                                                                                                           | Back to the form, re-opened on the **password** field.                                                                                  |
+| `404`  | No such user                                                                                                             | Back to the form, re-opened on the **username** field.                                                                                  |
+| `409`  | Duplicate username on `REGISTER`, or any credential offered after the exchange has already resolved                      | Separated by whether the client has authenticated yet, which it knows. See below.                                                       |
+| `500`  | Account service unreachable: runner down, socket missing, deadline expired, `.tetrishrc` unreadable, JWT secret unusable | "Could not reach the account service, continuing as a guest", then send `GUEST` and proceed.                                            |
 
 `404` and `401` are deliberately distinguishable, overturning an earlier decision that made both `401` at equal latency ([#47](https://github.com/JediNakDev/tetriSH/issues/47) decision 13).
 `REGISTER` must answer `409` on a duplicate, so username existence is already discoverable by attempting a registration; hiding it at `LOGIN` closes half an oracle while the other half stays open by necessity.
@@ -42,9 +42,9 @@ Two mechanical consequences, both of which look like bugs to someone who does no
 
 The status line cannot separate them, but the client never has to guess: it knows whether its pre-auth exchange has resolved, and that is exactly the line the two meanings fall on.
 
-| When | `409` means |
-|---|---|
-| Before the exchange resolves (`REGISTER`) | Duplicate username, only ever that. |
+| When                                           | `409` means                                                   |
+| ---------------------------------------------- | ------------------------------------------------------------- |
+| Before the exchange resolves (`REGISTER`)      | Duplicate username, only ever that.                           |
 | After the exchange resolves (any of the three) | Already authenticated. Identity is fixed for this connection. |
 
 `LOGIN` can never be answered `409` before the exchange resolves, because `tauth_login()` runs before any state exists to conflict with.
@@ -68,12 +68,12 @@ Reasoning: [#48](https://github.com/JediNakDev/tetriSH/issues/48), amending [#57
 That is the entire rule, and it is short on purpose.
 Both implementations consume `AUTH_STATUS_COUNTS()` from [`authstatus.h`](../include/libtetrisauth/authstatus.h) rather than writing the list a second time.
 
-| | Server | Client |
-|---|---|---|
-| Where | File-static in libtetrisauth | `auth_fails` on `Client`, beside `last_reject` |
-| Scope | One process is one connection | One process is **not** one connection |
-| Moved by | `tauth_login()` only. `tauth_offer()` refuses with `409`, which never counts | Every auth screen |
-| At the cap | `tauth_login()` returns `TAUTH_DROP` and the caller closes | Nothing. The client never predicts the drop. |
+|            | Server                                                                       | Client                                         |
+| ---------- | ---------------------------------------------------------------------------- | ---------------------------------------------- |
+| Where      | File-static in libtetrisauth                                                 | `auth_fails` on `Client`, beside `last_reject` |
+| Scope      | One process is one connection                                                | One process is **not** one connection          |
+| Moved by   | `tauth_login()` only. `tauth_offer()` refuses with `409`, which never counts | Every auth screen                              |
+| At the cap | `tauth_login()` returns `TAUTH_DROP` and the caller closes                   | Nothing. The client never predicts the drop.   |
 
 Both halves are asserted, in one file each, and the split is the same one the table draws: `tests/test_auth.c` for the server's counter and `tests/test_authcount.c` for the client's, the latter driven entirely through the mock backend so it needs no server, no socket and no terminal.
 
@@ -109,14 +109,14 @@ user (id int, name string, salt string, digest string, iters int, created_at int
 
 Created by `tetrisdb start`, from `TETRISAUTH_DB_SCHEMA` in [`provision.h`](../include/libtetrisauth/provision.h), before the JVM is spawned.
 
-| Column | Rule |
-|---|---|
-| `id` | `max(id) + 1`, allocated as the first statement of the registration transaction. An empty result means `1`. Kept because a token's `sub` is an integer user id. |
-| `name` | `[A-Za-z0-9_-]` only, 1..15 characters, folded to lowercase on input and stored folded. Anything else is `400`. |
-| `salt` | 16 bytes from `RAND_bytes`, lowercase hex, 32 characters. |
-| `digest` | PBKDF2-HMAC-SHA256, 32-byte output, lowercase hex, 64 characters. |
-| `iters` | The iteration count **this row** was hashed at. Default 600,000. |
-| `created_at` | Unix seconds. |
+| Column       | Rule                                                                                                                                                            |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | `max(id) + 1`, allocated as the first statement of the registration transaction. An empty result means `1`. Kept because a token's `sub` is an integer user id. |
+| `name`       | `[A-Za-z0-9_-]` only, 1..15 characters, folded to lowercase on input and stored folded. Anything else is `400`.                                                 |
+| `salt`       | 16 bytes from `RAND_bytes`, lowercase hex, 32 characters.                                                                                                       |
+| `digest`     | PBKDF2-HMAC-SHA256, 32-byte output, lowercase hex, 64 characters.                                                                                               |
+| `iters`      | The iteration count **this row** was hashed at. Default 600,000.                                                                                                |
+| `created_at` | Unix seconds.                                                                                                                                                   |
 
 Notes that are not obvious from the column list:
 
@@ -145,7 +145,7 @@ The shell runs rc commands synchronously, so the ordering is real rather than ho
 ```
 dspawn2 tetrislogd      # first, so the launcher's own report has somewhere to go
 tetrisdb start          # not under dspawn: it needs the child's exit status and its stderr
-dspawn2 tetrisd         # exports TETRISD_ROOT for its session children
+dspawn2 tetrisd         # exports TETRISH_ROOT for its session children
 ```
 
 `tetrisdb start`, in order.
@@ -186,20 +186,20 @@ No game is interrupted, because no session holds a connection while playing.
 ## `.tetrishrc`
 
 Three namespaces, one validator each.
-`rc_load()` returns a directive count or `-1` and is `warn_unused_result` under `-Werror=unused-result`, so "missing file" and "no directives for me" stop being the same answer and a reader cannot decline to look.
-`bin/session` reads `.tetrishrc` from its working directory.
-Relative path-valued keys use that directory unchanged.
+Each asks `rc_get_int()` / `rc_get()` for the keys it owns, by name.
+`rc_get()` answers `RC_NO_FILE` when there is no `.tetrishrc` at all - positive, so a reader testing `< 0` for a bad value never mistakes it for one - which is the one case this library must not paper over: with no file, `LOGIN` and `REGISTER` answer `500` and `GUEST` is unaffected.
+`bin/session` reads `.tetrishrc` from `$TETRISH_ROOT`, falling back to its working directory.
 The supported `dspawn2` launch path preserves the project root as the working directory.
 
-An unknown or unparseable key **refuses to start** rather than keeping a default.
+An unparseable value **refuses to start** rather than keeping a default.
 Keeping a default after an operator has demonstrably tried to set something else is the same silent-wrong-configuration bug as a missing file, scoped to one line.
 
-Validators own a whole namespace because a reader cannot otherwise tell "misspelled mine" from "correctly spelled someone else's".
-Each owning library exports its key table beside the code that parses it.
+A MISSPELLED KEY IS NOT CAUGHT, and cannot be: a reader that asks for `auth_token_ttl` by name never learns that `auth_token_tll` is in the file.
+Nothing else reads it either, so it applies nothing and says nothing.
 
-| Namespace | Validator | Why it can see the whole list |
-|---|---|---|
-| `log_` | `bin/tetrislogd` | Owns every `log_` key. |
+| Namespace      | Validator            | Why it can see the whole list                                                                 |
+| -------------- | -------------------- | --------------------------------------------------------------------------------------------- |
+| `log_`         | `bin/tetrislogd`     | Owns every `log_` key.                                                                        |
 | `db_`, `auth_` | `bin/tetrisdb start` | Already links libtetrisdb and libtetrisauth, and runs before `tetrisd` with a human watching. |
 
 `bin/session` validates nothing.
@@ -210,11 +210,11 @@ Its keys are checked by `tetrisdb start` moments earlier out of the same file, w
 
 Owner libtetrisauth, read by `bin/session` inside `tauth_login()` on its first call.
 
-| Key | Type | Default | Missing | Unparseable |
-|---|---|---|---|---|
-| `auth_max_attempts` | int 1..100 | `5` | default | `500` on `LOGIN`/`REGISTER`; the counter runs on 5 |
-| `auth_token_ttl` | int 60..31536000 s | `604800` (7 days) | default | `500` on `LOGIN`/`REGISTER` |
-| `auth_pbkdf2_iters` | int 1..10000000 | `600000` | default | `500` on `LOGIN`/`REGISTER` |
+| Key                 | Type               | Default           | Missing | Unparseable                                        |
+| ------------------- | ------------------ | ----------------- | ------- | -------------------------------------------------- |
+| `auth_max_attempts` | int 1..100         | `5`               | default | `500` on `LOGIN`/`REGISTER`; the counter runs on 5 |
+| `auth_token_ttl`    | int 60..31536000 s | `604800` (7 days) | default | `500` on `LOGIN`/`REGISTER`                        |
+| `auth_pbkdf2_iters` | int 1..10000000    | `600000`          | default | `500` on `LOGIN`/`REGISTER`                        |
 
 `auth_max_attempts` is the only `auth_` key that touches a guest-reachable path, since the counter also governs `tauth_offer()`.
 When the file is missing it runs on 5 and the session logs why, because dropping a guest's connection over an unreadable config file would trade one silent failure for a louder wrong one.
@@ -228,17 +228,17 @@ The key exists because `iters` is stored per row specifically so the count can b
 
 **Not a key: the JWT secret path.**
 `<root>/auth/jwt_secret`, a compile-time constant.
-`auth/private_key.pem` and `auth/server_signed.crt` use the same `$TETRISD_ROOT` or working-directory convention in `bin/session`.
+`auth/private_key.pem` and `auth/server_signed.crt` use the same `$TETRISH_ROOT` or working-directory convention in `bin/session`.
 
 ### `db_` keys libtetrisauth reads
 
 The full `db_` and `log_` tables are the launcher's and `tetrislogd`'s.
 Two of them are read by `bin/session` on the auth path:
 
-| Key | Type | Default | Notes |
-|---|---|---|---|
-| `db_ipc` | path | `var/run/tetrisdb.sock` | Refused if the joined path exceeds `sun_path`. |
-| `db_timeout` | int 100..60000 ms | `2000` | Whole exchange: connect, `<<READY>>`, response. |
+| Key          | Type              | Default                 | Notes                                           |
+| ------------ | ----------------- | ----------------------- | ----------------------------------------------- |
+| `db_ipc`     | path              | `var/run/tetrisdb.sock` | Refused if the joined path exceeds `sun_path`.  |
+| `db_timeout` | int 100..60000 ms | `2000`                  | Whole exchange: connect, `<<READY>>`, response. |
 
 `db_timeout` covers the exchange only.
 The wait for the registration semaphore has its own separate budget, deliberately: at 254 simultaneous registrations the tail waits about 1.2 s for its turn, and charging that against the same budget would deterministically `500` the tail of a herd while the server is perfectly healthy.
@@ -269,9 +269,9 @@ Both deadlines are pinned by asserting a `500` under an `alarm()` watchdog, in a
 Two properties are load-bearing rather than coverage, and deleting either leaves a green suite:
 
 - **The four-process registration sweep over pre-fill counts `0..15`.**
-  Four children against an *empty* table all land on page 0, which has free slots, and the transaction alone is sufficient there. The semaphore's entire reason for existing is the append onto a *full* last page, so a test that does not sweep past a page boundary passes on a build with the semaphore deleted. The sweep does not encode the page size, because that would go silently wrong the day a column is added.
+  Four children against an _empty_ table all land on page 0, which has free slots, and the transaction alone is sufficient there. The semaphore's entire reason for existing is the append onto a _full_ last page, so a test that does not sweep past a page boundary passes on a build with the semaphore deleted. The sweep does not encode the page size, because that would go silently wrong the day a column is added.
 - **`GUEST` succeeding with the database provably absent.**
-  This and the prompt-`500` case are the only tests in the suite that *require* the runner's absence, so they are the only ones that cannot be skipped into uselessness on a CI box with no JVM.
+  This and the prompt-`500` case are the only tests in the suite that _require_ the runner's absence, so they are the only ones that cannot be skipped into uselessness on a CI box with no JVM.
 
 On that last point: **the permanent skip is not a risk, it already happened.**
 `db/dist/simpledb.jar` is gitignored, CI has no JDK step, and the database round-trip tests have therefore never run on a push.

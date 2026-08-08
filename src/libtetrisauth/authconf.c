@@ -5,18 +5,16 @@
  * Phase 4e (#55), key set and behaviour from #60. Contract in tauth_priv.h,
  * tables in docs/libtetrisauth.md.
  *
- * The keys are declared as an rc_key_t table rather than parsed by hand:
- * libcommon/rc.h owns the whole-string strtol, the range check, the fixed-size
- * copy and the "first bad value wins" report, which this file, tetrislogd and
- * libtetrisdb's runner each used to carry their own copy of.
+ * Each key is asked for by name with rc_get() and parsed here, because what
+ * a directive means - a count, a TTL, a socket path - is this reader's
+ * business and not a shared table's.
  *
  * The session reader validates only the values it consumes. It does not reject
  * unknown keys because it cannot know the whole db_ namespace, and a warning
  * from a process already serving a client is noise nobody sees.
  * tauth_rc_validate() is the separate operator-facing adapter used by
- * bin/tetrisdb start: it owns the complete auth_ namespace and rejects an
- * unknown key while a human is watching (#60 decision 6). That is the only
- * difference between the two, and it is now one argument.
+ * bin/tetrisdb start: it checks the three auth_ values while a human is
+ * watching, and says so on stderr rather than into the log.
  *
  * The one thing worth reading twice is the freeze rule, because it looks like
  * caching and is its opposite. A SUCCESS is frozen, so a running session never
@@ -30,6 +28,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -57,86 +56,38 @@ static auth_conf_t g_conf = {
 /* Set by the first load that produced usable values, and never cleared. */
 static int g_frozen;
 
-const char *const tauth_rc_keys[] = {
-    "auth_max_attempts", "auth_token_ttl", "auth_pbkdf2_iters", NULL,
-};
-
 /*
- * libtetrisauth's own three keys, and the ranges #60 settled.
+ * The three keys libtetrisauth owns, with the ranges #60 settled.
  *
  * auth_pbkdf2_iters has no floor beyond 1, deliberately: any floor low enough
  * for the test suite's four-process sweep to run in under a second stops
- * nobody in production (#60 decision 8).
+ * nobody in production (#60 decision 8). Called by both loaders below; an
+ * absent key leaves dst's current value alone, which is the default.
+ *
+ * @returns NULL when every value is usable, or the first key that is not.
  */
-static const rc_key_t AUTH_KEYS[] = {
-    {.key = "auth_max_attempts",
-     .type = RC_INT,
-     .off = offsetof(auth_conf_t, max_attempts),
-     .lo = 1,
-     .hi = 100},
-    {.key = "auth_token_ttl",
-     .type = RC_INT,
-     .off = offsetof(auth_conf_t, token_ttl),
-     .lo = 60,
-     .hi = 31536000},
-    {.key = "auth_pbkdf2_iters",
-     .type = RC_INT,
-     .off = offsetof(auth_conf_t, pbkdf2_iters),
-     .lo = 1,
-     .hi = 10000000},
-};
+static const char *take_auth_keys(auth_conf_t *dst) {
+  if (rc_get_int("auth_max_attempts", 1, 100, &dst->max_attempts) !=
+      RC_VALUE_FOUND)
+    return "auth_max_attempts";
+  if (rc_get_int("auth_token_ttl", 60, 31536000, &dst->token_ttl) !=
+      RC_VALUE_FOUND)
+    return "auth_token_ttl";
+  if (rc_get_int("auth_pbkdf2_iters", 1, 10000000, &dst->pbkdf2_iters) !=
+      RC_VALUE_FOUND)
+    return "auth_pbkdf2_iters";
+  return NULL;
+}
 
-/* The three above plus the two launcher keys the login path is the other end
- * of. bin/tetrisdb owns the db_ namespace and validates it; this reader only
- * consumes what it needs, which is why it passes no owned_prefix. */
-static const rc_key_t SESSION_KEYS[] = {
-    {.key = "auth_max_attempts",
-     .type = RC_INT,
-     .off = offsetof(auth_conf_t, max_attempts),
-     .lo = 1,
-     .hi = 100},
-    {.key = "auth_token_ttl",
-     .type = RC_INT,
-     .off = offsetof(auth_conf_t, token_ttl),
-     .lo = 60,
-     .hi = 31536000},
-    {.key = "auth_pbkdf2_iters",
-     .type = RC_INT,
-     .off = offsetof(auth_conf_t, pbkdf2_iters),
-     .lo = 1,
-     .hi = 10000000},
-    {.key = "db_timeout",
-     .type = RC_INT,
-     .off = offsetof(auth_conf_t, db_timeout_ms),
-     .lo = TDB_TIMEOUT_MIN_MS,
-     .hi = TDB_TIMEOUT_MAX_MS},
-    {.key = "db_ipc",
-     .type = RC_STR,
-     .off = offsetof(auth_conf_t, db_sock),
-     .cap = sizeof(((auth_conf_t *)0)->db_sock),
-     .max_len = TDB_IPC_MAX},
-};
-
-int tauth_rc_validate(const char *rc_path) {
-  if (rc_path == NULL)
-    return -1;
-
+int tauth_rc_validate(void) {
   auth_conf_t scratch = g_conf;
-  rc_defect_t defect;
 
-  int applied = rc_bind(rc_path, AUTH_KEYS,
-                        sizeof AUTH_KEYS / sizeof AUTH_KEYS[0], &scratch,
-                        "auth_", &defect);
-  if (applied == RC_E_OPEN) {
-    fprintf(stderr, "tetrisdb: cannot read %s\n", rc_path);
+  const char *bad = take_auth_keys(&scratch);
+  if (bad != NULL) {
+    fprintf(stderr, "tetrisdb: %s: invalid directive '%s'\n", RC_PATH, bad);
     return -1;
   }
-  if (applied < 0) {
-    fprintf(stderr, "tetrisdb: %s: invalid directive (%s = %s)\n", rc_path,
-            defect.key, defect.value);
-    return -1;
-  }
-  return applied;
+  return 0;
 }
 
 const auth_conf_t *auth_conf(void) { return &g_conf; }
@@ -146,24 +97,39 @@ int auth_conf_load(void) {
     return 0;
 
   auth_conf_t scratch = g_conf;
-  rc_defect_t defect;
 
-  int applied =
-      rc_bind(RC_PATH, SESSION_KEYS,
-              sizeof SESSION_KEYS / sizeof SESSION_KEYS[0], &scratch, NULL,
-              &defect);
-  if (applied == RC_E_OPEN) {
+  /* No file at all is the one case defaults must not paper over: an operator
+   * who has not written the file has not chosen an attempt cap or a runner to
+   * authenticate against, and guessing on their behalf is worse than refusing.
+   * GUEST is unaffected, which is what makes refusing acceptable (#60). */
+  char probe[PATH_MAX];
+  if (rc_get("db_ipc", NULL, probe, sizeof probe) == RC_NO_FILE) {
     log_send(LOG_ERROR,
              "auth: %s could not be read; LOGIN and REGISTER will answer 500 "
              "and the attempt counter runs on %d. GUEST is unaffected",
              RC_PATH, g_conf.max_attempts);
     return -1;
   }
-  if (applied < 0) {
+
+  /* The two db_ values are libtetrisdb's; this reader is their consumer, and
+   * takes the bounds from the owner (socket/conf.h) so the launcher and the
+   * login path cannot disagree about them. */
+  const char *bad = take_auth_keys(&scratch);
+  if (bad == NULL &&
+      rc_get_int("db_timeout", TDB_TIMEOUT_MIN_MS, TDB_TIMEOUT_MAX_MS,
+                 &scratch.db_timeout_ms) != RC_VALUE_FOUND)
+    bad = "db_timeout";
+  /* db_sock is MAX_IPC_PATH, so a value too long to bind is refused here as
+   * "too long for out" rather than by a length rule of this file's own. */
+  if (bad == NULL && rc_get("db_ipc", NULL, scratch.db_sock,
+                            sizeof scratch.db_sock) != RC_VALUE_FOUND)
+    bad = "db_ipc";
+
+  if (bad != NULL) {
     log_send(LOG_ERROR,
-             "auth: %s: unusable value (%s = %s); LOGIN and REGISTER answer "
+             "auth: %s: unusable value (%s); LOGIN and REGISTER answer "
              "500 until it is corrected. GUEST is unaffected",
-             RC_PATH, defect.key, defect.value);
+             RC_PATH, bad);
     return -1;
   }
 
@@ -174,9 +140,9 @@ int auth_conf_load(void) {
    * on" - one line, greppable, naming every resolved value rather than only
    * the ones that differ from a default (#60 decision 9). */
   log_send(LOG_INFO,
-           "auth: %s (%d directives): max_attempts=%d token_ttl=%d "
+           "auth: %s: max_attempts=%d token_ttl=%d "
            "pbkdf2_iters=%d db_ipc=%s db_timeout=%d",
-           RC_PATH, applied, g_conf.max_attempts, g_conf.token_ttl,
-           g_conf.pbkdf2_iters, g_conf.db_sock, g_conf.db_timeout_ms);
+           RC_PATH, g_conf.max_attempts, g_conf.token_ttl, g_conf.pbkdf2_iters,
+           g_conf.db_sock, g_conf.db_timeout_ms);
   return 0;
 }

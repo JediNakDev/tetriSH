@@ -31,10 +31,28 @@ all: dirs rc $(LIBS) $(BINS)
 dirs:
 	@mkdir -p $(BIN_DIR) $(LIB_DIR) var/log var/run
 
-# copied contents from sample.tetrishrc to .tetrishrc, never overwrites.
+# Installs .tetrishrc from sample.tetrishrc, resolving PATH_TO_THIS_PROGRAM to
+# this checkout so the one line that has to be absolute is not hand-edited.
+#
+# Never overwrites. The local file is meant to diverge from the sample - it is
+# gitignored precisely so an operator can run a different set of daemons - so
+# regenerating it over a file somebody wrote is not a repair.
+#
+# Written through a temporary file. A bare `> .tetrishrc` truncates before sed
+# runs, so any failure would leave an empty rc that the [ -f ] guard then
+# treats as installed for good: the shell would start with no PATH line and
+# never be offered a replacement.
+#
+# CURDIR is escaped because it lands in a sed REPLACEMENT, where `&` means the
+# whole match and `|` closes the expression. A checkout path containing a
+# single quote is still not supported, here or anywhere else in this file.
+RC_ROOT := $(subst |,\|,$(subst &,\&,$(subst \,\\,$(CURDIR))))
+
 rc:
-	@[ -f .tetrishrc ] || { cp sample.tetrishrc .tetrishrc && \
-	  echo "installed .tetrishrc from sample.tetrishrc"; }
+	@[ -f .tetrishrc ] || { sed 's|PATH_TO_THIS_PROGRAM|$(RC_ROOT)|g' \
+	  sample.tetrishrc > .tetrishrc.tmp && mv .tetrishrc.tmp .tetrishrc && \
+	  echo "installed .tetrishrc from sample.tetrishrc (PATH -> $(CURDIR))"; } \
+	  || { rm -f .tetrishrc.tmp; exit 1; }
 
 # === Libraries ===
 
@@ -146,6 +164,9 @@ $(BIN_DIR)/test_board: tests/test_board.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
 $(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
+$(BIN_DIR)/test_shell: tests/test_shell.c tetrish $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_shell.c -o $@
+
 $(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/room.c $(LIB_DIR)/libhtttp.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp
 
@@ -183,9 +204,10 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client \
       $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authcount \
-      $(BIN_DIR)/tetrislogd
+      $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
+	./$(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_session
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd
@@ -198,35 +220,15 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_auth
 	./$(BIN_DIR)/test_authcount
 
-#
-# The CI variant: everything `test` runs EXCEPT bin/test_tetrisdb, with
-# TETRISH_NO_RUNNER set so test_db and test_auth skip their runner sections
-# without even probing for java.
-#
-# The GitHub macOS runner has no usable java and cannot build
-# db/dist/simpledb.jar, so every case needing a live runner would skip anyway.
-# test_tetrisdb is dropped WHOLE rather than gated case by case: every one of
-# its cases forks bin/tetrisdb and waits on a real timeout - the
-# shutdown-timeout case alone spends STOP_WAIT_MS, ten seconds - and on a
-# runner slower than a developer laptop that wall-clock tripped the suite's own
-# 20-second watchdog and killed the job with SIGALRM. Nothing was wrong with
-# the code; the suite is simply too timing-sensitive for shared hardware.
-#
-# WHAT THIS COSTS. The tetrisdb CLI, the tdb_start/tdb_submit/tdb_stop path,
-# tdb_wire_response against real markers and every tdb_socket_exec are covered
-# LOCALLY ONLY. Before merging anything touching libtetrisdb or libtetrisauth:
-#
-#     ant -f db/build.xml dist
-#     TETRISH_REQUIRE_RUNNER=1 make test
-#
 .PHONY: test-ci
 test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_authcount \
-      $(BIN_DIR)/tetrislogd
+      $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
+	./$(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_session
 	./$(BIN_DIR)/test_htttp
 	./$(BIN_DIR)/test_logd

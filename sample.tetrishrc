@@ -1,10 +1,21 @@
 PATH = PATH_TO_THIS_PROGRAM/bin:/usr/bin:/bin
 
+# the game endpoint (read by bin/tetrisd, bin/session and bin/tetrisu).
+# Paths are relative to the project root; an absolute one is honoured as
+# written. tetrisu's optional [port] argument overrides listen_port, nothing
+# overrides the key material.
+listen_port = 5555
+
+cert_path   = auth/server_signed.crt
+key_path    = auth/private_key.pem
+ca_path     = auth/cacsertificate.crt
+
 # log configuration (read by bin/tetrislogd, log_send/log_open)
 log_path  = var/log/tetrisd.log
 log_ipc   = var/run/tetrislogd.sock
 log_level = debug
 log_send_attempts = 2
+log_summary_secs = 30
 
 # control plane (read by bin/tetrisd and bin/tetrisctl)
 # Relative paths use the working directory preserved by dspawn2.
@@ -33,11 +44,5 @@ log_db_dir   = var/db_log
 log_db_jar   = db/dist/simpledb.jar
 log_db_java  = java
 log_db_queue = 256
-
-# startup order: logging first, database provisioning synchronously, then the
-# game daemon. dspawn2 preserves this file's working-directory convention.
-dspawn2 tetrislogd
-tetrisdb start
-dspawn2 tetrisd
 
 clear

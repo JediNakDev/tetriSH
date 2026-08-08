@@ -18,15 +18,18 @@
  * oversized datagram is malformed by definition and is dropped. Both sides
  * are compiled from this header, so layout agreement is a build-time property.
  *
- * Two rules the daemon relies on, and every sender must respect:
+ * Three rules the daemon relies on, and every sender must respect:
  *   1. msg is a NUL-terminated C string within its 256 bytes.
  *   2. pid is the sender's own getpid().
- * Neither is enforceable across a datagram boundary, so tetrislogd treats
- * both as untrusted input: it re-terminates msg, sanitises control
+ *   3. dropped counts the records this sender lost since its last successful
+ *      send, and is reset to 0 once this datagram is handed to the kernel.
+ * None is enforceable across a datagram boundary, so tetrislogd treats all
+ * three as untrusted input: it re-terminates msg, sanitises control
  * characters, and prints pid as a claim rather than a fact.
  */
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 /* Capacity of log_msg_t.msg, including the terminating NUL. */
@@ -46,6 +49,7 @@ typedef enum {
 typedef struct {
     pid_t       pid;    /* sender's getpid(), advisory (see header comment) */
     log_level_t level;
+    uint32_t    dropped;
     char        msg[LOG_MSG_MAX];
 } log_msg_t;
 
@@ -71,10 +75,8 @@ int log_level_parse(const char *name, log_level_t *out);
  * a slow or wedged tetrislogd can never stall the caller - excess records are
  * dropped and counted instead (see log_dropped()).
  *
- * Also reads the log_send_attempts directive from RC_PATH (libcommon/rc.h) in
- * the current working directory, if present - see log_load_rc(). A process
- * that wants its rc file read from somewhere else should call log_load_rc()
- * itself afterwards; log_open() only ever consults the default location.
+ * Also reads the log_send_attempts directive from .tetrishrc (libcommon/rc.h)
+ * if it is set - see log_load_rc().
  *
  * Returns 0 on success, -1 on failure (errno set); on failure log_send() is
  * still safe to call, it just drops everything.
@@ -82,17 +84,17 @@ int log_level_parse(const char *name, log_level_t *out);
 int log_open(const char *socket_path);
 
 /*
- * Read the log_send_attempts directive from the rc file at rc_path and use it
- * for every future log_send()/log_vsend() call in this process: the total
- * number of attempts (including the first) before a record is counted as
- * dropped - see the retry comment in log_vsend(). Must be a positive integer;
- * an invalid value is reported to stderr and the current setting is kept.
+ * Read the log_send_attempts directive from .tetrishrc and use it for every
+ * future log_send()/log_vsend() call in this process: the total number of
+ * attempts (including the first) before a record is counted as dropped - see
+ * the retry comment in log_vsend(). Must be a positive integer; an invalid
+ * value is reported to stderr and the current setting is kept.
  *
  * A missing file, or a file without the directive, leaves the current value
- * (2, until changed) in place. log_open() already calls this against the
- * default rc path, so most callers never need to call it directly.
+ * (2, until changed) in place. log_open() already calls this, so most callers
+ * never need to call it directly.
  */
-void log_load_rc(const char *rc_path);
+void log_load_rc(void);
 
 /*
  * Send one printf-formatted record at the given level. The text is truncated
@@ -111,10 +113,18 @@ int log_send(log_level_t level, const char *fmt, ...)
 int log_vsend(log_level_t level, const char *fmt, va_list ap);
 
 /* Number of records this process dropped since log_open(). Worth reporting at
- * shutdown: a non-zero count means the log is incomplete. */
+ * shutdown: a non-zero count means the log is incomplete. This is the local
+ * view; tetrislogd learns the same numbers through log_msg_t.dropped and
+ * reports them across all senders in its periodic summary. */
 unsigned long log_dropped(void);
 
-/* Release the socket. Safe to call when never opened. */
+/*
+ * Release the socket. Safe to call when never opened.
+ *
+ * Sends one final record first if this process has drops the daemon has not
+ * been told about yet, so a sender that goes quiet and exits does not take its
+ * tail of the drop count with it. Best-effort like every other send.
+ */
 void log_close(void);
 
 #endif /* LIBCOMMON_LOGMSG_H */

@@ -4,30 +4,36 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h> /* PATH_MAX */
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdbool.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <signal.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include <pthread.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <sys/types.h>
-#include <netinet/in.h>
-#include <limits.h>   /* PATH_MAX */
 
-#include "tetrisd/tetrisd.h"
-#include "tetrisd/adminmsg.h"
-#include "tetrisd/room.h"
+#include "libcommon/rc.h"
 #include "tetrisctl/control_plane.h"
+#include "tetrisd/adminmsg.h"
+#include "tetrisd/logpath.h"
+#include "tetrisd/room.h"
+#include "tetrisd/tetrisd.h"
 
-#define TETRISD_PORT   5555            /* TODO: read from .tetrishrc */
+#define DEFAULT_PORT 5555 /* listen_port, when .tetrishrc is silent */
 #define LISTEN_BACKLOG 16
+
+/* The port from .tetrishrc, read once in main() before any thread starts and
+ * read-only afterwards. Used by listener_thread(). */
+static int g_port = DEFAULT_PORT;
 
 /* How long a session gets to exit on its own before it is killed outright. */
 #define REAP_TIMEOUT_MS 500
@@ -45,8 +51,8 @@ static char g_session_bin[PATH_MAX];
 
 /* One new session, announced by the listener thread to the admin thread. */
 typedef struct {
-    pid_t pid;   /* the session process           */
-    int   fd;    /* admin's end of its socketpair  */
+  pid_t pid; /* the session process           */
+  int fd;    /* admin's end of its socketpair  */
 } NewSession;
 
 /* Listener -> admin notify pipe. The admin thread always polls g_notify[0];
@@ -98,11 +104,11 @@ static int g_admin_quit[2];
  * single-owner - only the admin thread touches these, exactly like the room
  * tables in room.c.
  */
-#define ADMIN_FIXED_FDS 3   /* g_notify, g_ctl_notify, g_admin_quit */
+#define ADMIN_FIXED_FDS 3 /* g_notify, g_ctl_notify, g_admin_quit */
 
 static struct pollfd g_fds[ADMIN_FIXED_FDS + MAX_SESSIONS];
-static pid_t         g_pids[ADMIN_FIXED_FDS + MAX_SESSIONS];
-static int           g_nfds = ADMIN_FIXED_FDS;
+static pid_t g_pids[ADMIN_FIXED_FDS + MAX_SESSIONS];
+static int g_nfds = ADMIN_FIXED_FDS;
 
 /* ------------------------------------------------------------------ */
 /* shutdown plumbing                                                   */
@@ -110,9 +116,9 @@ static int           g_nfds = ADMIN_FIXED_FDS;
 
 /* Ask both accepting threads to stop. Safe to call more than once. */
 static void request_stop(void) {
-    const char b = 'x';
-    if (write(g_quit[1], &b, 1) < 0 && errno != EAGAIN)
-        perror("tetrisd: quit pipe");
+  const char b = 'x';
+  if (write(g_quit[1], &b, 1) < 0 && errno != EAGAIN)
+    perror("tetrisd: quit pipe");
 }
 
 /*
@@ -124,24 +130,24 @@ static void request_stop(void) {
  * handler that tries to clean up in place.
  */
 static void on_terminate(int sig) {
-    (void)sig;
-    const char b = 'x';
-    ssize_t n = write(g_quit[1], &b, 1);
-    (void)n;   /* nothing useful to do about a failure from here */
+  (void)sig;
+  const char b = 'x';
+  ssize_t n = write(g_quit[1], &b, 1);
+  (void)n; /* nothing useful to do about a failure from here */
 }
 
 static int install(int sig, void (*fn)(int)) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = fn;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;   /* no SA_RESTART: a blocked syscall should return */
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = fn;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0; /* no SA_RESTART: a blocked syscall should return */
 
-    if (sigaction(sig, &sa, NULL) < 0) {
-        perror("tetrisd: sigaction");
-        return -1;
-    }
-    return 0;
+  if (sigaction(sig, &sa, NULL) < 0) {
+    perror("tetrisd: sigaction");
+    return -1;
+  }
+  return 0;
 }
 
 /*
@@ -153,19 +159,19 @@ static int install(int sig, void (*fn)(int)) {
  * lever. Poll briefly, then insist.
  */
 static void reap_bounded(pid_t pid, int timeout_ms) {
-    const int step_ms = 10;
+  const int step_ms = 10;
 
-    for (int waited = 0; waited < timeout_ms; waited += step_ms) {
-        pid_t r = waitpid(pid, NULL, WNOHANG);
-        if (r == pid || (r < 0 && errno == ECHILD))
-            return;
+  for (int waited = 0; waited < timeout_ms; waited += step_ms) {
+    pid_t r = waitpid(pid, NULL, WNOHANG);
+    if (r == pid || (r < 0 && errno == ECHILD))
+      return;
 
-        struct timespec ts = { .tv_sec = 0, .tv_nsec = step_ms * 1000000L };
-        nanosleep(&ts, NULL);
-    }
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = step_ms * 1000000L};
+    nanosleep(&ts, NULL);
+  }
 
-    kill(pid, SIGKILL);
-    waitpid(pid, NULL, 0);
+  kill(pid, SIGKILL);
+  waitpid(pid, NULL, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -175,25 +181,32 @@ static void reap_bounded(pid_t pid, int timeout_ms) {
 /* Create the listening socket: socket + reuse + bind + listen. Returns the
  * fd, or -1 on failure. */
 static int make_listen_socket(int port) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) { perror("socket"); return -1; }
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    perror("socket");
+    return -1;
+  }
 
-    int yes = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+  int yes = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof addr);
-    addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port        = htons((unsigned short)port);
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof addr);
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  addr.sin_port = htons((unsigned short)port);
 
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
-        perror("bind"); close(fd); return -1;
-    }
-    if (listen(fd, LISTEN_BACKLOG) < 0) {
-        perror("listen"); close(fd); return -1;
-    }
-    return fd;
+  if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
+    perror("bind");
+    close(fd);
+    return -1;
+  }
+  if (listen(fd, LISTEN_BACKLOG) < 0) {
+    perror("listen");
+    close(fd);
+    return -1;
+  }
+  return fd;
 }
 
 /*
@@ -204,113 +217,116 @@ static int make_listen_socket(int port) {
  * something to wake it with. See g_quit.
  */
 static void *listener_thread(void *arg) {
-    (void)arg;
+  (void)arg;
 
-    int lfd = make_listen_socket(TETRISD_PORT);
-    if (lfd < 0) {
-        /* Nothing will ever be accepted, so do not leave the rest of the
-         * daemon waiting on a listener that cannot work. */
-        request_stop();
-        return NULL;
-    }
-
-    struct pollfd p[2];
-    p[0].fd = g_quit[0];  p[0].events = POLLIN;
-    p[1].fd = lfd;        p[1].events = POLLIN;
-
-    while (true) {
-        p[0].revents = p[1].revents = 0;
-
-        if (poll(p, 2, -1) < 0) {
-            if (errno == EINTR) continue;   /* interrupted by a signal */
-            perror("poll");
-            break;
-        }
-
-        if (p[0].revents & POLLIN)
-            break;                          /* checked first: quit wins */
-
-        if (!(p[1].revents & POLLIN))
-            continue;
-
-        int cfd = accept(lfd, NULL, NULL);
-
-        if (cfd < 0) {
-            if (errno == EINTR) continue;   /* interrupted by a signal */
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                continue;                   /* client left between poll and accept */
-            perror("accept");
-            break;
-        }
-
-        /* Admin <-> session IPC channel, created BEFORE fork so both the
-         * parent (admin end) and child (session end) inherit it. Pre-connected
-         * UNIX-domain pair.
-         *
-         * SOCK_STREAM, not SOCK_DGRAM: the admin thread learns that a session
-         * died only from this fd, and on macOS a datagram socketpair never
-         * wakes a blocked poll() when its peer closes. Message boundaries come
-         * from adminmsg_read/adminmsg_write instead. See adminmsg.h. */
-        int sv[2];
-        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
-            perror("socketpair");
-            close(cfd);
-            continue;
-        }
-
-        /*
-         * The admin's end is non-blocking; the session's end (sv[1]) stays
-         * blocking.
-         *
-         * Asymmetric because the two sides have different exposure. The admin
-         * writes to every session in the daemon, so one client that stops
-         * reading would fill its socketpair and block the single thread that
-         * routes for every room. A session has one peer and nothing else to
-         * get on with, so blocking there costs only that session.
-         */
-        fcntl(sv[0], F_SETFL, O_NONBLOCK);
-
-        pid_t pid = fork();
-        if (pid < 0) {
-            perror("fork");
-            close(cfd);
-            close(sv[0]);
-            close(sv[1]);
-            continue;
-        }
-
-        if (pid == 0) {
-            /* ---- child: replace this process with the session binary ----
-             * cfd and sv[1] stay open across exec (no CLOEXEC), so we hand the
-             * session both by passing their fd numbers as arguments. exec gives
-             * a clean image: none of the parent's threads/locks remain. */
-            close(lfd);            /* the child never accepts   */
-            close(sv[0]);          /* the parent's admin end     */
-
-            char client_buf[16], admin_buf[16];
-            snprintf(client_buf, sizeof client_buf, "%d", cfd);
-            snprintf(admin_buf, sizeof admin_buf, "%d", sv[1]);
-            execl(g_session_bin, "session", client_buf, admin_buf, (char *)NULL);
-
-            fprintf(stderr, "tetrisd: exec %s: %s\n",
-                    g_session_bin, strerror(errno));
-            _exit(1);
-        }
-
-        /* ---- parent: keep listening ---- */
-        close(cfd);                /* the child owns the client socket now  */
-        close(sv[1]);              /* the child owns its admin end now       */
-
-        /* Register the new session with the admin thread. */
-        NewSession ns = { .pid = pid, .fd = sv[0] };
-        if (write(g_notify[1], &ns, sizeof ns) != (ssize_t)sizeof ns) {
-            perror("notify admin");
-            close(sv[0]);          /* admin will never learn of it -> drop  */
-        }
-    }
-
-    close(lfd);
+  int lfd = make_listen_socket(g_port);
+  if (lfd < 0) {
+    /* Nothing will ever be accepted, so do not leave the rest of the
+     * daemon waiting on a listener that cannot work. */
+    request_stop();
     return NULL;
+  }
+
+  struct pollfd p[2];
+  p[0].fd = g_quit[0];
+  p[0].events = POLLIN;
+  p[1].fd = lfd;
+  p[1].events = POLLIN;
+
+  while (true) {
+    p[0].revents = p[1].revents = 0;
+
+    if (poll(p, 2, -1) < 0) {
+      if (errno == EINTR)
+        continue; /* interrupted by a signal */
+      perror("poll");
+      break;
+    }
+
+    if (p[0].revents & POLLIN)
+      break; /* checked first: quit wins */
+
+    if (!(p[1].revents & POLLIN))
+      continue;
+
+    int cfd = accept(lfd, NULL, NULL);
+
+    if (cfd < 0) {
+      if (errno == EINTR)
+        continue; /* interrupted by a signal */
+      if (errno == EAGAIN || errno == EWOULDBLOCK)
+        continue; /* client left between poll and accept */
+      perror("accept");
+      break;
+    }
+
+    /* Admin <-> session IPC channel, created BEFORE fork so both the
+     * parent (admin end) and child (session end) inherit it. Pre-connected
+     * UNIX-domain pair.
+     *
+     * SOCK_STREAM, not SOCK_DGRAM: the admin thread learns that a session
+     * died only from this fd, and on macOS a datagram socketpair never
+     * wakes a blocked poll() when its peer closes. Message boundaries come
+     * from adminmsg_read/adminmsg_write instead. See adminmsg.h. */
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
+      perror("socketpair");
+      close(cfd);
+      continue;
+    }
+
+    /*
+     * The admin's end is non-blocking; the session's end (sv[1]) stays
+     * blocking.
+     *
+     * Asymmetric because the two sides have different exposure. The admin
+     * writes to every session in the daemon, so one client that stops
+     * reading would fill its socketpair and block the single thread that
+     * routes for every room. A session has one peer and nothing else to
+     * get on with, so blocking there costs only that session.
+     */
+    fcntl(sv[0], F_SETFL, O_NONBLOCK);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+      perror("fork");
+      close(cfd);
+      close(sv[0]);
+      close(sv[1]);
+      continue;
+    }
+
+    if (pid == 0) {
+      /* ---- child: replace this process with the session binary ----
+       * cfd and sv[1] stay open across exec (no CLOEXEC), so we hand the
+       * session both by passing their fd numbers as arguments. exec gives
+       * a clean image: none of the parent's threads/locks remain. */
+      close(lfd);   /* the child never accepts   */
+      close(sv[0]); /* the parent's admin end     */
+
+      char client_buf[16], admin_buf[16];
+      snprintf(client_buf, sizeof client_buf, "%d", cfd);
+      snprintf(admin_buf, sizeof admin_buf, "%d", sv[1]);
+      execl(g_session_bin, "session", client_buf, admin_buf, (char *)NULL);
+
+      fprintf(stderr, "tetrisd: exec %s: %s\n", g_session_bin, strerror(errno));
+      _exit(1);
+    }
+
+    /* ---- parent: keep listening ---- */
+    close(cfd);   /* the child owns the client socket now  */
+    close(sv[1]); /* the child owns its admin end now       */
+
+    /* Register the new session with the admin thread. */
+    NewSession ns = {.pid = pid, .fd = sv[0]};
+    if (write(g_notify[1], &ns, sizeof ns) != (ssize_t)sizeof ns) {
+      perror("notify admin");
+      close(sv[0]); /* admin will never learn of it -> drop  */
+    }
+  }
+
+  close(lfd);
+  return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -319,9 +335,10 @@ static void *listener_thread(void *arg) {
 
 /* Index of a session fd in the poll set, or -1. */
 static int session_index(int fd) {
-    for (int i = ADMIN_FIXED_FDS; i < g_nfds; i++)
-        if (g_fds[i].fd == fd) return i;
-    return -1;
+  for (int i = ADMIN_FIXED_FDS; i < g_nfds; i++)
+    if (g_fds[i].fd == fd)
+      return i;
+  return -1;
 }
 
 /*
@@ -332,42 +349,42 @@ static int session_index(int fd) {
  * so cannot be handled inside that loop.
  */
 static void drop_session(int i) {
-    client_close(g_fds[i].fd);     /* leave room, reassign owner, notify */
-    close(g_fds[i].fd);
-    reap_bounded(g_pids[i], REAP_TIMEOUT_MS);
+  client_close(g_fds[i].fd); /* leave room, reassign owner, notify */
+  close(g_fds[i].fd);
+  reap_bounded(g_pids[i], REAP_TIMEOUT_MS);
 
-    g_fds[i]  = g_fds[g_nfds - 1];  /* compact the arrays */
-    g_pids[i] = g_pids[g_nfds - 1];
-    g_nfds--;
+  g_fds[i] = g_fds[g_nfds - 1]; /* compact the arrays */
+  g_pids[i] = g_pids[g_nfds - 1];
+  g_nfds--;
 }
 
 /* One control request: answer it, then carry out whatever it asked for. */
 static void handle_ctl(const CtlReq *req) {
-    int kick_fd = -1;
+  int kick_fd = -1;
 
-    switch (ctl_dispatch(req, &kick_fd)) {
-        case CTL_AFTER_SHUTDOWN:
-            /* The reply is already on the wire. Waking the accepting threads
-             * is all that is left; main sequences the rest. */
-            request_stop();
-            break;
+  switch (ctl_dispatch(req, &kick_fd)) {
+  case CTL_AFTER_SHUTDOWN:
+    /* The reply is already on the wire. Waking the accepting threads
+     * is all that is left; main sequences the rest. */
+    request_stop();
+    break;
 
-        case CTL_AFTER_KICK: {
-            int i = session_index(kick_fd);
-            if (i >= 0) {
-                /* The victim has already been told (a 403 on its admin
-                 * socket). SIGTERM covers the case where it is wedged and
-                 * would never notice the socket closing. */
-                kill(g_pids[i], SIGTERM);
-                drop_session(i);
-            }
-            break;
-        }
-
-        case CTL_AFTER_NONE:
-        default:
-            break;
+  case CTL_AFTER_KICK: {
+    int i = session_index(kick_fd);
+    if (i >= 0) {
+      /* The victim has already been told (a 403 on its admin
+       * socket). SIGTERM covers the case where it is wedged and
+       * would never notice the socket closing. */
+      kill(g_pids[i], SIGTERM);
+      drop_session(i);
     }
+    break;
+  }
+
+  case CTL_AFTER_NONE:
+  default:
+    break;
+  }
 }
 
 /*
@@ -379,28 +396,28 @@ static void handle_ctl(const CtlReq *req) {
  * same loop.
  */
 static void admin_teardown(void) {
-    /* Sessions the listener forked in its last moments, which never made it
-     * into the poll set. Without this they would be orphaned with an open fd. */
-    NewSession ns;
-    while (read(g_notify[0], &ns, sizeof ns) == (ssize_t)sizeof ns) {
-        close(ns.fd);
-        kill(ns.pid, SIGTERM);
-        reap_bounded(ns.pid, REAP_TIMEOUT_MS);
-    }
+  /* Sessions the listener forked in its last moments, which never made it
+   * into the poll set. Without this they would be orphaned with an open fd. */
+  NewSession ns;
+  while (read(g_notify[0], &ns, sizeof ns) == (ssize_t)sizeof ns) {
+    close(ns.fd);
+    kill(ns.pid, SIGTERM);
+    reap_bounded(ns.pid, REAP_TIMEOUT_MS);
+  }
 
-    /* Control requests that arrived alongside the shutdown. Their clients are
-     * waiting on a reply that is no longer coming; closing is the honest
-     * answer, and it is what tetrisctl reports as "no reply from tetrisd". */
-    CtlReq cr;
-    while (read(g_ctl_notify[0], &cr, sizeof cr) == (ssize_t)sizeof cr)
-        close(cr.fd);
+  /* Control requests that arrived alongside the shutdown. Their clients are
+   * waiting on a reply that is no longer coming; closing is the honest
+   * answer, and it is what tetrisctl reports as "no reply from tetrisd". */
+  CtlReq cr;
+  while (read(g_ctl_notify[0], &cr, sizeof cr) == (ssize_t)sizeof cr)
+    close(cr.fd);
 
-    for (int i = g_nfds - 1; i >= ADMIN_FIXED_FDS; i--) {
-        close(g_fds[i].fd);                   /* the session sees EOF */
-        kill(g_pids[i], SIGTERM);
-        reap_bounded(g_pids[i], REAP_TIMEOUT_MS);
-        g_nfds--;
-    }
+  for (int i = g_nfds - 1; i >= ADMIN_FIXED_FDS; i--) {
+    close(g_fds[i].fd); /* the session sees EOF */
+    kill(g_pids[i], SIGTERM);
+    reap_bounded(g_pids[i], REAP_TIMEOUT_MS);
+    g_nfds--;
+  }
 }
 
 /*
@@ -409,86 +426,91 @@ static void admin_teardown(void) {
  * pipes) with one poll() - single thread, no locks on the room table.
  */
 static void *admin_thread(void *arg) {
-    (void)arg;
+  (void)arg;
 
-    g_fds[0].fd = g_notify[0];      g_fds[0].events = POLLIN;
-    g_fds[1].fd = g_ctl_notify[0];  g_fds[1].events = POLLIN;
-    g_fds[2].fd = g_admin_quit[0];  g_fds[2].events = POLLIN;
-    g_nfds = ADMIN_FIXED_FDS;
+  g_fds[0].fd = g_notify[0];
+  g_fds[0].events = POLLIN;
+  g_fds[1].fd = g_ctl_notify[0];
+  g_fds[1].events = POLLIN;
+  g_fds[2].fd = g_admin_quit[0];
+  g_fds[2].events = POLLIN;
+  g_nfds = ADMIN_FIXED_FDS;
 
-    for (;;) {
-        if (poll(g_fds, g_nfds, -1) < 0) {
-            if (errno == EINTR) continue;
-            perror("poll");
-            break;
-        }
-
-        /* (0) teardown, before anything else: once main says the accepting
-         * threads are joined, there is nothing left worth servicing. */
-        if (g_fds[2].revents & POLLIN)
-            break;
-
-        /* (1) new session registrations from the listener */
-        if (g_fds[0].revents & POLLIN) {
-            NewSession ns;
-            while (read(g_notify[0], &ns, sizeof ns) == (ssize_t)sizeof ns) {
-                if (g_nfds <= ADMIN_FIXED_FDS + MAX_SESSIONS - 1) {
-                    g_fds[g_nfds].fd      = ns.fd;
-                    g_fds[g_nfds].events  = POLLIN;
-                    g_fds[g_nfds].revents = 0;
-                    g_pids[g_nfds]        = ns.pid;
-                    g_nfds++;
-                    client_add(ns.fd, ns.pid);   /* register with the room module */
-                } else {
-                    close(ns.fd);   /* table full: drop (TODO: reject client) */
-                }
-            }
-        }
-
-        /* (2) admin commands from the control plane */
-        if (g_fds[1].revents & POLLIN) {
-            CtlReq cr;
-            while (read(g_ctl_notify[0], &cr, sizeof cr) == (ssize_t)sizeof cr)
-                handle_ctl(&cr);
-        }
-
-        /* (3) messages / hangups from sessions */
-        for (int i = ADMIN_FIXED_FDS; i < g_nfds; i++) {
-            if (!(g_fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
-                continue;
-
-            AdminMsg msg;
-            int r = adminmsg_read(g_fds[i].fd, &msg);
-
-            if (r == 1) {
-                client_handle(g_fds[i].fd, &msg);   /* route the room command */
-                continue;
-            }
-
-            /* r == 0 (session exited) or error -> drop this session */
-            drop_session(i);
-            i--;                          /* re-check the slot we moved in */
-        }
-
-        /*
-         * (4) sessions that stopped draining their socketpair.
-         *
-         * room.c writes to these fds from inside its broadcasts and cannot
-         * close them - this thread owns the poll set - so it records them and
-         * we do it here, after the scan loop, where compacting g_fds is safe.
-         *
-         * Dropped rather than retried: the admin's ends are non-blocking so
-         * that one stuck client cannot stall routing for every room, and a
-         * peer that has let its buffer fill is not slow, it is gone.
-         */
-        for (int fd = client_take_wedged(); fd >= 0; fd = client_take_wedged()) {
-            int i = session_index(fd);
-            if (i >= 0) drop_session(i);
-        }
+  for (;;) {
+    if (poll(g_fds, g_nfds, -1) < 0) {
+      if (errno == EINTR)
+        continue;
+      perror("poll");
+      break;
     }
 
-    admin_teardown();
-    return NULL;
+    /* (0) teardown, before anything else: once main says the accepting
+     * threads are joined, there is nothing left worth servicing. */
+    if (g_fds[2].revents & POLLIN)
+      break;
+
+    /* (1) new session registrations from the listener */
+    if (g_fds[0].revents & POLLIN) {
+      NewSession ns;
+      while (read(g_notify[0], &ns, sizeof ns) == (ssize_t)sizeof ns) {
+        if (g_nfds <= ADMIN_FIXED_FDS + MAX_SESSIONS - 1) {
+          g_fds[g_nfds].fd = ns.fd;
+          g_fds[g_nfds].events = POLLIN;
+          g_fds[g_nfds].revents = 0;
+          g_pids[g_nfds] = ns.pid;
+          g_nfds++;
+          client_add(ns.fd, ns.pid); /* register with the room module */
+        } else {
+          close(ns.fd); /* table full: drop (TODO: reject client) */
+        }
+      }
+    }
+
+    /* (2) admin commands from the control plane */
+    if (g_fds[1].revents & POLLIN) {
+      CtlReq cr;
+      while (read(g_ctl_notify[0], &cr, sizeof cr) == (ssize_t)sizeof cr)
+        handle_ctl(&cr);
+    }
+
+    /* (3) messages / hangups from sessions */
+    for (int i = ADMIN_FIXED_FDS; i < g_nfds; i++) {
+      if (!(g_fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
+        continue;
+
+      AdminMsg msg;
+      int r = adminmsg_read(g_fds[i].fd, &msg);
+
+      if (r == 1) {
+        client_handle(g_fds[i].fd, &msg); /* route the room command */
+        continue;
+      }
+
+      /* r == 0 (session exited) or error -> drop this session */
+      drop_session(i);
+      i--; /* re-check the slot we moved in */
+    }
+
+    /*
+     * (4) sessions that stopped draining their socketpair.
+     *
+     * room.c writes to these fds from inside its broadcasts and cannot
+     * close them - this thread owns the poll set - so it records them and
+     * we do it here, after the scan loop, where compacting g_fds is safe.
+     *
+     * Dropped rather than retried: the admin's ends are non-blocking so
+     * that one stuck client cannot stall routing for every room, and a
+     * peer that has let its buffer fill is not slow, it is gone.
+     */
+    for (int fd = client_take_wedged(); fd >= 0; fd = client_take_wedged()) {
+      int i = session_index(fd);
+      if (i >= 0)
+        drop_session(i);
+    }
+  }
+
+  admin_teardown();
+  return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -499,7 +521,7 @@ static void *admin_thread(void *arg) {
  * Work out where tetriSH is installed, and make every later path absolute.
  *
  * Order of preference:
- *   1. $TETRISD_ROOT, if the caller set it - an explicit override always wins.
+ *   1. $TETRISH_ROOT, if the caller set it - an explicit override always wins.
  *   2. The directory above our own executable. We live at <root>/bin/tetrisd,
  *      so /proc/self/exe gives the answer no matter what the cwd is. This is
  *      what makes `dspawn tetrisd` work without the caller knowing anything.
@@ -509,98 +531,115 @@ static void *admin_thread(void *arg) {
  * inherits it and resolves auth/private_key.pem the same way (see session.c).
  */
 static void resolve_root(void) {
-    /* Sized below PATH_MAX so appending "/bin/session" cannot truncate. */
-    char root[PATH_MAX - 32];
-    const char *env = getenv("TETRISD_ROOT");
+  /* Sized below PATH_MAX so appending "/bin/session" cannot truncate. */
+  char root[PATH_MAX - 32];
+  const char *env = getenv("TETRISH_ROOT");
 
-    if (env != NULL && env[0] != '\0') {
-        snprintf(root, sizeof root, "%s", env);
+  if (env != NULL && env[0] != '\0') {
+    snprintf(root, sizeof root, "%s", env);
+  } else {
+    char exe[PATH_MAX - 32];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n > 0) {
+      exe[n] = '\0';
+      /* strip "/tetrisd", then strip "/bin" */
+      char *slash = strrchr(exe, '/');
+      if (slash)
+        *slash = '\0';
+      slash = strrchr(exe, '/');
+      if (slash)
+        *slash = '\0';
+      snprintf(root, sizeof root, "%s", exe[0] ? exe : "/");
     } else {
-        char exe[PATH_MAX - 32];
-        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-        if (n > 0) {
-            exe[n] = '\0';
-            /* strip "/tetrisd", then strip "/bin" */
-            char *slash = strrchr(exe, '/');
-            if (slash) *slash = '\0';
-            slash = strrchr(exe, '/');
-            if (slash) *slash = '\0';
-            snprintf(root, sizeof root, "%s", exe[0] ? exe : "/");
-        } else {
-            snprintf(root, sizeof root, ".");
-        }
-        /* Children need it too, and only we know what we worked out. */
-        setenv("TETRISD_ROOT", root, 1);
+      snprintf(root, sizeof root, ".");
     }
+    /* Children need it too, and only we know what we worked out. */
+    setenv("TETRISH_ROOT", root, 1);
+  }
 
-    snprintf(g_session_bin, sizeof g_session_bin, "%s/bin/session", root);
+  snprintf(g_session_bin, sizeof g_session_bin, "%s/bin/session", root);
 }
 
 int main(void) {
-    /* Writing to a socket whose peer already died must not kill us. */
-    signal(SIGPIPE, SIG_IGN);
+  /* Writing to a socket whose peer already died must not kill us. */
+  signal(SIGPIPE, SIG_IGN);
 
-    resolve_root();
+  resolve_root();
 
-    if (pipe(g_notify) < 0 || pipe(g_ctl_notify) < 0 ||
-        pipe(g_quit) < 0 || pipe(g_admin_quit) < 0) {
-        perror("pipe");
-        return 1;
-    }
-    /* Non-blocking read ends so the admin can drain all pending registrations
-     * and commands without the final read() blocking. The quit pipes are read
-     * only by poll(), never by read(), so their mode does not matter - but the
-     * write end of g_quit is set non-blocking so a signal handler firing
-     * repeatedly can never block inside write(). */
-    fcntl(g_notify[0], F_SETFL, O_NONBLOCK);
-    fcntl(g_ctl_notify[0], F_SETFL, O_NONBLOCK);
-    fcntl(g_quit[1], F_SETFL, O_NONBLOCK);
+  /* After resolve_root() for the same reason as the logger below: the rc
+   * file is looked up under TETRISH_ROOT, which that call is what sets. */
+  if (rc_get_int("listen_port", 1, 65535, &g_port) != RC_VALUE_FOUND) {
+    fprintf(stderr, "tetrisd: %s: bad listen_port\n", RC_PATH);
+    return 1;
+  }
 
-    /* Same teardown for `tetrisctl shutdown`, `kill -TERM` and Ctrl-C. */
-    if (install(SIGTERM, on_terminate) < 0 || install(SIGINT, on_terminate) < 0)
-        return 1;
+  /* After resolve_root(), never before: that call is what puts TETRISH_ROOT
+   * in the environment, and the socket path hangs off it. atexit rather than
+   * a close at the end of main, so the error returns below still hand over
+   * this process's drop count. */
+  (void)log_open_configured();
+  atexit(log_close);
+  log_send(LOG_INFO, "tetrisd init");
 
-    char sock_path[PATH_MAX];
-    ctl_socket_path(sock_path, sizeof sock_path);
+  if (pipe(g_notify) < 0 || pipe(g_ctl_notify) < 0 || pipe(g_quit) < 0 ||
+      pipe(g_admin_quit) < 0) {
+    perror("pipe");
+    return 1;
+  }
+  /* Non-blocking read ends so the admin can drain all pending registrations
+   * and commands without the final read() blocking. The quit pipes are read
+   * only by poll(), never by read(), so their mode does not matter - but the
+   * write end of g_quit is set non-blocking so a signal handler firing
+   * repeatedly can never block inside write(). */
+  fcntl(g_notify[0], F_SETFL, O_NONBLOCK);
+  fcntl(g_ctl_notify[0], F_SETFL, O_NONBLOCK);
+  fcntl(g_quit[1], F_SETFL, O_NONBLOCK);
 
-    if (ctl_open(sock_path, g_quit[0], g_quit[1], g_ctl_notify[1]) < 0)
-        return 1;
+  /* Same teardown for `tetrisctl shutdown`, `kill -TERM` and Ctrl-C. */
+  if (install(SIGTERM, on_terminate) < 0 || install(SIGINT, on_terminate) < 0)
+    return 1;
 
-    pthread_t listener, admin, ctl;
-    int rc;
+  char sock_path[PATH_MAX];
+  ctl_socket_path(sock_path, sizeof sock_path);
 
-    rc = pthread_create(&admin, NULL, admin_thread, NULL);
-    if (rc != 0) {
-        fprintf(stderr, "pthread_create admin: %s\n", strerror(rc));
-        return 1;
-    }
+  if (ctl_open(sock_path, g_quit[0], g_quit[1], g_ctl_notify[1]) < 0)
+    return 1;
 
-    rc = pthread_create(&listener, NULL, listener_thread, NULL);
-    if (rc != 0) {
-        fprintf(stderr, "pthread_create listener: %s\n", strerror(rc));
-        return 1;
-    }
+  pthread_t listener, admin, ctl;
+  int rc;
 
-    rc = pthread_create(&ctl, NULL, ctl_thread, NULL);
-    if (rc != 0) {
-        fprintf(stderr, "pthread_create ctl: %s\n", strerror(rc));
-        return 1;
-    }
+  rc = pthread_create(&admin, NULL, admin_thread, NULL);
+  if (rc != 0) {
+    fprintf(stderr, "pthread_create admin: %s\n", strerror(rc));
+    return 1;
+  }
 
-    /*
-     * Shutdown is sequenced here, and the order is the correctness argument.
-     *
-     * Both accepting threads are joined first, so by the time admin is told to
-     * tear down, nothing can fork a session or accept a command underneath it.
-     * The room table is then provably stable while it is being dismantled.
-     */
-    pthread_join(listener, NULL);
-    pthread_join(ctl, NULL);
+  rc = pthread_create(&listener, NULL, listener_thread, NULL);
+  if (rc != 0) {
+    fprintf(stderr, "pthread_create listener: %s\n", strerror(rc));
+    return 1;
+  }
 
-    const char b = 'x';
-    if (write(g_admin_quit[1], &b, 1) < 0)
-        perror("tetrisd: admin quit pipe");
+  rc = pthread_create(&ctl, NULL, ctl_thread, NULL);
+  if (rc != 0) {
+    fprintf(stderr, "pthread_create ctl: %s\n", strerror(rc));
+    return 1;
+  }
 
-    pthread_join(admin, NULL);
-    return 0;
+  /*
+   * Shutdown is sequenced here, and the order is the correctness argument.
+   *
+   * Both accepting threads are joined first, so by the time admin is told to
+   * tear down, nothing can fork a session or accept a command underneath it.
+   * The room table is then provably stable while it is being dismantled.
+   */
+  pthread_join(listener, NULL);
+  pthread_join(ctl, NULL);
+
+  const char b = 'x';
+  if (write(g_admin_quit[1], &b, 1) < 0)
+    perror("tetrisd: admin quit pipe");
+
+  pthread_join(admin, NULL);
+  return 0;
 }

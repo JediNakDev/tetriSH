@@ -1,7 +1,9 @@
-#include "tetrish/lib/rc_parser.h"
-#include "tetrish/shell.h"
+#include "lib/rc_parser.h"
+#include "shell.h"
 
-static int run_builtin(char **cmd) {
+#include <ctype.h>
+
+static shell_status_t run_builtin(char **cmd) {
   for (int i = 0; i < num_builtin_functions(); i++) {
     if (strcmp(cmd[0], builtin_commands[i]) == 0)
       return (*builtin_command_func[i])(cmd);
@@ -34,10 +36,10 @@ static void execute_command_line(char *line) {
   char *args[MAX_ARGS];
   int n = 0;
 
-  char *token = strtok(line, " \t\r\n");
+  char *token = strtok(line, SHELL_DELIMS);
   while (token != NULL && n < MAX_ARGS - 1) {
     args[n++] = token;
-    token = strtok(NULL, " \t\r\n");
+    token = strtok(NULL, SHELL_DELIMS);
   }
   args[n] = NULL;
 
@@ -64,7 +66,7 @@ static void process_rc_file(const char *shell_dir) {
     const char *value = NULL;
     rc_line_type_t type = classify_rc_line(line, &value);
 
-    if (type == RC_LINE_EMPTY) {
+    if (type == RC_LINE_EMPTY || type == RC_LINE_DIRECTIVE) {
       continue;
     } else if (type == RC_LINE_PATH) {
       if (setenv("PATH", value, 1) != 0)
@@ -86,20 +88,8 @@ int main(void) {
     return 1;
   }
 
-  /*
-   * Publish the project root to everything the shell launches.
-   *
-   * tetrisd already resolves paths from TETRISD_ROOT and re-exports it, so its
-   * forked sessions agree with it for free. tetrisctl is not a child of
-   * tetrisd but a sibling launched from here, so inheritance down the fork
-   * tree never reaches it - without this, the two ends of the control plane
-   * compute the socket path from different working directories and never meet.
-   *
-   * Set here rather than in each binary because the shell is the one process
-   * that reliably starts in the project root (bin/dspawn chdir()s to /).
-   */
-  if (setenv("TETRISD_ROOT", shell_dir, 1) != 0)
-    perror("setenv TETRISD_ROOT");
+  if (setenv("TETRISH_ROOT", shell_dir, 1) != 0)
+    perror("setenv TETRISH_ROOT");
 
   process_rc_file(shell_dir);
 
@@ -107,12 +97,17 @@ int main(void) {
     cmd[0] = NULL;
 
     type_prompt();
-    read_command(cmd);
+
+    // Ctrl-D at the prompt ends the session, the same as `exit`.
+    if (read_command(cmd) == SHELL_EOF) {
+      printf("\n");
+      break;
+    }
 
     if (cmd[0] == NULL)
       continue;
 
-    int builtin_result = run_builtin(cmd);
+    shell_status_t builtin_result = run_builtin(cmd);
     if (builtin_result == SHELL_INVALID_CMD)
       run_system_program(cmd);
 

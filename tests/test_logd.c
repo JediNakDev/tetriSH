@@ -65,7 +65,10 @@ static int wait_for_count(const char *needle, int want)
     char buf[8192];
     int seen = 0;
 
-    for (int i = 0; i < 200; i++) {
+    /* 5s, not 2: one check waits on a summary the daemon emits from its own
+     * clock rather than on a record it already has in hand. Only the failure
+     * path pays this - a match returns as soon as it is there. */
+    for (int i = 0; i < 500; i++) {
         if (slurp(LOG_PATH, buf, sizeof(buf)) == 0) {
             seen = 0;
             for (const char *p = buf; (p = strstr(p, needle)) != NULL; p++)
@@ -92,9 +95,9 @@ static int slurp(const char *path, char *buf, size_t cap)
     return 0;
 }
 
-/* Start the daemon with the given extra argument pair (may be NULL) and wait
- * until its socket is bound. Returns the child pid, or -1. */
-static pid_t start_logd(const char *extra_flag, const char *extra_value)
+/* Start the daemon with extra arguments (a NULL-terminated array, or NULL for
+ * none) and wait until its socket is bound. Returns the child pid, or -1. */
+static pid_t start_logd(const char *const *extra)
 {
     unlink(SOCK_PATH);
     unlink(LOG_PATH);
@@ -103,17 +106,17 @@ static pid_t start_logd(const char *extra_flag, const char *extra_value)
     if (pid < 0)
         return -1;
     if (pid == 0) {
-        char *argv[10];
+        char *argv[16];
         int i = 0;
         argv[i++] = (char *)LOGD_BIN;
         argv[i++] = (char *)"-s";
         argv[i++] = (char *)SOCK_PATH;
         argv[i++] = (char *)"-f";
         argv[i++] = (char *)LOG_PATH;
-        if (extra_flag != NULL) {
-            argv[i++] = (char *)extra_flag;
-            if (extra_value != NULL)
-                argv[i++] = (char *)extra_value;
+        for (int j = 0; extra != NULL && extra[j] != NULL; j++) {
+            if (i >= (int)(sizeof(argv) / sizeof(argv[0])) - 1)
+                _exit(126); /* caller passed more flags than argv holds */
+            argv[i++] = (char *)extra[j];
         }
         argv[i] = NULL;
         execv(LOGD_BIN, argv);
@@ -166,7 +169,7 @@ static int send_raw(const void *data, size_t len)
 /* Records of every level arrive, in order, formatted with the sender's pid. */
 static int test_basic_delivery(void)
 {
-    pid_t pid = start_logd(NULL, NULL);
+    pid_t pid = start_logd(NULL);
     CHECK(pid > 0, "daemon did not start");
 
     CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
@@ -203,7 +206,7 @@ static int test_basic_delivery(void)
 /* -l warn keeps WARN/ERROR and discards INFO/DEBUG. */
 static int test_level_filter(void)
 {
-    pid_t pid = start_logd("-l", "warn");
+    pid_t pid = start_logd((const char *[]){"-l", "warn", NULL});
     CHECK(pid > 0, "daemon did not start");
 
     CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
@@ -231,7 +234,7 @@ static int test_level_filter(void)
  * characters that would otherwise forge log lines. */
 static int test_malformed_and_injection(void)
 {
-    pid_t pid = start_logd(NULL, NULL);
+    pid_t pid = start_logd(NULL);
     CHECK(pid > 0, "daemon did not start");
 
     /* Too short, and too long. */
@@ -262,8 +265,15 @@ static int test_malformed_and_injection(void)
      * that is exactly what sanitising the newline buys. */
     CHECK(strstr(buf, "\n[2000-01-01 00:00:00]") == NULL,
           "sender forged a whole log line");
-    CHECK(strstr(buf, "malformed=2") != NULL, "malformed count wrong");
+    /* Three: the two wrong-sized datagrams, plus the hostile record, whose
+     * 0x41414141 drop claim is rejected as implausible instead of being added
+     * to the counter an operator reads. */
+    CHECK(strstr(buf, "malformed=3") != NULL, "malformed count wrong");
     CHECK(strstr(buf, "truncated=1") != NULL, "truncated count wrong");
+    /* Anchored on the preceding field: a bare "dropped=0" would also match
+     * inside "db_dropped=0" and pass no matter what the real counter says. */
+    CHECK(strstr(buf, "truncated=1 dropped=0") != NULL,
+          "forged drop claim was believed");
     return 0;
 }
 
@@ -271,7 +281,7 @@ static int test_malformed_and_injection(void)
  * file, which is how rotation works. */
 static int test_rotation(void)
 {
-    pid_t pid = start_logd(NULL, NULL);
+    pid_t pid = start_logd(NULL);
     CHECK(pid > 0, "daemon did not start");
 
     CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
@@ -309,7 +319,7 @@ static int test_sender_survives_restart(void)
     CHECK(log_send(LOG_INFO, "into the void") == -1, "send should have failed");
     CHECK(log_dropped() >= 1, "drop not counted");
 
-    pid_t pid = start_logd(NULL, NULL);
+    pid_t pid = start_logd(NULL);
     CHECK(pid > 0, "daemon did not start");
 
     /* Same sender, no re-open: the transparent reconnect must pick up the
@@ -320,7 +330,7 @@ static int test_sender_survives_restart(void)
 
     /* Daemon restarted: its socket is a new inode, so the sender's connected
      * fd is stale and must be replaced under the hood. */
-    pid = start_logd(NULL, NULL);
+    pid = start_logd(NULL);
     CHECK(pid > 0, "daemon did not restart");
     CHECK(log_send(LOG_WARN, "second-run") == 0, "send after daemon restart");
     CHECK(wait_for_count("second-run", 1) >= 1, "record lost after restart");
@@ -337,7 +347,7 @@ static int test_sender_survives_restart(void)
  * records may be dropped, but the call always returns. */
 static int test_burst_never_blocks(void)
 {
-    pid_t pid = start_logd(NULL, NULL);
+    pid_t pid = start_logd(NULL);
     CHECK(pid > 0, "daemon did not start");
 
     CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
@@ -356,6 +366,126 @@ static int test_burst_never_blocks(void)
     char buf[8192];
     CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
     CHECK(strstr(buf, "burst ") != NULL, "no burst record survived");
+    return 0;
+}
+
+/* Drops must reach the daemon and surface on their own, on a timer: an
+ * operator learns the channel is losing records without asking anything.
+ *
+ * -t 1 makes a window a second rather than the default thirty. -l warn is what
+ * keeps the assertions readable: the flood is sent at INFO, so the ~1000
+ * records the kernel did accept are filtered instead of written, leaving a
+ * short file - and proving on the way that a record discarded by the level
+ * filter still hands over the drop count it was carrying.
+ *
+ * SIGSTOP fills the receive queue for certain. Nothing else in this test asks
+ * the daemon for anything: the summary appears because its clock said so. */
+static int test_drop_summary(void)
+{
+    pid_t pid = start_logd((const char *[]){"-t", "1", "-l", "warn", NULL});
+    CHECK(pid > 0, "daemon did not start");
+
+    CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
+    /* Settle first: earlier tests in this process left drops outstanding, and
+     * one delivered record hands all of them over. Everything counted after
+     * this line was lost by this test. */
+    CHECK(log_send(LOG_WARN, "summary-test-start") == 0, "settling send failed");
+    CHECK(wait_for_count("summary-test-start", 1) >= 1, "settling record lost");
+    unsigned long before = log_dropped();
+
+    CHECK(kill(pid, SIGSTOP) == 0, "SIGSTOP failed");
+    for (int i = 0; i < 20000; i++)
+        log_send(LOG_INFO, "flood %d", i);
+    CHECK(log_dropped() > before, "queue never filled, no drops to summarise");
+    CHECK(kill(pid, SIGCONT) == 0, "SIGCONT failed");
+
+    /* One record has to get through to carry the report, which cannot happen
+     * until the daemon has worked the backlog down far enough to free queue
+     * space. Retry until it does; each failure is itself a drop, and lands in
+     * the same report. */
+    int sent = -1;
+    for (int i = 0; i < 300 && (sent = log_send(LOG_WARN, "after-flood")) != 0; i++)
+        nap(10);
+    CHECK(sent == 0, "sender never got a record through after the flood");
+    unsigned long lost = log_dropped() - before;
+
+    CHECK(wait_for_count("records in last", 1) >= 1, "no summary line emitted");
+    log_close();
+    CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
+
+    char buf[8192];
+    CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
+    /* Anchored on the record prefix the daemon writes ("pid=123: "), so this
+     * cannot match the dropped= field of the shutdown banner. */
+    const char *line = strstr(buf, ": dropped ");
+    CHECK(line != NULL, "summary line missing its count");
+    CHECK(strstr(line, " records in last ") != NULL, "summary line malformed");
+    /* The window is the configured one, give or take the tick the daemon was
+     * mid-drain for. */
+    CHECK(strstr(line, "in last 1s") != NULL || strstr(line, "in last 2s") != NULL,
+          "summary window is not the one configured");
+
+    /* The daemon's total must agree with what the sender says it lost. */
+    char expect[64];
+    snprintf(expect, sizeof(expect), " dropped=%lu ", lost);
+    CHECK(strstr(buf, expect) != NULL, "daemon total disagrees with sender");
+    return 0;
+}
+
+/* tetrisd dying - crashing, or being restarted between rounds - must be a
+ * non-event for the logger. Two throwaway senders stand in for two runs of
+ * tetrisd: the first is killed outright while holding the socket, the second
+ * starts fresh afterwards and must be served by the same untouched daemon. */
+static int test_survives_peer_restart(void)
+{
+    pid_t pid = start_logd(NULL);
+    CHECK(pid > 0, "daemon did not start");
+
+    /* Round 1: a peer that is SIGKILLed mid-life, the worst case - no
+     * log_close, no exit handler, its socket torn down by the kernel. */
+    pid_t peer = fork();
+    CHECK(peer >= 0, "fork failed");
+    if (peer == 0) {
+        log_open(SOCK_PATH);
+        log_send(LOG_INFO, "peer-run-one");
+        for (;;)
+            nap(50); /* hold the socket open until killed */
+    }
+    CHECK(wait_for_count("peer-run-one", 1) >= 1, "first peer record missing");
+    CHECK(kill(peer, SIGKILL) == 0, "SIGKILL failed");
+    CHECK(waitpid(peer, NULL, 0) == peer, "waitpid failed");
+
+    /* The daemon has no peer at all now. It must still be running: a logger
+     * that exits with its producer takes the crash diagnostics with it. */
+    nap(100);
+    int status = 0;
+    CHECK(waitpid(pid, &status, WNOHANG) == 0, "daemon died with its peer");
+
+    /* Round 2: the restarted tetrisd. A new process, a new connection, the
+     * same socket file - which is the whole reason the channel is
+     * connectionless datagrams and not a stream the daemon has to re-accept. */
+    peer = fork();
+    CHECK(peer >= 0, "fork failed");
+    if (peer == 0) {
+        int ok = log_open(SOCK_PATH) == 0 && log_send(LOG_INFO, "peer-run-two") == 0;
+        log_close();
+        _exit(ok ? 0 : 1);
+    }
+    CHECK(waitpid(peer, &status, 0) == peer, "waitpid failed");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "second peer failed to send");
+    CHECK(wait_for_count("peer-run-two", 1) >= 1, "second peer record missing");
+
+    CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
+
+    char buf[8192];
+    CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
+    CHECK(strstr(buf, "peer-run-one") != NULL, "pre-restart record missing");
+    CHECK(strstr(buf, "peer-run-two") != NULL, "post-restart record missing");
+    /* One daemon served both: no second startup banner in the file. */
+    const char *first = strstr(buf, "tetrislogd started");
+    CHECK(first != NULL, "startup banner missing");
+    CHECK(strstr(first + 1, "tetrislogd started") == NULL,
+          "daemon restarted instead of surviving");
     return 0;
 }
 
@@ -419,6 +549,8 @@ int main(void)
     run("SIGHUP rotation", test_rotation);
     run("sender survives restart", test_sender_survives_restart);
     run("burst never blocks sender", test_burst_never_blocks);
+    run("periodic drop summary", test_drop_summary);
+    run("survives peer restart", test_survives_peer_restart);
     run("refuses non-socket path", test_refuses_non_socket);
 
     unlink(SOCK_PATH);

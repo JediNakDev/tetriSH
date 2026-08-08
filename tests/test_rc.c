@@ -1,6 +1,11 @@
 /* Public-interface tests for the .tetrishrc configuration contract.
  *
+ * Every reader now asks rc_get() for the keys it owns, by name, so a fixture
+ * is a directory holding a .tetrishrc with TETRISH_ROOT pointed at it - the
+ * same thing the daemons see.
+ *
  * Run from the repo root: make bin/test_rc && ./bin/test_rc */
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,283 +40,286 @@ static void run(const char *name, int (*fn)(void)) {
     tests_failed++;
 }
 
-static int write_fixture(char *path, size_t cap, const char *text) {
-  snprintf(path, cap, "/tmp/tetrish-rc-XXXXXX");
-  int fd = mkstemp(path);
-  if (fd < 0)
+/* The fixture directory currently pointed at by TETRISH_ROOT. */
+static char g_fixture[64];
+
+/**
+ * Plants text as the .tetrishrc every reader will find, and returns 0.
+ *
+ * Called at the top of each case. text == NULL leaves the directory empty,
+ * which is how "there is no rc file" is tested - a different answer from an
+ * rc file with nothing in it.
+ */
+static int fixture(const char *text) {
+  snprintf(g_fixture, sizeof(g_fixture), "/tmp/tetrish-rc-XXXXXX");
+  if (mkdtemp(g_fixture) == NULL)
     return -1;
-  size_t len = strlen(text);
-  ssize_t n = write(fd, text, len);
-  close(fd);
-  return n == (ssize_t)len ? 0 : -1;
+
+  if (text != NULL) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", g_fixture, RC_PATH);
+    FILE *f = fopen(path, "w");
+    if (f == NULL)
+      return -1;
+    int ok = fputs(text, f) >= 0;
+    fclose(f);
+    if (!ok)
+      return -1;
+  }
+  /* The snapshot is per process and this one is about to point somewhere
+   * new, which is exactly what rc_reload() is for. */
+  rc_reload();
+  return setenv("TETRISH_ROOT", g_fixture, 1);
 }
 
-static int slurp(const char *path, char *buf, size_t cap) {
-  FILE *file = fopen(path, "r");
-  if (file == NULL)
-    return -1;
-  size_t n = fread(buf, 1, cap - 1, file);
-  int failed = ferror(file);
-  fclose(file);
-  buf[n] = '\0';
-  return failed ? -1 : 0;
+static void fixture_free(void) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "%s/%s", g_fixture, RC_PATH);
+  unlink(path);
+  rmdir(g_fixture);
+  unsetenv("TETRISH_ROOT");
+  rc_reload();
 }
 
-static int test_db_table_and_defaults(void) {
-  static const char *const expected[] = {
-      "db_dir", "db_ipc", "db_sessions", "db_jar", "db_java", "db_timeout",
-      NULL,
-  };
+/* --- rc_get(), which is the whole reader ----------------------------- */
 
-  size_t i = 0;
-  for (; expected[i] != NULL; i++)
-    CHECK(tdb_rc_keys[i] != NULL && strcmp(tdb_rc_keys[i], expected[i]) == 0,
-          "db key table differs from the settled surface");
-  CHECK(tdb_rc_keys[i] == NULL, "db key table has an unexpected key");
+static int test_rc_get_finds_a_key(void) {
+  CHECK(fixture("# a comment\n"
+                "PATH = /usr/bin:/bin\n"
+                "tetrislogd -e &\n"
+                "listen_port=6001\n"
+                "  log_level   =   error   \n") == 0,
+        "create fixture");
 
-  tdb_runner_opts_t opts;
-  tdb_runner_opts_default(&opts);
-  CHECK(strcmp(opts.dir, "var/db") == 0, "db_dir default");
-  CHECK(strcmp(opts.ipc, "var/run/tetrisdb.sock") == 0, "db_ipc default");
-  CHECK(opts.sessions == 16, "db_sessions default");
-  CHECK(strcmp(opts.jar, "db/dist/simpledb.jar") == 0, "db_jar default");
-  CHECK(strcmp(opts.java, "java") == 0, "db_java default");
+  char port[16], level[16], absent[16];
+  int found_port = rc_get("listen_port", NULL, port, sizeof(port));
+  int found_level = rc_get("log_level", NULL, level, sizeof(level));
+  int missing = rc_get("listen_prot", "fallback", absent, sizeof(absent));
+  fixture_free();
+
+  CHECK(found_port == 1, "rc_get did not find a key written without spaces");
+  CHECK(strcmp(port, "6001") == 0, "rc_get kept the spacing around '='");
+  CHECK(found_level == 1, "rc_get did not find a padded key");
+  CHECK(strcmp(level, "error") == 0, "rc_get did not trim the value");
+  /* A comment, a PATH line and a bare command are all in that file: a reader
+   * asking for its own key must never see another reader's line, or the
+   * shell's. */
+  CHECK(missing == 0, "rc_get invented a value for an absent key");
+  CHECK(strcmp(absent, "fallback") == 0,
+        "rc_get did not apply the caller's fallback to an absent key");
   return 0;
 }
 
-static int test_db_loads_valid_file(void) {
-  char path[64];
-  CHECK(write_fixture(path, sizeof(path),
-                      "db_dir = data\n"
-                      "db_ipc = run/db.sock\n"
-                      "db_sessions = 254\n"
-                      "db_jar = simpledb.jar\n"
-                      "db_java = /usr/bin/java\n"
-                      "db_timeout = 60000\n"
-                      "auth_max_attempts = 5\n") == 0,
-        "write db fixture");
+static int test_rc_get_last_assignment_wins(void) {
+  CHECK(fixture("listen_port = 6001\n"
+                "listen_port = 6002\n") == 0,
+        "create fixture");
 
-  tdb_runner_opts_t opts;
-  tdb_runner_opts_default(&opts);
-  int applied = tdb_runner_opts_load(path, &opts);
-  unlink(path);
+  char value[16];
+  int found = rc_get("listen_port", NULL, value, sizeof(value));
+  fixture_free();
 
-  CHECK(applied == 7, "db loader directive count");
-  CHECK(strcmp(opts.dir, "data") == 0, "db_dir overlay");
-  CHECK(strcmp(opts.ipc, "run/db.sock") == 0, "db_ipc overlay");
-  CHECK(opts.sessions == 254, "db_sessions upper bound");
-  CHECK(strcmp(opts.jar, "simpledb.jar") == 0, "db_jar overlay");
-  CHECK(strcmp(opts.java, "/usr/bin/java") == 0, "db_java overlay");
+  /* An operator appending a line to the bottom of the file expects the bottom
+   * line to be the one in force. */
+  CHECK(found == 1, "rc_get lost a duplicated key");
+  CHECK(strcmp(value, "6002") == 0,
+        "rc_get took the first value, not the last");
   return 0;
 }
 
-static int test_auth_table_and_valid_file(void) {
-  static const char *const expected[] = {
-      "auth_max_attempts", "auth_token_ttl", "auth_pbkdf2_iters", NULL,
-  };
+static int test_rc_get_reports_a_value_it_cannot_fit(void) {
+  CHECK(fixture("log_ipc = a-path-far-longer-than-the-buffer\n") == 0,
+        "create fixture");
 
-  size_t i = 0;
-  for (; expected[i] != NULL; i++)
-    CHECK(tauth_rc_keys[i] != NULL &&
-              strcmp(tauth_rc_keys[i], expected[i]) == 0,
-          "auth key table differs from the settled surface");
-  CHECK(tauth_rc_keys[i] == NULL, "auth key table has an unexpected key");
+  char tiny[8];
+  int result = rc_get("log_ipc", "short", tiny, sizeof(tiny));
+  fixture_free();
 
-  char path[64];
-  CHECK(write_fixture(path, sizeof(path),
-                      "auth_max_attempts = 100\n"
-                      "auth_token_ttl = 31536000\n"
-                      "auth_pbkdf2_iters = 10000000\n"
-                      "db_timeout = 2000\n") == 0,
-        "write auth fixture");
-  int applied = tauth_rc_validate(path);
-  unlink(path);
-  CHECK(applied == 4, "auth validator rejected settled upper bounds");
+  /* Silently truncating a socket path is how two processes end up bound to
+   * different sockets and neither says anything. */
+  CHECK(result == -1, "rc_get truncated a value into a short buffer");
+  CHECK(strcmp(tiny, "short") == 0,
+        "rc_get left a half-copied value where the fallback belongs");
+  return 0;
+}
+
+static int test_missing_file_is_not_an_absent_key(void) {
+  CHECK(fixture(NULL) == 0, "create fixture");
+
+  char value[16];
+  int no_file = rc_get("listen_port", NULL, value, sizeof(value));
+  fixture_free();
+
+  CHECK(fixture("log_level = debug\n") == 0, "create fixture");
+  int absent = rc_get("listen_port", NULL, value, sizeof(value));
+  fixture_free();
+
+  /* The login path refuses to authenticate when nobody wrote the file, but
+   * runs happily on defaults when the file simply says nothing about a key.
+   * One return value cannot serve both. */
+  CHECK(no_file == RC_NO_FILE, "a missing rc file read as an absent key");
+  CHECK(absent == 0, "an absent key read as a missing file");
+  return 0;
+}
+
+/* --- the readers built on it ------------------------------------------- */
+
+static int test_defaults_stand_without_a_file(void) {
+  CHECK(fixture(NULL) == 0, "create fixture");
+
+  tdb_runner_opts_t db;
+  tdb_runner_opts_default(&db);
+  int db_loaded = tdb_runner_opts_load(&db);
+
+  logd_opts_t log;
+  logd_opts_default(&log);
+  int log_loaded = logd_load_rc(&log);
+  fixture_free();
+
+  CHECK(db_loaded == 0, "the db loader refused a checkout with no rc file");
+  CHECK(strcmp(db.dir, "var/db") == 0, "db_dir default");
+  CHECK(strcmp(db.ipc, "var/run/tetrisdb.sock") == 0, "db_ipc default");
+  CHECK(db.sessions == 16, "db_sessions default");
+  CHECK(strcmp(db.jar, "db/dist/simpledb.jar") == 0, "db_jar default");
+  CHECK(strcmp(db.java, "java") == 0, "db_java default");
+
+  CHECK(log_loaded == 0, "the log loader refused a checkout with no rc file");
+  CHECK(strcmp(log.log_path, "var/log/tetrisd.log") == 0, "log_path default");
+  CHECK(strcmp(log.socket_path, "var/run/tetrislogd.sock") == 0,
+        "log_ipc default");
+  CHECK(log.min_level == LOG_DEBUG, "log_level default");
+  CHECK(log.summary_secs == 30, "log_summary_secs default");
+  CHECK(log.db_enable == 0, "log_db default");
+  CHECK(strcmp(log.db.dir, "var/db_log") == 0, "log_db_dir default");
+  CHECK(log.db.queue_cap == 256, "log_db_queue default");
+
   CHECK(TAUTH_DEFAULT_MAX_ATTEMPTS == 5, "auth_max_attempts default");
   CHECK(TAUTH_DEFAULT_TOKEN_TTL == 604800, "auth_token_ttl default");
   CHECK(TAUTH_DEFAULT_PBKDF2_ITERS == 600000, "auth_pbkdf2_iters default");
   return 0;
 }
 
-static int test_log_table_defaults_and_valid_file(void) {
-  static const char *const expected[] = {
-      "log_path", "log_ipc", "log_level", "log_send_attempts", "log_db",
-      "log_db_dir", "log_db_jar", "log_db_java", "log_db_queue", NULL,
-  };
-
-  size_t i = 0;
-  for (; expected[i] != NULL; i++)
-    CHECK(logd_rc_keys[i] != NULL &&
-              strcmp(logd_rc_keys[i], expected[i]) == 0,
-          "log key table differs from the settled surface");
-  CHECK(logd_rc_keys[i] == NULL, "log key table has an unexpected key");
-
-  logd_opts_t opts;
-  logd_opts_default(&opts);
-  CHECK(strcmp(opts.log_path, "var/log/tetrisd.log") == 0,
-        "log_path default");
-  CHECK(strcmp(opts.socket_path, "var/run/tetrislogd.sock") == 0,
-        "log_ipc default");
-  CHECK(opts.min_level == LOG_DEBUG, "log_level default");
-  CHECK(opts.db_enable == 0, "log_db default");
-  CHECK(strcmp(opts.db.dir, "var/db_log") == 0, "log_db_dir default");
-  CHECK(opts.db.queue_cap == 256, "log_db_queue default");
-
-  char path[64];
-  CHECK(write_fixture(path, sizeof(path),
-                      "log_path = -\n"
-                      "log_ipc = run/log.sock\n"
-                      "log_level = error\n"
-                      "log_send_attempts = 1000\n"
-                      "log_db = yes\n"
-                      "log_db_dir = logs\n"
-                      "log_db_jar = simpledb.jar\n"
-                      "log_db_java = /usr/bin/java\n"
-                      "log_db_queue = 1\n"
-                      "auth_max_attempts = 5\n") == 0,
-        "write log fixture");
-  int applied = logd_load_rc(path, &opts);
-  unlink(path);
-
-  CHECK(applied == 10, "log loader directive count");
-  CHECK(strcmp(opts.log_path, "-") == 0, "log_path overlay");
-  CHECK(strcmp(opts.socket_path, "run/log.sock") == 0, "log_ipc overlay");
-  CHECK(opts.min_level == LOG_ERROR, "log_level overlay");
-  CHECK(opts.db_enable == 1, "log_db overlay");
-  CHECK(strcmp(opts.db.dir, "logs") == 0, "log_db_dir overlay");
-  CHECK(opts.db.queue_cap == 1, "log_db_queue lower bound");
-  return 0;
-}
-
-typedef struct {
-  int db[6];
-  int auth[3];
-  int log[9];
-  int unknown_owned;
-} sample_keys_t;
-
-static int find_key(const char *const *table, const char *key) {
-  for (int i = 0; table[i] != NULL; i++)
-    if (strcmp(table[i], key) == 0)
-      return i;
-  return -1;
-}
-
-static void count_sample_key(const char *key, const char *value, void *ctx) {
-  (void)value;
-  sample_keys_t *keys = ctx;
-  int i;
-
-  if ((i = find_key(tdb_rc_keys, key)) >= 0)
-    keys->db[i]++;
-  else if ((i = find_key(tauth_rc_keys, key)) >= 0)
-    keys->auth[i]++;
-  else if ((i = find_key(logd_rc_keys, key)) >= 0)
-    keys->log[i]++;
-  else if (strncmp(key, "db_", 3) == 0 ||
-           strncmp(key, "auth_", 5) == 0 ||
-           strncmp(key, "log_", 4) == 0)
-    keys->unknown_owned++;
-}
-
-static int test_sample_matches_exported_surface(void) {
-  sample_keys_t keys = {0};
-  int applied = rc_load("sample.tetrishrc", count_sample_key, &keys);
-  CHECK(applied >= 0, "sample.tetrishrc is readable");
-  CHECK(keys.unknown_owned == 0, "sample has an unknown owned key");
-
-  for (int i = 0; tdb_rc_keys[i] != NULL; i++)
-    CHECK(keys.db[i] == 1, "db key missing or duplicated in sample");
-  for (int i = 0; tauth_rc_keys[i] != NULL; i++)
-    CHECK(keys.auth[i] == 1, "auth key missing or duplicated in sample");
-  for (int i = 0; logd_rc_keys[i] != NULL; i++)
-    CHECK(keys.log[i] == 1, "log key missing or duplicated in sample");
+static int test_every_namespace_overlays(void) {
+  CHECK(fixture("db_dir = data\n"
+                "db_ipc = run/db.sock\n"
+                "db_sessions = 254\n"
+                "db_jar = simpledb.jar\n"
+                "db_java = /usr/bin/java\n"
+                "db_timeout = 60000\n"
+                "auth_max_attempts = 100\n"
+                "auth_token_ttl = 31536000\n"
+                "auth_pbkdf2_iters = 10000000\n"
+                "log_path = -\n"
+                "log_ipc = run/log.sock\n"
+                "log_level = error\n"
+                "log_send_attempts = 1000\n"
+                "log_summary_secs = 3600\n"
+                "log_db = yes\n"
+                "log_db_dir = logs\n"
+                "log_db_jar = simpledb.jar\n"
+                "log_db_java = /usr/bin/java\n"
+                "log_db_queue = 1\n") == 0,
+        "create fixture");
 
   tdb_runner_opts_t db;
   tdb_runner_opts_default(&db);
-  CHECK(tdb_runner_opts_load("sample.tetrishrc", &db) == applied,
-        "sample has an invalid db_ value");
-  CHECK(tauth_rc_validate("sample.tetrishrc") == applied,
-        "sample has an invalid auth_ value");
+  int db_loaded = tdb_runner_opts_load(&db);
+
   logd_opts_t log;
   logd_opts_default(&log);
-  CHECK(logd_load_rc("sample.tetrishrc", &log) == applied,
-        "sample has an invalid log_ value");
+  int log_loaded = logd_load_rc(&log);
 
-  char text[8192];
-  CHECK(slurp("sample.tetrishrc", text, sizeof(text)) == 0,
-        "read sample commands");
-  const char *logd = strstr(text, "\ndspawn2 tetrislogd\n");
-  const char *db_start = strstr(text, "\ntetrisdb start\n");
-  const char *tetrisd = strstr(text, "\ndspawn2 tetrisd\n");
-  CHECK(logd != NULL && db_start != NULL && tetrisd != NULL,
-        "sample startup commands are incomplete");
-  CHECK(logd < db_start && db_start < tetrisd,
-        "sample startup commands are out of order");
+  int auth_ok = tauth_rc_validate();
+  fixture_free();
+
+  /* Each reader took its own namespace out of one file and was untroubled by
+   * the other two. */
+  CHECK(db_loaded == 0, "the db loader rejected settled bounds");
+  CHECK(strcmp(db.dir, "data") == 0, "db_dir overlay");
+  CHECK(strcmp(db.ipc, "run/db.sock") == 0, "db_ipc overlay");
+  CHECK(db.sessions == 254, "db_sessions upper bound");
+  CHECK(strcmp(db.jar, "simpledb.jar") == 0, "db_jar overlay");
+  CHECK(strcmp(db.java, "/usr/bin/java") == 0, "db_java overlay");
+
+  CHECK(log_loaded == 0, "the log loader rejected settled bounds");
+  CHECK(strcmp(log.log_path, "-") == 0, "log_path overlay");
+  CHECK(strcmp(log.socket_path, "run/log.sock") == 0, "log_ipc overlay");
+  CHECK(log.min_level == LOG_ERROR, "log_level overlay");
+  CHECK(log.summary_secs == 3600, "log_summary_secs upper bound");
+  CHECK(log.db_enable == 1, "log_db overlay");
+  CHECK(strcmp(log.db.dir, "logs") == 0, "log_db_dir overlay");
+  CHECK(log.db.queue_cap == 1, "log_db_queue lower bound");
+
+  CHECK(auth_ok == 0, "the auth validator rejected settled upper bounds");
   return 0;
 }
 
 static int db_rejects(const char *line) {
-  char path[64];
-  if (write_fixture(path, sizeof(path), line) != 0)
+  if (fixture(line) != 0)
     return 0;
   tdb_runner_opts_t opts;
   tdb_runner_opts_default(&opts);
-  int rejected = tdb_runner_opts_load(path, &opts) < 0;
-  unlink(path);
+  int rejected = tdb_runner_opts_load(&opts) < 0;
+  fixture_free();
   return rejected;
 }
 
 static int auth_rejects(const char *line) {
-  char path[64];
-  if (write_fixture(path, sizeof(path), line) != 0)
+  if (fixture(line) != 0)
     return 0;
-  int rejected = tauth_rc_validate(path) < 0;
-  unlink(path);
+  int rejected = tauth_rc_validate() < 0;
+  fixture_free();
   return rejected;
 }
 
 static int log_rejects(const char *line) {
-  char path[64];
-  if (write_fixture(path, sizeof(path), line) != 0)
+  if (fixture(line) != 0)
     return 0;
   logd_opts_t opts;
   logd_opts_default(&opts);
-  int rejected = logd_load_rc(path, &opts) < 0;
-  unlink(path);
+  int rejected = logd_load_rc(&opts) < 0;
+  fixture_free();
   return rejected;
 }
 
-static int test_invalid_values_and_unknown_owned_keys(void) {
+static int test_invalid_values(void) {
   static const char *const bad_db[] = {
-      "db_dir =\n",          "db_ipc =\n",         "db_sessions = 0\n",
-      "db_sessions = 255\n", "db_jar =\n",          "db_java =\n",
-      "db_timeout = 99\n",   "db_timeout = 60001\n", "db_typo = 1\n",
+      "db_dir =\n", "db_ipc =\n",  "db_sessions = 0\n", "db_sessions = 255\n",
+      "db_jar =\n", "db_java =\n", "db_timeout = 99\n", "db_timeout = 60001\n",
   };
   static const char *const bad_auth[] = {
-      "auth_max_attempts = 0\n",       "auth_max_attempts = 101\n",
-      "auth_token_ttl = 59\n",         "auth_token_ttl = 31536001\n",
-      "auth_pbkdf2_iters = 0\n",       "auth_pbkdf2_iters = 10000001\n",
-      "auth_unknown = 1\n",
+      "auth_max_attempts = 0\n", "auth_max_attempts = 101\n",
+      "auth_token_ttl = 59\n",   "auth_token_ttl = 31536001\n",
+      "auth_pbkdf2_iters = 0\n", "auth_pbkdf2_iters = 10000001\n",
   };
   static const char *const bad_log[] = {
-      "log_path =\n",          "log_ipc =\n",
-      "log_level = verbose\n", "log_send_attempts = 0\n",
+      "log_path =\n",
+      "log_ipc =\n",
+      "log_level = verbose\n",
+      "log_send_attempts = 0\n",
       "log_send_attempts = 1001\n",
-      "log_db = maybe\n",      "log_db_dir =\n",
-      "log_db_jar =\n",        "log_db_java =\n",
-      "log_db_queue = 0\n",    "log_db_queue = 12records\n",
-      "log_unknown = 1\n",
+      "log_summary_secs = -1\n",
+      "log_summary_secs = 3601\n",
+      "log_summary_secs = 30s\n",
+      "log_db = maybe\n",
+      "log_db_dir =\n",
+      "log_db_jar =\n",
+      "log_db_java =\n",
+      "log_db_queue = 0\n",
+      "log_db_queue = 12records\n",
   };
 
   for (size_t i = 0; i < sizeof(bad_db) / sizeof(bad_db[0]); i++)
-    CHECK(db_rejects(bad_db[i]), "invalid or unknown db_ directive accepted");
+    CHECK(db_rejects(bad_db[i]), "invalid db_ directive accepted");
   for (size_t i = 0; i < sizeof(bad_auth) / sizeof(bad_auth[0]); i++)
-    CHECK(auth_rejects(bad_auth[i]),
-          "invalid or unknown auth_ directive accepted");
+    CHECK(auth_rejects(bad_auth[i]), "invalid auth_ directive accepted");
   for (size_t i = 0; i < sizeof(bad_log) / sizeof(bad_log[0]); i++)
-    CHECK(log_rejects(bad_log[i]),
-          "invalid or unknown log_ directive accepted");
+    CHECK(log_rejects(bad_log[i]), "invalid log_ directive accepted");
+
+  /* A key nobody reads is nobody's error. It reaches no reader, so no reader
+   * can refuse it - which is why the sample below is checked as a whole. */
+  CHECK(!db_rejects("db_typo = 1\n"), "an unread db_ key was refused");
+  CHECK(!log_rejects("log_typo = 1\n"), "an unread log_ key was refused");
   return 0;
 }
 
@@ -324,53 +332,64 @@ static int socket_path_result(int is_log, size_t len) {
   snprintf(line, sizeof(line), "%s = %s\n", is_log ? "log_ipc" : "db_ipc",
            value);
 
-  char path[64];
-  if (write_fixture(path, sizeof(path), line) != 0)
+  if (fixture(line) != 0)
     return -1;
   int result;
   if (is_log) {
     logd_opts_t opts;
     logd_opts_default(&opts);
-    result = logd_load_rc(path, &opts);
+    result = logd_load_rc(&opts);
   } else {
     tdb_runner_opts_t opts;
     tdb_runner_opts_default(&opts);
-    result = tdb_runner_opts_load(path, &opts);
+    result = tdb_runner_opts_load(&opts);
   }
-  unlink(path);
+  fixture_free();
   return result;
 }
 
 static int test_socket_path_bounds(void) {
   size_t cap = sizeof(((struct sockaddr_un *)0)->sun_path);
-  CHECK(socket_path_result(0, cap - 1) == 1,
+  CHECK(socket_path_result(0, cap - 1) == 0,
         "db_ipc rejected the longest usable socket path");
   CHECK(socket_path_result(0, cap) < 0,
         "db_ipc accepted a socket path that cannot fit");
-  CHECK(socket_path_result(1, cap - 1) == 1,
+  CHECK(socket_path_result(1, cap - 1) == 0,
         "log_ipc rejected the longest usable socket path");
   CHECK(socket_path_result(1, cap) < 0,
         "log_ipc accepted a socket path that cannot fit");
   return 0;
 }
 
-static int test_missing_files_are_distinct(void) {
-  const char *missing = "/tmp/tetrish-rc-file-that-does-not-exist";
-  unlink(missing);
-  sample_keys_t keys = {0};
-  CHECK(rc_load(missing, count_sample_key, &keys) == -1,
-        "rc_load reported a missing file as an empty file");
+/* Copies sample.tetrishrc into a fixture and runs every reader over it. The
+ * sample is what an operator starts from, so a value no reader accepts is a
+ * broken checkout rather than a broken test. */
+static int test_sample_is_usable(void) {
+  FILE *src = fopen("sample.tetrishrc", "r");
+  CHECK(src != NULL, "sample.tetrishrc is readable");
 
+  char text[8192];
+  size_t n = fread(text, 1, sizeof(text) - 1, src);
+  fclose(src);
+  text[n] = '\0';
+  CHECK(n > 0 && n < sizeof(text) - 1, "sample.tetrishrc fits the buffer");
+
+  CHECK(fixture(text) == 0, "create fixture");
   tdb_runner_opts_t db;
   tdb_runner_opts_default(&db);
-  CHECK(tdb_runner_opts_load(missing, &db) == -1,
-        "db loader accepted a missing file");
-  CHECK(tauth_rc_validate(missing) == -1,
-        "auth validator accepted a missing file");
+  int db_loaded = tdb_runner_opts_load(&db);
   logd_opts_t log;
   logd_opts_default(&log);
-  CHECK(logd_load_rc(missing, &log) == -1,
-        "log loader accepted a missing file");
+  int log_loaded = logd_load_rc(&log);
+  int auth_ok = tauth_rc_validate();
+  char port[16];
+  int has_port = rc_get("listen_port", NULL, port, sizeof(port));
+  fixture_free();
+
+  CHECK(db_loaded == 0, "sample has an invalid db_ value");
+  CHECK(log_loaded == 0, "sample has an invalid log_ value");
+  CHECK(auth_ok == 0, "sample has an invalid auth_ value");
+  CHECK(has_port == 1, "sample no longer sets listen_port");
   return 0;
 }
 
@@ -397,29 +416,20 @@ static int test_invalid_log_config_refuses_startup(void) {
             (int)sizeof(binary),
         "tetrislogd path fits");
 
-  char dir[] = "/tmp/tetrish-logd-XXXXXX";
-  CHECK(mkdtemp(dir) != NULL, "create logd fixture directory");
-  char rc_path[PATH_MAX];
-  snprintf(rc_path, sizeof(rc_path), "%s/.tetrishrc", dir);
-  FILE *rc = fopen(rc_path, "w");
-  CHECK(rc != NULL, "create invalid logd rc file");
-  CHECK(fputs("log_level = verbose\n", rc) >= 0, "write invalid logd rc file");
-  fclose(rc);
+  CHECK(fixture("log_level = verbose\n") == 0, "create fixture");
 
   pid_t pid = fork();
-  CHECK(pid >= 0, "fork tetrislogd");
   if (pid == 0) {
-    if (chdir(dir) != 0)
-      _exit(126);
     char *const argv[] = {binary, NULL};
     execv(binary, argv);
     _exit(127);
   }
 
   int status = 0;
-  int exited = wait_for_exit(pid, &status);
-  unlink(rc_path);
-  rmdir(dir);
+  int exited = pid < 0 ? -1 : wait_for_exit(pid, &status);
+  fixture_free();
+
+  CHECK(pid >= 0, "fork tetrislogd");
   CHECK(exited == 0, "invalid config left tetrislogd running");
   CHECK(WIFEXITED(status) && WEXITSTATUS(status) != 0,
         "invalid config did not make tetrislogd refuse startup");
@@ -428,16 +438,17 @@ static int test_invalid_log_config_refuses_startup(void) {
 
 int main(void) {
   printf("test_rc\n");
-  run("db table and defaults", test_db_table_and_defaults);
-  run("db loads a valid file", test_db_loads_valid_file);
-  run("auth table and valid file", test_auth_table_and_valid_file);
-  run("log table, defaults, and valid file",
-      test_log_table_defaults_and_valid_file);
-  run("sample matches exported surface", test_sample_matches_exported_surface);
-  run("invalid values and unknown owned keys",
-      test_invalid_values_and_unknown_owned_keys);
+  run("rc_get finds a key", test_rc_get_finds_a_key);
+  run("rc_get: last assignment wins", test_rc_get_last_assignment_wins);
+  run("rc_get reports a value it cannot fit",
+      test_rc_get_reports_a_value_it_cannot_fit);
+  run("a missing file is not an absent key",
+      test_missing_file_is_not_an_absent_key);
+  run("defaults stand without a file", test_defaults_stand_without_a_file);
+  run("every namespace overlays", test_every_namespace_overlays);
+  run("invalid values", test_invalid_values);
   run("socket path bounds", test_socket_path_bounds);
-  run("missing files are distinct", test_missing_files_are_distinct);
+  run("sample is usable", test_sample_is_usable);
   run("invalid log config refuses startup",
       test_invalid_log_config_refuses_startup);
   printf("%d test(s), %d failed\n", tests_run, tests_failed);

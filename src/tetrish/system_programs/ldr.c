@@ -1,5 +1,5 @@
-#include "tetrish/lib/perms.h"
-#include "tetrish/system_program.h"
+#include "../lib/perms.h"
+#include "../system_program.h"
 
 void print_path_with_colored_slash(const char *path) {
   const char *p = path;

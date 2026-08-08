@@ -1,52 +1,68 @@
-#include "tetrish/shell.h"
+#include "shell.h"
 
-// Function to read a command from the user input
-void read_command(char **cmd) {
-  // Define a character array to store the command line input
-  char line[MAX_LINE];
-  // Initialize count to keep track of the number of characters read
-  int count = 0, i = 0;
-  // Array to hold pointers to the parsed command arguments
-  char *array[MAX_ARGS], *command_token;
+/** Frees the tokens collected so far and empties cmd[], so a refused line
+    reads back exactly as a blank one. Called by read_command() on refusal. */
+static void discard_command(char **cmd, int count) {
+  for (int i = 0; i < count; i++)
+    free(cmd[i]);
+  cmd[0] = NULL;
+}
 
-  // Infinite loop to read characters until a newline or maximum line length is
-  // reached
+/** Consumes the rest of an over-long line and returns how many characters it
+    dropped. Called by read_command() when the line buffer filled up. */
+static int drain_line() {
+  int discarded = 0;
   for (;;) {
-    // Read a single character from standard input
-    int current_char = fgetc(stdin);
-    // Store the character in the line array and increment count
-    line[count++] = (char)current_char;
-    // If a newline character is encountered, break out of the loop
-    if (current_char == '\n')
-      break;
-    // If the command exceeds the maximum length, print an error and exit
-    if (count >= MAX_LINE) {
-      printf("Command is too long, unable to process\n");
-      exit(1);
+    int c = fgetc(stdin);
+    if (c == '\n' || c == EOF)
+      return discarded;
+    discarded++;
+  }
+}
+
+shell_status_t read_command(char **cmd) {
+  char line[MAX_LINE];
+
+  cmd[0] = NULL;
+
+  // fgets stops at the newline, at EOF, or one short of the buffer, so the
+  // buffer can never be overrun no matter what is typed.
+  if (fgets(line, sizeof(line), stdin) == NULL)
+    return SHELL_EOF;
+
+  // No newline in the buffer means either the line filled it exactly or the
+  // line is longer than the shell accepts. Draining tells the two apart: a
+  // line that fits leaves nothing behind.
+  if (strchr(line, '\n') == NULL && drain_line() > 0) {
+    fprintf(stderr, "Command is too long (limit %d characters), ignored\n",
+            MAX_LINE - 1);
+    return SHELL_SUCCESS;
+  }
+
+  int count = 0;
+  for (char *token = strtok(line, SHELL_DELIMS); token != NULL;
+       token = strtok(NULL, SHELL_DELIMS)) {
+    // execvp needs the argument vector to end in a NULL pointer, so slot 63 is
+    // reserved for that terminator.
+    if (count >= MAX_ARGS - 1) {
+      fprintf(stderr, "Too many arguments (limit %d), command ignored\n",
+              MAX_ARGS - 1);
+      discard_command(cmd, count);
+      return SHELL_SUCCESS;
     }
-  }
-  // Null-terminate the command line string
-  line[count] = '\0';
 
-  // If only the newline character was entered, return without processing
-  if (count == 1)
-    return;
-
-  // Use strtok to parse the first token (word) of the command
-  command_token = strtok(line, " \n");
-
-  // Continue parsing the line into words and store them in the array
-  while (command_token != NULL) {
-    array[i++] = strdup(command_token);  // Duplicate the token and store it
-    command_token = strtok(NULL, " \n"); // Get the next token
+    cmd[count] = strdup(token);
+    if (cmd[count] == NULL) {
+      perror("strdup");
+      discard_command(cmd, count);
+      return SHELL_SUCCESS;
+    }
+    count++;
   }
 
-  // Copy the parsed command and its parameters to the cmd array
-  for (int j = 0; j < i; j++) {
-    cmd[j] = array[j];
-  }
   // Null-terminate the cmd array to mark the end of arguments
-  cmd[i] = NULL;
+  cmd[count] = NULL;
+  return SHELL_SUCCESS;
 }
 
 extern char **environ;
@@ -64,7 +80,7 @@ const char *builtin_commands[] = {
 };
 
 /*** This is array of functions, with argument char ***/
-int (*builtin_command_func[])(char **) = {
+shell_status_t (*builtin_command_func[])(char **) = {
     &shell_cd,     // builtin_command_func[0]: cd
     &shell_help,   // builtin_command_func[1]: help
     &shell_exit,   // builtin_command_func[2]: exit
@@ -79,7 +95,7 @@ int num_builtin_functions() {
   return sizeof(builtin_commands) / sizeof(char *);
 }
 
-int shell_cd(char **args) {
+shell_status_t shell_cd(char **args) {
   const char *target = args[1];
   if (target == NULL) {
     target = getenv("HOME");
@@ -93,7 +109,7 @@ int shell_cd(char **args) {
   return SHELL_SUCCESS;
 }
 
-int shell_help(char **args) {
+shell_status_t shell_help(char **args) {
   (void)args;
   printf("Tetrish - supported builtin commands:\n");
   for (int i = 0; i < num_builtin_functions(); i++)
@@ -102,12 +118,12 @@ int shell_help(char **args) {
   return SHELL_SUCCESS;
 }
 
-int shell_exit(char **args) {
+shell_status_t shell_exit(char **args) {
   (void)args;
   return SHELL_EXIT;
 }
 
-int shell_usage(char **args) {
+shell_status_t shell_usage(char **args) {
   // Descriptions aligned by index with builtin_commands[]
   static const char *descriptions[] = {
       "cd [dir]        : change the current directory (defaults to $HOME)",
@@ -135,7 +151,7 @@ int shell_usage(char **args) {
   return SHELL_SUCCESS;
 }
 
-int list_env(char **args) {
+shell_status_t list_env(char **args) {
   (void)args;
   char **env = environ;
   while (*env) {
@@ -145,7 +161,7 @@ int list_env(char **args) {
   return SHELL_SUCCESS;
 }
 
-int set_env_var(char **args) {
+shell_status_t set_env_var(char **args) {
   if (args[1] == NULL) {
     fprintf(stderr, "setenv: usage: setenv KEY=VALUE\n");
     return SHELL_SUCCESS;
@@ -168,7 +184,7 @@ int set_env_var(char **args) {
   return SHELL_SUCCESS;
 }
 
-int unset_env_var(char **args) {
+shell_status_t unset_env_var(char **args) {
   if (args[1] == NULL) {
     fprintf(stderr, "unsetenv: usage: unsetenv KEY\n");
     return SHELL_SUCCESS;

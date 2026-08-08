@@ -29,6 +29,8 @@
  */
 
 #include <limits.h>
+
+#include "libcommon/limits.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -46,7 +48,7 @@ typedef struct {
   int token_ttl;          /**< auth_token_ttl, 60..31536000 seconds. */
   int pbkdf2_iters;       /**< auth_pbkdf2_iters, 1..10000000. */
   int db_timeout_ms;      /**< db_timeout, in milliseconds. */
-  char db_sock[PATH_MAX]; /**< db_ipc, used as written. */
+  char db_sock[MAX_IPC_PATH]; /**< db_ipc, used as written. */
 } auth_conf_t;
 
 /** The configuration in force. NEVER NULL: before any successful load it holds

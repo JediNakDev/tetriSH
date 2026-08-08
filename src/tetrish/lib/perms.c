@@ -1,4 +1,4 @@
-#include "tetrish/lib/perms.h"
+#include "perms.h"
 
 // Function to convert permissions to a string
 void perms_to_string(mode_t mode, char str[11]) {
