@@ -115,7 +115,12 @@ $(BIN_DIR)/session: src/tetrisd/session.c $(LIBS) $(HEADERS)
 $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/tetrisctl: src/tetrisctl/tetrisctl.c $(LIBS) $(HEADERS)
+# Listed rather than wildcarded: src/tetrisctl also holds control_plane.c, the
+# daemon-side half, which links into bin/tetrisd and not here.
+$(BIN_DIR)/tetrisctl: LDLIBS += -ltetrisui -lncurses
+$(BIN_DIR)/tetrisctl: src/tetrisctl/tetrisctl.c src/tetrisctl/ctl_client.c \
+                      src/tetrisctl/ctl_lifecycle.c src/tetrisctl/ctl_tui.c \
+                      $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(BIN_DIR)/tetrisdb: $(wildcard src/tetrisdb/*.c) $(LIBS) $(HEADERS)
@@ -165,6 +170,11 @@ $(BIN_DIR)/test_shell: tests/test_shell.c tetrish $(HEADERS)
 $(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/room.c $(LIB_DIR)/libhtttp.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp
 
+# The client half: JSON bodies decoded into structs. No socket, no daemon and
+# no terminal, so unlike the GUI harnesses this one runs unattended.
+$(BIN_DIR)/test_ctl_client: tests/test_ctl_client.c src/tetrisctl/ctl_client.c $(LIB_DIR)/libhtttp.a $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp
+
 $(BIN_DIR)/test_render_fixtures: tests/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ -lncurses
 
@@ -192,8 +202,9 @@ $(BIN_DIR)/test_authcount: tests/test_authcount.c src/tetrisu/net.c src/tetrisu/
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authcount \
-      $(BIN_DIR)/test_shell $(BIN_DIR)/tetrislogd
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client \
+      $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authcount \
+      $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
 	./$(BIN_DIR)/test_shell
@@ -203,6 +214,7 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_rc
 	./$(BIN_DIR)/test_tetrisdb
 	./$(BIN_DIR)/test_ctl
+	./$(BIN_DIR)/test_ctl_client
 	./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
 	./$(BIN_DIR)/test_auth
@@ -212,8 +224,8 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_authcount \
-      $(BIN_DIR)/test_shell $(BIN_DIR)/tetrislogd
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_authcount \
+      $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
 	./$(BIN_DIR)/test_shell
@@ -222,6 +234,7 @@ test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd
 	./$(BIN_DIR)/test_logd
 	./$(BIN_DIR)/test_rc
 	./$(BIN_DIR)/test_ctl
+	./$(BIN_DIR)/test_ctl_client
 	TETRISH_NO_RUNNER=1 ./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
 	TETRISH_NO_RUNNER=1 ./$(BIN_DIR)/test_auth
