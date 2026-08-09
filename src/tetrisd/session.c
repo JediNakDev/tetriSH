@@ -134,6 +134,9 @@ static bool body_is(const htttp_request_t *req, const char *token) {
          memcmp(req->body, token, n) == 0;
 }
 
+/* Defined below, next to the other push helpers. */
+static void session_push_reject(session_t *sh, int status);
+
 /* --- routing -------------------------------------------------------------
  *
  * One row per method, so adding one is a row rather than a branch.
@@ -271,7 +274,8 @@ static bool path_ids(const char *path, RouteShape shape, int *room,
 /*
  * Route one parsed request. Method and path are the fixed table in htttp.md.
  */
-static void session_dispatch(Session *s, const htttp_request_t *req) {
+static void session_dispatch(Session *s, session_t *sh,
+                             const htttp_request_t *req) {
   /* Guest -> account upgrade (LOGIN/REGISTER/GUEST, pre-auth gate already
    * passed). Ahead of the table: it owns its methods and answers them
    * itself. See include/libtetrisauth/tetrisauth.h. */
@@ -279,6 +283,7 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
     return;
 
   int status = 501; /* no row matched: the method does not exist here */
+  bool answer = true;
 
   for (size_t i = 0; i < N_ROUTES; i++) {
     if (strcmp(req->method, ROUTES[i].method) != 0)
@@ -287,6 +292,7 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
     if (ROUTES[i].when == ROUTE_PLAYING &&
         s->session.phase != SESSION_PLAYING) {
       status = 409; /* real method, wrong moment */
+      answer = false;
       break;
     }
 
@@ -311,9 +317,27 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
     break;
   }
 
-  /* Decided but not SENT: there is no response path yet, so a refusal still
-   * reaches the client only as the absence of a state change. Sending it here
-   * is what makes 409/501 reachable on the wire (PROTOCOL_PLAN.md, H7). */
+  /*
+   * Answer the client's mistakes; stay silent otherwise.
+   *
+   * Not successes: the client reads ANY response as a refusal (net.c) and
+   * folds it into the auth budget while auth is in flight, so a 200 per MOVE
+   * would look like a rejection AND corrupt the attempt count. Success shows
+   * up as the STATE push that follows, which is what the client watches.
+   *
+   * Not the 409 above either, which is a race rather than a mistake: START is
+   * answered by the admin thread, so commands sent in the window before the
+   * phase flips are wrong-but-inevitable. Answering them would put a burst of
+   * refusals on the wire per player at exactly the busiest moment, and tell a
+   * correct client something it can do nothing with. 409 stays reachable from
+   * room.c, which refuses deliberate conflicts.
+   *
+   * What is left - 400, 403, 404, 501, 500 - is malformed, forged, or ours.
+   * Each is actionable, and none is on the hot path.
+   */
+  if (answer && status != 200)
+    session_push_reject(sh, status);
+
   (void)log_send(status >= 500   ? LOG_ERROR
                  : status >= 400 ? LOG_WARN
                                  : LOG_INFO,
@@ -619,9 +643,21 @@ void session_main(int client_fd, int admin_fd) {
       if (rc == SESSION_OK) {
         htttp_request_t req;
         if (htttp_parse_request(buf, len, &req) == HTTTP_OK)
-          session_dispatch(&s, &req);
-      } else if (rc == SESSION_ERR_IO || rc == SESSION_ERR_TOOBIG) {
-        break; /* client closed or stream desynced */
+          session_dispatch(&s, &sh, &req);
+      } else if (rc == SESSION_ERR_TOOBIG) {
+        /*
+         * Oversize frame. The receive stream is desynced for good, but the
+         * send side is untouched (tetrissh.h), so the client gets told why
+         * before the socket goes. Best effort by definition - if the peer has
+         * already gone this write just fails - but silence here is the
+         * difference between "too big" and "the server crashed".
+         */
+        session_push_reject(&sh, 413);
+        (void)log_send(LOG_WARN,
+                       "operation=session_recv phase=complete status=413");
+        break;
+      } else if (rc == SESSION_ERR_IO) {
+        break; /* client closed */
       }
       /* other recoverable errors: skip this frame, keep going */
     }

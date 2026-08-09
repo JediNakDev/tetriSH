@@ -199,7 +199,14 @@ static int test_oversized_frame(void)
         uint8_t buf[64];
         uint32_t len = sizeof(buf);
         if (session_recv(&srv, buf, &len) != SESSION_ERR_TOOBIG) _exit(30);
-        if (srv.established != 0) _exit(31);
+        /* The RECEIVE side dies, not the whole session: we never consumed the
+         * oversize body, so what we are fed is out of sync while what we write
+         * is fine. That asymmetry is what lets the app answer 413. */
+        if (srv.recv_dead == 0) _exit(31);
+        if (srv.established == 0) _exit(33);
+        /* The one send the app still owes the peer. */
+        if (session_send(&srv, (const uint8_t *)"413", 3) != SESSION_OK)
+            _exit(34);
         len = sizeof(buf);
         if (session_recv(&srv, buf, &len) != SESSION_ERR_PROTO) _exit(32);
         _exit(0);
@@ -210,6 +217,11 @@ static int test_oversized_frame(void)
     CHECK(session_connect(&cli, sv[0], CA_PATH) == SESSION_OK, "session_connect");
     unsigned char hdr[4] = {0x00, 0x10, 0x00, 0x00}; /* 1 MiB advertised */
     CHECK(write(sv[0], hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr), "write raw frame header");
+    /* Read the server's parting frame before closing, so its send has a peer
+     * to write to - that send is the point of the test. */
+    uint8_t parting[128];
+    uint32_t plen = sizeof(parting);
+    CHECK(session_recv(&cli, parting, &plen) == SESSION_OK, "parting frame arrives");
     close(sv[0]);
     alarm(0);
     int st;
