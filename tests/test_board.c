@@ -219,57 +219,6 @@ static int test_same_seed_same_game(void)
     return 0;
 }
 
-static int board_has_kind(const GameState *g, PieceKind kind)
-{
-    for (int r = 0; r < BOARD_HEIGHT; r++)
-        for (int c = 0; c < BOARD_WIDTH; c++)
-            if (g->board[r][c] == (Cell)kind)
-                return 1;
-    return 0;
-}
-
-static void soft_drop_to_floor(GameState *g)
-{
-    int old_y;
-    do {
-        old_y = g->active.y;
-        tetrisbrain_input(g, MOVE_SOFT_DROP);
-    } while (g->active.y != old_y);
-}
-
-static int test_lock_delay_waits_before_locking(void)
-{
-    GameState g;
-    tetrisbrain_init(&g, 11);
-    CHECK(board_spawn_piece(&g, PIECE_O), "spawn an O");
-    soft_drop_to_floor(&g);
-
-    CHECK(!board_has_kind(&g, PIECE_O), "contact must not lock immediately");
-    for (int i = 0; i < TETRIS_LOCK_DELAY_TICKS - 1; i++)
-        tetrisbrain_tick(&g);
-    CHECK(!board_has_kind(&g, PIECE_O), "piece locked before delay elapsed");
-
-    tetrisbrain_tick(&g);
-    CHECK(board_has_kind(&g, PIECE_O), "piece did not lock after delay");
-    return 0;
-}
-
-static int test_move_resets_lock_delay(void)
-{
-    GameState g;
-    tetrisbrain_init(&g, 12);
-    CHECK(board_spawn_piece(&g, PIECE_O), "spawn an O");
-    soft_drop_to_floor(&g);
-
-    for (int i = 0; i < TETRIS_LOCK_DELAY_TICKS - 1; i++)
-        tetrisbrain_tick(&g);
-    tetrisbrain_input(&g, MOVE_LEFT);
-    CHECK(g.lock_ticks == 0, "successful move must reset lock delay");
-    tetrisbrain_tick(&g);
-    CHECK(!board_has_kind(&g, PIECE_O), "piece locked despite delay reset");
-    return 0;
-}
-
 /* --- harness ------------------------------------------------------------ */
 
 /* --- garbage ------------------------------------------------------------- */
@@ -446,8 +395,6 @@ int main(void)
     run("spawn fails when blocked", test_spawn_fails_when_blocked);
     run("hard drops eventually top out", test_repeated_hard_drops_top_out);
     run("same seed gives the same game", test_same_seed_same_game);
-    run("lock delay waits before locking", test_lock_delay_waits_before_locking);
-    run("movement resets lock delay", test_move_resets_lock_delay);
     run("garbage lifts the stack", test_garbage_lifts_the_stack);
     run("garbage shares one hole", test_garbage_shares_one_hole);
     run("garbage can top the board out", test_garbage_can_top_out);

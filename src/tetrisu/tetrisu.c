@@ -36,11 +36,6 @@
  * where the client is run from. */
 #define DEFAULT_CA_PATH "auth/cacsertificate.crt"
 
-static void on_interrupt(int sig) {
-  (void)sig;
-  tetrisui_request_shutdown();
-}
-
 /* port is the configured default, not a constant: .tetrishrc owns it, so the
  * help text has to be told what it currently is. */
 static void usage(const char *argv0, int port) {
@@ -95,18 +90,8 @@ int main(int argc, char **argv) {
    */
   signal(SIGPIPE, SIG_IGN);
 
-  struct sigaction sa;
-  memset(&sa, 0, sizeof sa);
-  sa.sa_handler = on_interrupt;
-  sigemptyset(&sa.sa_mask);
-  if (sigaction(SIGINT, &sa, NULL) != 0) {
-    perror("tetrisu: sigaction");
-    return 1;
-  }
-
   Client c;
   memset(&c, 0, sizeof c);
-  c.fd = -1;
 
   tetrisui_init();
 
@@ -123,10 +108,6 @@ int main(int argc, char **argv) {
    */
   unsigned total_frames_seen = 0;
   for (;;) {
-    if (tetrisui_shutdown_requested()) {
-      r = SCR_QUIT;
-      break;
-    }
     /* The auth gate (#50): mode choice -> credential form -> result. It
      * expects a Client that is CLI_CONNECTED, which is what screen_connect()
      * leaves behind. */
@@ -164,8 +145,7 @@ int main(int argc, char **argv) {
      * which the server then refuses with 409 - we are already in a room. The
      * way out of a room is 'q' in the wait screen, which sends LEAVE.
      */
-    while (r != SCR_QUIT && r != SCR_DISCONNECTED &&
-           !tetrisui_shutdown_requested()) {
+    while (r != SCR_QUIT && r != SCR_DISCONNECTED) {
       r = screen_main_menu(&c);
       if (r != SCR_OK)
         continue; /* BACK -> menu again, QUIT -> exit */
@@ -243,7 +223,6 @@ int main(int argc, char **argv) {
   }
 
   ScreenResult final = r;
-  bool interrupted = tetrisui_shutdown_requested();
   client_disconnect(&c);
   tetrisui_shutdown();
 
@@ -265,7 +244,5 @@ int main(int argc, char **argv) {
   else if (total_frames_seen > 0)
     printf("tetrisu: %u game frames received\n", total_frames_seen);
 
-  if (interrupted)
-    return 130;
   return final == SCR_DISCONNECTED ? 1 : 0;
 }

@@ -18,10 +18,6 @@
 
 #include "libtetrisbrain/model.h"
 
-/* tetrisd drives the engine at 20 Hz: gravity every second, lock after 500 ms. */
-#define TETRIS_GRAVITY_TICKS 20
-#define TETRIS_LOCK_DELAY_TICKS 10
-
 /* Start a new game: clear the board, seed the piece stream, fill the queue,
  * and spawn the first piece. */
 void tetrisbrain_init(GameState *g, unsigned seed);

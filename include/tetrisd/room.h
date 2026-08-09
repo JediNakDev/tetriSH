@@ -74,9 +74,6 @@ int room_count(void);
 int room_snapshot(RoomInfo *out, int max);
 int player_snapshot(PlayerInfo *out, int max);
 
-/* Write a consistent room/player snapshot to tetrislogd. Admin-thread only. */
-void room_log_state(void);
-
 /*
  * The session fd of one player, or -1 if that room or player is unknown.
  *

@@ -114,8 +114,7 @@ typedef struct {
     int level;       /* drives gravity speed */
 
     int tick_count; /* accumulated ticks toward next gravity step */
-    int tick_trigger;    /* ticks between automatic gravity steps */
-    int lock_ticks;      /* ticks spent grounded toward lock delay */
+    int tick_trigger;    /* accumulated ticks the piece has rested */
 
     unsigned seed;
     unsigned piece_generated_counter;

@@ -403,19 +403,15 @@ static int test_gameplay_debug_filter(void) {
   tetrisbrain_input(&game, MOVE_HARD_DROP);
   tetrisbrain_input(&game, HOLD);
   tetrisbrain_tick(&game);
-  (void)log_send(LOG_INFO,
-                 "operation=session_start_game phase=complete seed=7 status=0");
-  CHECK(wait_for_count("operation=session_start_game phase=complete", 1) >= 1,
-        "server game-start record not written");
+  CHECK(wait_for_count("operation=tetrisbrain_init phase=complete", 1) >= 1,
+        "game initialization record not written");
   log_close();
   CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
 
   char buf[8192];
   CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
-  CHECK(strstr(buf, "operation=session_start_game phase=complete") != NULL,
-        "server game lifecycle INFO missing");
-  CHECK(strstr(buf, "operation=tetrisbrain_init") == NULL,
-        "pure game engine emitted a log record");
+  CHECK(strstr(buf, "operation=tetrisbrain_init phase=complete") != NULL,
+        "game lifecycle INFO missing");
   CHECK(strstr(buf, "operation=tetrisbrain_input") == NULL,
         "game input escaped INFO filter");
   CHECK(strstr(buf, "operation=tetrisbrain_tick") == NULL,
