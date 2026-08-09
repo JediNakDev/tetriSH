@@ -309,6 +309,12 @@ static void session_dispatch(Session *s, session_t *sh,
     if (tauth_offer(req, &s->session))
         return;
 
+    /* HISTORY, same shape as tauth_offer() above: it owns its method end to
+     * end (query, guest handling, the 409-while-playing refusal) and answers
+     * on the wire itself. See include/tetrisd/history.h. */
+    if (history_offer(req, sh, s->player_name, s->session.phase))
+        return;
+
     int status = 501; /* no row matched: the method does not exist here */
     bool answer = true;
 
