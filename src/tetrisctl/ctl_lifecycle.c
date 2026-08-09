@@ -17,12 +17,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "libcommon/logmsg.h"
+#include "libcommon/rc.h"
 
 #include "tetrisctl/ctl_client.h"
 #include "tetrisctl/ctl_lifecycle.h"
 
 #define DSPAWN "bin/dspawn2"
 #define LOGD_SOCK_REL "var/run/tetrislogd.sock"
+#define DB_SOCK_REL "var/run/tetrisdb.sock"
 
 /* How long a daemon gets to become observable, and how often we look. */
 #define CONFIRM_TIMEOUT_MS 3000
@@ -173,6 +175,89 @@ bool ctl_probe(Daemon d, const char *sock, pid_t *pid_out)
                    "operation=ctl_probe phase=complete daemon=%s status=1",
                    ctl_daemon_name(d));
     return true;
+}
+
+bool ctl_probe_db(void)
+{
+    char configured[PATH_MAX];
+    char path[PATH_MAX];
+    (void)rc_get("db_ipc", DB_SOCK_REL, configured, sizeof configured);
+    if (ctl_root_path(path, sizeof path, configured) != 0)
+        return false;
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return false;
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
+    bool ok = connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0;
+    close(fd);
+    return ok;
+}
+
+int ctl_db_command(const char *command, char *err, size_t err_cap)
+{
+    char root[PATH_MAX];
+    int pfd[2];
+
+    if (err_cap > 0)
+        err[0] = '\0';
+    if (ctl_root(root, sizeof root) != 0 || pipe(pfd) != 0)
+    {
+        snprintf(err, err_cap, "could not prepare tetrisdb %s", command);
+        return -1;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0)
+    {
+        close(pfd[0]);
+        close(pfd[1]);
+        snprintf(err, err_cap, "could not fork tetrisdb %s: %s", command,
+                 strerror(errno));
+        return -1;
+    }
+    if (pid == 0)
+    {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        dup2(pfd[1], STDERR_FILENO);
+        close(pfd[1]);
+        if (chdir(root) != 0)
+            _exit(127);
+        execl("bin/tetrisdb", "bin/tetrisdb", command, (char *)NULL);
+        _exit(127);
+    }
+
+    close(pfd[1]);
+    size_t used = 0;
+    while (used + 1 < err_cap)
+    {
+        ssize_t n = read(pfd[0], err + used, err_cap - used - 1);
+        if (n <= 0)
+            break;
+        used += (size_t)n;
+    }
+    if (err_cap > 0)
+        err[used] = '\0';
+    char discard[256];
+    while (read(pfd[0], discard, sizeof discard) > 0)
+        ;
+    close(pfd[0]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    {
+        if (err_cap > 0 && err[0] == '\0')
+            snprintf(err, err_cap, "tetrisdb %s failed", command);
+        return -1;
+    }
+    return 0;
 }
 
 static void nap_ms(int ms)

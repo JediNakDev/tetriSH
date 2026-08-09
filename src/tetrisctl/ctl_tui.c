@@ -36,10 +36,14 @@
 
 typedef enum
 {
-    ACT_START_D = 0,
+    ACT_START_ALL = 0,
+    ACT_STOP_ALL,
+    ACT_START_D,
     ACT_STOP_D,
     ACT_START_L,
     ACT_STOP_L,
+    ACT_START_DB,
+    ACT_STOP_DB,
     ACT_KICK,
     ACT_RELOAD,
     ACT_QUIT,
@@ -47,8 +51,9 @@ typedef enum
 } Action;
 
 static const char *const action_label[ACT_COUNT] = {
-    "Start tetrisd",  "Stop tetrisd", "Start tetrislogd", "Stop tetrislogd",
-    "Kick a player",  "Reload config", "Quit",
+    "Start all",       "Stop all",         "Start tetrisd", "Stop tetrisd",
+    "Start tetrislogd", "Stop tetrislogd", "Start DB",      "Stop DB",
+    "Kick a player",   "Reload config",    "Quit",
 };
 
 /* Everything the screen knows between ticks. */
@@ -58,6 +63,7 @@ typedef struct
     CtlSnapshot snap;
     bool tetrisd_up;
     bool logd_up;
+    bool db_up;
     pid_t tetrisd_pid;
     pid_t logd_pid;
     int last_err;   /* CTL_ERR_* from the most recent refresh, or 0 */
@@ -82,6 +88,16 @@ static const char *disabled_reason(const Console *c, Action a)
         return c->logd_up ? "already up" : NULL;
     case ACT_STOP_L:
         return c->logd_up ? NULL : "not running";
+    case ACT_START_DB:
+        return c->db_up ? "already up" : NULL;
+    case ACT_STOP_DB:
+        return c->db_up ? NULL : "not running";
+    case ACT_START_ALL:
+        return c->tetrisd_up && c->logd_up && c->db_up ? "all already up"
+                                                       : NULL;
+    case ACT_STOP_ALL:
+        return c->tetrisd_up || c->logd_up || c->db_up ? NULL
+                                                       : "nothing running";
     case ACT_KICK:
         return c->tetrisd_up ? NULL : "tetrisd is down";
     case ACT_RELOAD:
@@ -132,6 +148,8 @@ static void build_dashboard(const Console *c, Lines *l)
          (long)c->tetrisd_pid, c->tetrisd_up && c->snap.have ? up : "-");
     emit(l, "%-12s %-6s %-7ld %s", "tetrislogd", c->logd_up ? "up" : "down",
          (long)c->logd_pid, "-");
+    emit(l, "%-12s %-6s %-7s %s", "tetrisdb", c->db_up ? "up" : "down",
+         "-", "-");
     emit(l, " ");
 
     if (!c->snap.have)
@@ -320,7 +338,7 @@ static void tui_step(int index, int ok, void *ctx)
     tetrisui_progress_step(index, ok);
 }
 
-static void do_start(Console *c, Daemon d)
+static int do_start(Console *c, Daemon d)
 {
     char err[512];
     tetrisui_progress_begin("Starting", ctl_start_step_names,
@@ -335,6 +353,7 @@ static void do_start(Console *c, Daemon d)
         say("Already running", err);
     else if (rc != CTL_START_OK)
         say("Start failed", err[0] ? err : "unknown error");
+    return rc == CTL_START_OK || rc == CTL_START_ALREADY ? 0 : -1;
 }
 
 static void do_stop_tetrisd(Console *c)
@@ -353,6 +372,19 @@ static void do_stop_tetrisd(Console *c)
      * reconnects by itself if tetrisd is started again. */
 }
 
+static int stop_logd_now(void)
+{
+    char err[512];
+    tetrisui_progress_begin("Stopping tetrislogd", ctl_stop_logd_step_names,
+                            CTL_STOP_LOGD_STEPS);
+    int rc = ctl_stop_logd(tui_step, NULL, err, sizeof err);
+    tetrisui_progress_end();
+    after_page();
+    if (rc != 0)
+        say("Stop failed", err[0] ? err : "unknown error");
+    return rc;
+}
+
 static void do_stop_logd(Console *c)
 {
     (void)c;
@@ -362,15 +394,48 @@ static void do_stop_logd(Console *c)
         return;
     }
     after_page();
+    (void)stop_logd_now();
+}
 
+static int do_db(const char *command)
+{
     char err[512];
-    tetrisui_progress_begin("Stopping tetrislogd", ctl_stop_logd_step_names,
-                            CTL_STOP_LOGD_STEPS);
-    int rc = ctl_stop_logd(tui_step, NULL, err, sizeof err);
-    tetrisui_progress_end();
+    int rc = ctl_db_command(command, err, sizeof err);
     after_page();
     if (rc != 0)
-        say("Stop failed", err[0] ? err : "unknown error");
+        say("Database command failed", err[0] ? err : "unknown error");
+    return rc;
+}
+
+static void do_start_all(Console *c)
+{
+    if (!c->logd_up)
+    {
+        if (do_start(c, DAEMON_TETRISLOGD) != 0)
+            return;
+    }
+    if (!ctl_probe_db() && do_db("start") != 0)
+        return;
+    if (!ctl_probe(DAEMON_TETRISD, c->sock, NULL))
+        (void)do_start(c, DAEMON_TETRISD);
+}
+
+static void do_stop_all(Console *c)
+{
+    if (!tetrisui_confirm("Confirm", "Stop tetrisd, DB, and tetrislogd?"))
+    {
+        after_page();
+        return;
+    }
+    after_page();
+
+    if (ctl_probe(DAEMON_TETRISD, c->sock, NULL))
+        (void)ctl_request(c->sock, "SHUTDOWN", "/", CTL_TIMEOUT_CLI_MS, NULL,
+                          0);
+    if (ctl_probe_db())
+        (void)do_db("stop");
+    if (ctl_probe(DAEMON_TETRISLOGD, NULL, NULL))
+        (void)stop_logd_now();
 }
 
 static void do_kick(Console *c)
@@ -448,9 +513,11 @@ static void refresh_all(Console *c)
     if (c->tetrisd_up)
         ctl_probe(DAEMON_TETRISD, c->sock, &c->tetrisd_pid);
     c->logd_up = ctl_probe(DAEMON_TETRISLOGD, c->sock, &c->logd_pid);
+    c->db_up = ctl_probe_db();
     log_send(LOG_DEBUG,
-             "dashboard refresh status=%d tetrisd_up=%d logd_up=%d backoff_ms=%d",
-             rc, c->tetrisd_up, c->logd_up, c->backoff_ms);
+             "dashboard refresh status=%d tetrisd_up=%d logd_up=%d db_up=%d "
+             "backoff_ms=%d",
+             rc, c->tetrisd_up, c->logd_up, c->db_up, c->backoff_ms);
     (void)log_send(LOG_INFO,
                    "operation=refresh_all phase=complete status=%d", rc);
 }
@@ -544,16 +611,34 @@ int ctl_tui_run(const char *sock)
             switch ((Action)sel)
             {
             case ACT_START_D:
-                do_start(&c, DAEMON_TETRISD);
+                (void)do_start(&c, DAEMON_TETRISD);
                 break;
             case ACT_START_L:
-                do_start(&c, DAEMON_TETRISLOGD);
+                (void)do_start(&c, DAEMON_TETRISLOGD);
                 break;
             case ACT_STOP_D:
                 do_stop_tetrisd(&c);
                 break;
             case ACT_STOP_L:
                 do_stop_logd(&c);
+                break;
+            case ACT_START_DB:
+                (void)do_db("start");
+                break;
+            case ACT_STOP_DB:
+                if (tetrisui_confirm("Confirm", "Stop the account DB?"))
+                {
+                    after_page();
+                    (void)do_db("stop");
+                }
+                else
+                    after_page();
+                break;
+            case ACT_START_ALL:
+                do_start_all(&c);
+                break;
+            case ACT_STOP_ALL:
+                do_stop_all(&c);
                 break;
             case ACT_KICK:
                 do_kick(&c);

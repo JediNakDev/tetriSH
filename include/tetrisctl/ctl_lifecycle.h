@@ -59,6 +59,10 @@ int ctl_root_path(char *out, size_t cap, const char *rel);
  */
 bool ctl_probe(Daemon d, const char *sock, pid_t *pid_out);
 
+/* The account database is managed by bin/tetrisdb rather than dspawn2. */
+bool ctl_probe_db(void);
+int ctl_db_command(const char *command, char *err, size_t err_cap);
+
 /*
  * Spawn via bin/dspawn2 and confirm by observation.
  *
