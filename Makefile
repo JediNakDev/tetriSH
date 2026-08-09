@@ -175,6 +175,12 @@ $(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/
 $(BIN_DIR)/test_ctl_client: tests/test_ctl_client.c src/tetrisctl/ctl_client.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp -lcommon
 
+$(BIN_DIR)/test_ctl_saturation: tests/test_ctl_saturation.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrisctl $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_ctl_saturation.c -o $@
+
+$(BIN_DIR)/test_concurrency: tests/test_concurrency.c src/tetrisu/net.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_concurrency.c src/tetrisu/net.c -o $@ $(LDFLAGS) $(LDLIBS)
+
 $(BIN_DIR)/test_render_fixtures: tests/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcommon -lncurses
 
@@ -186,6 +192,9 @@ $(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/
 
 $(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcommon -lncurses
+
+$(BIN_DIR)/test_tetrisu_terminal: tests/test_tetrisu_terminal.c $(BIN_DIR)/tetrisu $(LIB_DIR)/libtetrisui.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_tetrisu_terminal.c -o $@ $(LDFLAGS) -ltetrisui -lncurses
 
 .PHONY: gui
 gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
@@ -202,8 +211,9 @@ $(BIN_DIR)/test_authbudget: tests/test_authbudget.c src/libcommon/authbudget.c $
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client \
-      $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authbudget \
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
+      $(BIN_DIR)/test_concurrency \
+      $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
@@ -215,6 +225,9 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_tetrisdb
 	./$(BIN_DIR)/test_ctl
 	./$(BIN_DIR)/test_ctl_client
+	./$(BIN_DIR)/test_ctl_saturation
+	./$(BIN_DIR)/test_concurrency
+	./$(BIN_DIR)/test_tetrisu_terminal
 	./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
 	./$(BIN_DIR)/test_auth
@@ -224,7 +237,8 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_authbudget \
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
+      $(BIN_DIR)/test_concurrency \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
@@ -235,6 +249,9 @@ test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd
 	./$(BIN_DIR)/test_rc
 	./$(BIN_DIR)/test_ctl
 	./$(BIN_DIR)/test_ctl_client
+	./$(BIN_DIR)/test_ctl_saturation
+	./$(BIN_DIR)/test_concurrency
+	./$(BIN_DIR)/test_tetrisu_terminal
 	TETRISH_NO_RUNNER=1 ./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
 	TETRISH_NO_RUNNER=1 ./$(BIN_DIR)/test_auth

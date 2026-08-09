@@ -5,7 +5,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -16,9 +18,12 @@
 /* Process-wide sender state. -1 fd means "not open": every send is a drop. */
 static int glb_fd = -1;
 static char glb_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
-static unsigned long glb_dropped;    /**< Lifetime drops */
-static unsigned long glb_unreported; /**< Current unreported drops */
+static _Atomic unsigned long glb_dropped;    /**< Lifetime drops */
+static _Atomic unsigned long glb_unreported; /**< Current unreported drops */
 static int glb_max_attempts; /* overridable via log_send_attempts in rc */
+/* trylock-only on send paths: contention drops a record instead of making a
+ * game-critical caller wait. It protects fd reconnect/close and glb_path. */
+static pthread_mutex_t glb_sender_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int log_level_rank(log_level_t level) {
   switch (level) {
@@ -110,24 +115,32 @@ int log_open(const char *socket_path) {
   }
   /* Tear down existing connection first. */
   log_close();
+  pthread_mutex_lock(&glb_sender_lock);
   memcpy(glb_path, socket_path, strlen(socket_path) + 1);
   (void)rc_get_int("log_send_attempts", 2, 1, 1000, &glb_max_attempts);
-  return sender_connect_socket();
+  int rc = sender_connect_socket();
+  pthread_mutex_unlock(&glb_sender_lock);
+  return rc;
 }
 
 void log_close(void) {
-  if (glb_fd >= 0 && glb_unreported > 0)
+  unsigned long unreported = atomic_load(&glb_unreported);
+  if (unreported > 0)
     (void)log_send(LOG_WARN, "sender exiting with %lu dropped records",
-                   glb_unreported);
+                   unreported);
+  pthread_mutex_lock(&glb_sender_lock);
   sender_disconnect_socket();
+  pthread_mutex_unlock(&glb_sender_lock);
 }
 
-unsigned long get_log_dropped(void) { return glb_dropped; }
+unsigned long get_log_dropped(void) { return atomic_load(&glb_dropped); }
 
 static int drop_one(void) {
-  glb_dropped++;
-  if (glb_unreported < ULONG_MAX)
-    glb_unreported++;
+  atomic_fetch_add(&glb_dropped, 1);
+  unsigned long old = atomic_load(&glb_unreported);
+  while (old < ULONG_MAX &&
+         !atomic_compare_exchange_weak(&glb_unreported, &old, old + 1))
+    ;
   return -1;
 }
 
@@ -141,16 +154,25 @@ int log_vsend(log_level_t level, const char *fmt, va_list ap) {
   m.pid = getpid();
   m.level = level;
   /* Piggyback the outstanding drop report. */
-  m.dropped = glb_unreported;
   /* vsnprintf always NUL-terminates and truncates */
   (void)vsnprintf(m.msg, sizeof(m.msg), fmt, ap);
 
-  if (glb_fd < 0 && sender_connect_socket() < 0)
+  /* Never wait behind another sender. A contended logger is handled exactly
+   * like a full non-blocking socket: account the drop and return. */
+  if (pthread_mutex_trylock(&glb_sender_lock) != 0)
     return drop_one();
+
+  m.dropped = atomic_load(&glb_unreported);
+
+  if (glb_fd < 0 && sender_connect_socket() < 0) {
+    pthread_mutex_unlock(&glb_sender_lock);
+    return drop_one();
+  }
 
   for (int attempt = 0; attempt < glb_max_attempts; attempt++) {
     if (send(glb_fd, &m, sizeof(m), 0) == (ssize_t)sizeof(m)) {
-      glb_unreported -= m.dropped;
+      atomic_fetch_sub(&glb_unreported, m.dropped);
+      pthread_mutex_unlock(&glb_sender_lock);
       return 0;
     }
 
@@ -164,6 +186,7 @@ int log_vsend(log_level_t level, const char *fmt, va_list ap) {
       break;
   }
 
+  pthread_mutex_unlock(&glb_sender_lock);
   return drop_one();
 }
 

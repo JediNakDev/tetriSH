@@ -38,6 +38,94 @@ each other. They meet only in the application, which pipes plaintext out of
 
 ---
 
+
+## Server architecture
+
+`tetrisd` uses one listener thread, one room/admin thread, and one local control-plane thread.
+The listener accepts TCP connections, creates an `AF_UNIX SOCK_STREAM` socketpair, then forks and immediately execs one `bin/session` process per player.
+Each session process performs the secure handshake, parses HTTTP, advances one authoritative board at 20 Hz, and sends fixed-size room events to the admin thread.
+The admin thread is the sole owner of the client and room tables, so room membership, starts, scores, results, and broadcasts need no mutex.
+The control thread accepts local admin connections and hands validated requests to that same owner over a pipe.
+
+This is the process-per-session reference design with a single-owner room coordinator.
+Compared with a single event-loop process, it spends more memory and process slots, but a failed handshake or malformed client can only terminate its own session process.
+Compared with thread-per-session, it avoids sharing OpenSSL, parser, and per-board state between clients, and `exec` removes the unsafe post-`fork` copy of the multithreaded parent before any session work begins.
+Compared with a process-per-room design, it keeps room membership and cross-player broadcasts in one coordinator, so ownership changes and result calculation are serial and deterministic rather than a distributed-state problem.
+The tradeoff is that every state broadcast crosses both the admin socketpair and the encrypted TCP connection, and the daemon must reap one child per connected player.
+
+Signals follow the same ownership rule.
+`SIGTERM` and `SIGINT` wake the normal shutdown path, `SIGHUP` asks the admin thread to reload `.tetrishrc` and replace the TCP listener only after the new port binds successfully, and `SIGUSR1` asks the admin thread to write a consistent room/player snapshot to `tetrislogd`.
+The signal handlers themselves only write one byte to a non-blocking pipe.
+
+When an encrypted push reaches a closed connection, `write()` reports `EPIPE` as `SESSION_ERR_IO`.
+The session loop immediately closes both its client and admin descriptors and exits, after which the admin thread observes EOF, removes the player from the room, broadcasts the new roster, and reaps the child.
+
+### Concurrency and locking
+
+Concurrency is controlled primarily by ownership, not by shared-data mutexes.
+The listener thread alone owns the TCP listening descriptor and performs `accept`, `socketpair`, `fork`, and listener replacement.
+The admin thread alone owns `g_fds`, `g_pids`, the client table, the room table, and all room routing.
+The control thread owns the local control listener and passes parsed requests to the admin thread through `g_ctl_notify`.
+Each executed `session` process owns one client socket, one admin socket, one secure-session object, and one `GameState`.
+Communication across these boundaries uses pipes or socketpairs, so the room and game structures are never concurrently mutated.
+
+`g_stop_lock` is the only mutex in `src/tetrisd` and protects only `g_stop_requested`.
+The linked logger has its own internal `glb_sender_lock`, acquired with `pthread_mutex_trylock` so a contended sender drops and counts the record instead of waiting.
+The complete global acquisition rule is that neither mutex may be nested: `g_stop_lock` is followed by nothing, and `glb_sender_lock` is followed only by non-blocking logger socket operations.
+No code may log or perform file-descriptor I/O while holding `g_stop_lock`.
+`request_stop()` is the reference site: it changes the flag, releases `g_stop_lock`, and only then calls `log_send()` and writes the quit pipe.
+Because there is no second mutex in `src/tetrisd`, reverse daemon-mutex ordering is structurally impossible rather than merely forbidden by convention.
+
+The corresponding lifecycle order is listener/control stop, join both accepting threads, signal admin shutdown, then join the admin thread.
+The normal shutdown path in `main()` respects that order.
+Reversing it by stopping or joining the admin thread before the listener would allow the listener to fork and publish a session after the only consumer had exited, leaving an orphaned child and an undrained descriptor.
+
+No mutex is held across `accept`, `poll`, `read`, `write`, secure-session I/O, logging, `waitpid`, or a thread join.
+The admin-side session socketpairs are non-blocking, and a session that cannot drain a complete admin message is disconnected so it cannot stall other rooms.
+After the multithreaded daemon calls `fork()`, the child uses only async-signal-safe `close`, `exec`, `write`, and `_exit` calls.
+File-descriptor argument strings are prepared before `fork()`, and all parsing, logging, allocation, and session work begins only after `exec` installs a fresh process image.
+
+`tests/test_concurrency.c` is the end-to-end load check.
+It establishes 50 independently encrypted and guest-authenticated clients in one room, starts a round, drives thousands of moves while servicing every socket, and requires every client to receive game-state broadcasts before a graceful daemon shutdown.
+
+### Game rules
+
+`libtetrisbrain` is a pure deterministic state engine.
+It only mutates the caller-owned `GameState` and performs no logging, file, network, terminal, clock, or random-device I/O.
+The same seed and inputs therefore produce the same game.
+
+Pieces use four fixed North/East/South/West rotation grids.
+A blocked rotation tries horizontal kicks right, then left, from one cell through the piece box width.
+This is the project's simple kick system, not guideline SRS.
+
+Line clears score 100, 300, 500, or 800 points for one through four rows.
+The level and gravity rate are currently constant.
+The server calls the engine at 20 Hz, and gravity moves the piece once every 20 ticks, or once per second.
+
+A grounded piece locks after 10 ticks, or 500 ms.
+A successful move or rotation resets that delay, soft drop does not bypass it, and hard drop locks immediately.
+Locking clears rows, updates score, re-enables hold, and spawns the next deterministic piece.
+
+### Client rendering and keys
+
+`tetrisu` renders each server-pushed `GameState` with ncurses and never applies a move locally.
+Each frame erases and redraws two-column colored cells, dims the six-row spawn buffer, shows a pale landing ghost, frames the 10 by 20 playfield, and draws score, lines, level, hold, next pieces, identity, and room standings beside it.
+Keyboard input and network frames share one `poll()` loop, so neither blocks the other.
+
+| Screen | Keys |
+| ------ | ---- |
+| Game | `a` or Left: move left; `d` or Right: move right; `z`: rotate counter-clockwise; Up: rotate clockwise; `s` or Down: soft drop; Space: hard drop; `c`: hold; `q`: leave room |
+| Waiting room | `s`: start if owner; `q` or Escape: leave room |
+| Menus | Up/Down: select; Enter: confirm; `q` or Escape: back |
+| Forms | Tab/Down: next field; Up: previous field; Backspace: delete; Enter: submit; Escape: cancel |
+
+`q` exits through normal ncurses cleanup.
+`SIGINT` sets a signal-safe cancellation flag, unwinds the active screen, calls `endwin()`, and exits with status 130.
+`tests/test_tetrisu_terminal.c` verifies canonical input and echo are restored for both paths using a pseudo-terminal.
+
+---
+
+
 ## Installation
 
 **macOS and Linux only.**
