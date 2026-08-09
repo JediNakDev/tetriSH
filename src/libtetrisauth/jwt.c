@@ -32,6 +32,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#include "libcommon/logmsg.h"
 
 #include <openssl/crypto.h>
 #include <openssl/hmac.h>
@@ -522,25 +523,42 @@ static int write_token(char *tok, size_t cap, const char *pay, size_t pay_len,
  * truncating if anything does not fit. Contract in jwt.h. */
 int jwt_mint(char *out, size_t out_len, const jwt_claims_t *claims,
              const unsigned char *secret, size_t secret_len) {
+  if (claims != NULL)
+    log_send(LOG_DEBUG, "minting authentication token subject=%lld user=%s",
+             claims->sub, claims->name);
   if (out != NULL && out_len > 0)
     out[0] = '\0';
-  if (out == NULL || claims == NULL || !secret_ok(secret, secret_len))
+  if (out == NULL || claims == NULL || !secret_ok(secret, secret_len)) {
+    (void)log_send(LOG_INFO,
+                   "operation=jwt_mint phase=complete status=-1");
     return -1;
+  }
 
   char pay[JWT_PAYLOAD_MAX];
   int pay_len = write_payload(pay, sizeof pay, claims);
-  if (pay_len < 0)
+  if (pay_len < 0) {
+    (void)log_send(LOG_INFO,
+                   "operation=jwt_mint phase=complete status=-1");
     return -1;
+  }
 
   char tok[JWT_MAX_LEN];
   int tok_len =
       write_token(tok, sizeof tok, pay, (size_t)pay_len, secret, secret_len);
-  if (tok_len < 0)
+  if (tok_len < 0) {
+    (void)log_send(LOG_INFO,
+                   "operation=jwt_mint phase=complete status=-1");
     return -1;
+  }
 
-  if ((size_t)tok_len + 1 > out_len)
+  if ((size_t)tok_len + 1 > out_len) {
+    (void)log_send(LOG_INFO,
+                   "operation=jwt_mint phase=complete status=-1");
     return -1;
+  }
   memcpy(out, tok, (size_t)tok_len + 1);
+  (void)log_send(LOG_INFO,
+                 "operation=jwt_mint phase=complete status=0");
   return 0;
 }
 

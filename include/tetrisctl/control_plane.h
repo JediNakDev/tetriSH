@@ -134,7 +134,10 @@ static inline int ctl_read_all(int fd, uint8_t *p, size_t len)
             continue;
         }
         if (n == 0)
-            return len == want ? -2 : -1;   /* clean EOF vs torn frame */
+        {
+            int status = len == want ? -2 : -1;
+            return status;   /* clean EOF vs torn frame */
+        }
         if (errno == EINTR)
             continue;
         return -1;
@@ -150,9 +153,11 @@ static inline int ctl_frame_write(int fd, const uint8_t *buf, uint32_t len)
         (uint8_t)(len >> 8),  (uint8_t)len,
     };
 
-    if (ctl_write_all(fd, prefix, sizeof prefix) != 0)
+    if (ctl_write_all(fd, prefix, sizeof prefix) != 0) {
         return -1;
-    return ctl_write_all(fd, buf, len);
+    }
+    int status = ctl_write_all(fd, buf, len);
+    return status;
 }
 
 /*
@@ -166,8 +171,9 @@ static inline int ctl_frame_read(int fd, uint8_t *buf, uint32_t cap,
 {
     uint8_t prefix[CTL_PREFIX_LEN];
     int rc = ctl_read_all(fd, prefix, sizeof prefix);
-    if (rc != 0)
+    if (rc != 0) {
         return rc;
+    }
 
     uint32_t n = ((uint32_t)prefix[0] << 24) | ((uint32_t)prefix[1] << 16) |
                  ((uint32_t)prefix[2] << 8) | (uint32_t)prefix[3];
@@ -175,11 +181,13 @@ static inline int ctl_frame_read(int fd, uint8_t *buf, uint32_t cap,
     /* Bound before allocating attention to it: the length is attacker-supplied
      * even on a local socket, and 0 would leave the caller parsing stale bytes.
      */
-    if (n == 0 || n > cap)
+    if (n == 0 || n > cap) {
         return -1;
+    }
 
-    if (ctl_read_all(fd, buf, n) != 0)
+    if (ctl_read_all(fd, buf, n) != 0) {
         return -1;
+    }
 
     *len = n;
     return 0;

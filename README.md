@@ -142,7 +142,7 @@ is a bare name.
 At the `$$` prompt:
 
 ```
-tetrislogd -e &                    # log collector, mirroring to stderr
+tetrislogd &                       # log collector
 tetrisd &                          # game server, port 5555
 tetrisu                            # player client
 ```
@@ -198,9 +198,11 @@ other non-empty line is run as a command at startup. Builtins are `cd`, `help`,
 
 ### Logging
 
-`tetrislogd` binds the socket and appends to the log file. Flags: `-s`
-socket path, `-f` log file (`-` for stdout), `-l` minimum level, `-e` mirror to
-stderr, `-t` drop-summary interval in seconds, `-h` help. `SIGHUP` rotates.
+`tetrislogd` binds the socket and appends to the log file. It takes no flags:
+every setting is a `log_` directive in `.tetrishrc` (`log_ipc`, `log_path` -
+`-` for stdout, `log_level`, `log_summary_secs`, `log_db*`), so the running
+daemon's configuration is the file you can read rather than a command line you
+have to remember. `SIGHUP` rotates.
 
 Senders never block: `log_send` is a non-blocking `sendto`, and a wedged
 collector costs dropped records — counted by `log_dropped()` — not a stalled
@@ -365,6 +367,31 @@ the shell's line classifier, `tetrislogd`'s config loader, `libtetrisdb`'s
 launcher, `libtetrisauth`'s login path, `libcommon`'s log settings, and the
 endpoint below. Precedence is built-in defaults, then `.tetrishrc`, then CLI
 flags.
+
+### Fallback vs refusal
+
+Every reader treats an absent key, or no `.tetrishrc` at all, the same way:
+fall back to the built-in default and start normally. Readers differ on what
+happens when a key is *present* with a value they cannot use:
+
+- **`log_*` (tetrislogd, `src/tetrislogd/config.c`) never refuses.** Every
+  `log_` directive falls back to its default on any failure - absent,
+  missing file, or present-but-unusable (`log_summary_secs = -1`,
+  `log_level = verbose`, and so on). `tetrislogd` always starts.
+- **`listen_port`, `cert_path`/`key_path`/`ca_path`, the `db_*` keys
+  `tetrisdb` consumes (`db_dir`/`db_ipc`/`db_jar`/`db_java`/`db_sessions`),
+  and `auth_max_attempts`/`auth_token_ttl`/`auth_pbkdf2_iters` still refuse
+  startup** on a present-but-unusable value, so an operator watching
+  `tetrisd`/`tetrisdb` start sees the mistake instead of the process quietly
+  running on a value nobody chose.
+- **`db_timeout`** is validated only where it is consumed -
+  `libtetrisauth`'s login path (`auth_conf_load()`) - not by the `tetrisdb`
+  launcher, which reads the rest of the `db_` namespace but does not check
+  this one on your behalf.
+
+Adding a new `.tetrishrc` key: decide up front which of these two behaviors
+it needs, and match the existing readers in that namespace rather than
+assuming the other one applies.
 
 ### The endpoint
 
@@ -606,7 +633,7 @@ why any daemon using `libtetrisdb` should be started through `dspawn2`.
 The command line is `dspawn`'s, unchanged. From the `tetrish` prompt:
 
 ```
-dspawn2 tetrislogd -d var/db_log
+dspawn2 tetrislogd
 ```
 
 ```sh
@@ -721,7 +748,8 @@ log_send()            a later send() succeeds
 serve_one()           st->dropped += m.dropped         before the level filter
   |
 summarise()           once per log_summary_secs, from the daemon's own clock
-                        "dropped 47 records in last 30s"
+                        "received=8412 filtered=120 malformed=0 truncated=0
+                         dropped=47 db_dropped=0 db_errors=0 in last 30s"
 ```
 
 A dropped record cannot report itself - it never arrived - so the next one that
@@ -736,8 +764,12 @@ Three details are load-bearing:
   with the record would make a lossy log look healthy.
 - **`log_close()` sends a final record if anything is outstanding**, so a
   sender that goes quiet and exits does not take its tail of the count with it.
-- **The summary is silent in a clean window.** A line every 30s reading zero
-  trains an operator to skip the line that finally reads 47.
+- **The summary reports every counter, not only drops** - received, filtered,
+  malformed, truncated, dropped, db_dropped, db_errors - so throughput is
+  visible even in a window that lost nothing. It logs at `WARN` if anything
+  in the window was lost or rejected, `INFO` otherwise, and stays silent only
+  when every counter is zero: a fully idle window trains no one to skip
+  anything, because there is nothing to skip past.
 
 The timer is `SO_RCVTIMEO` on the receive socket: `recvfrom()` returns `EAGAIN`
 once a second, and the loop looks at the clock. No thread, no `timerfd` (Linux
@@ -802,7 +834,7 @@ Table `log`, created on first run:
 ### Flow 1: startup
 
 ```
-dspawn2 tetrislogd -d var/db_log                src/tetrish/system_programs/dspawn2.c
+dspawn2 tetrislogd                src/tetrish/system_programs/dspawn2.c
   spawn_daemon()                                fork, setsid, fork; no chdir("/")
     fd 0 -> /dev/null, fd 1,2 -> var/log/tetrislogd.err
     write var/run/tetrislogd.pid                getpid() survives the exec below

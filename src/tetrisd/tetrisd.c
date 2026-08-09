@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "libcommon/logmsg.h"
 
 #include "libcommon/rc.h"
 #include "tetrisctl/control_plane.h"
@@ -95,6 +96,8 @@ static int g_quit[2];
  * session table is provably stable before it is torn down.
  */
 static int g_admin_quit[2];
+static pthread_mutex_t g_stop_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool g_stop_requested;
 
 /*
  * The admin thread's poll set.
@@ -116,6 +119,15 @@ static int g_nfds = ADMIN_FIXED_FDS;
 
 /* Ask both accepting threads to stop. Safe to call more than once. */
 static void request_stop(void) {
+  pthread_mutex_lock(&g_stop_lock);
+  if (g_stop_requested) {
+    pthread_mutex_unlock(&g_stop_lock);
+    return;
+  }
+  g_stop_requested = true;
+  (void)log_send(LOG_INFO,
+                 "operation=request_stop event=shutdown_requested status=0");
+  pthread_mutex_unlock(&g_stop_lock);
   const char b = 'x';
   if (write(g_quit[1], &b, 1) < 0 && errno != EAGAIN)
     perror("tetrisd: quit pipe");
@@ -223,15 +235,24 @@ static void *listener_thread(void *arg) {
   if (lfd < 0) {
     /* Nothing will ever be accepted, so do not leave the rest of the
      * daemon waiting on a listener that cannot work. */
+    (void)log_send(LOG_ERROR,
+                   "operation=listener_thread phase=complete port=%d "
+                   "status=-1",
+                   g_port);
     request_stop();
     return NULL;
   }
+  (void)log_send(LOG_INFO,
+                 "operation=listener_thread event=started port=%d "
+                 "session_bin=%s status=0",
+                 g_port, g_session_bin);
 
   struct pollfd p[2];
   p[0].fd = g_quit[0];
   p[0].events = POLLIN;
   p[1].fd = lfd;
   p[1].events = POLLIN;
+  int status = 0;
 
   while (true) {
     p[0].revents = p[1].revents = 0;
@@ -240,6 +261,7 @@ static void *listener_thread(void *arg) {
       if (errno == EINTR)
         continue; /* interrupted by a signal */
       perror("poll");
+      status = -1;
       break;
     }
 
@@ -257,6 +279,7 @@ static void *listener_thread(void *arg) {
       if (errno == EAGAIN || errno == EWOULDBLOCK)
         continue; /* client left between poll and accept */
       perror("accept");
+      status = -1;
       break;
     }
 
@@ -271,6 +294,9 @@ static void *listener_thread(void *arg) {
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
       perror("socketpair");
+      (void)log_send(LOG_ERROR,
+                     "operation=listener_thread event=session_refused "
+                     "reason=socketpair status=-1");
       close(cfd);
       continue;
     }
@@ -290,6 +316,9 @@ static void *listener_thread(void *arg) {
     pid_t pid = fork();
     if (pid < 0) {
       perror("fork");
+      (void)log_send(LOG_ERROR,
+                     "operation=listener_thread event=session_refused "
+                     "reason=fork status=-1");
       close(cfd);
       close(sv[0]);
       close(sv[1]);
@@ -321,11 +350,24 @@ static void *listener_thread(void *arg) {
     NewSession ns = {.pid = pid, .fd = sv[0]};
     if (write(g_notify[1], &ns, sizeof ns) != (ssize_t)sizeof ns) {
       perror("notify admin");
+      (void)log_send(LOG_ERROR,
+                     "operation=listener_thread event=session_refused "
+                     "session_pid=%ld reason=admin_notify status=-1",
+                     (long)pid);
       close(sv[0]); /* admin will never learn of it -> drop  */
+    } else {
+      (void)log_send(LOG_INFO,
+                     "operation=listener_thread event=session_accepted "
+                     "session_pid=%ld status=0",
+                     (long)pid);
     }
   }
 
   close(lfd);
+  if (status != 0)
+    request_stop();
+  (void)log_send(status == 0 ? LOG_INFO : LOG_ERROR,
+                 "operation=listener_thread phase=complete status=%d", status);
   return NULL;
 }
 
@@ -349,6 +391,11 @@ static int session_index(int fd) {
  * so cannot be handled inside that loop.
  */
 static void drop_session(int i) {
+  (void)log_send(LOG_INFO,
+                 "operation=drop_session event=dropped session_pid=%ld fd=%d "
+                 "remaining=%d status=0",
+                 (long)g_pids[i], g_fds[i].fd,
+                 g_nfds - ADMIN_FIXED_FDS - 1);
   client_close(g_fds[i].fd); /* leave room, reassign owner, notify */
   close(g_fds[i].fd);
   reap_bounded(g_pids[i], REAP_TIMEOUT_MS);
@@ -360,6 +407,8 @@ static void drop_session(int i) {
 
 /* One control request: answer it, then carry out whatever it asked for. */
 static void handle_ctl(const CtlReq *req) {
+  log_send(LOG_DEBUG, "admin command received verb=%d room=%d player=%d",
+           req->verb, req->room, req->player);
   int kick_fd = -1;
 
   switch (ctl_dispatch(req, &kick_fd)) {
@@ -385,6 +434,9 @@ static void handle_ctl(const CtlReq *req) {
   default:
     break;
   }
+  (void)log_send(LOG_INFO,
+                 "operation=handle_ctl phase=complete verb=%d status=0",
+                 req->verb);
 }
 
 /*
@@ -396,6 +448,10 @@ static void handle_ctl(const CtlReq *req) {
  * same loop.
  */
 static void admin_teardown(void) {
+  (void)log_send(LOG_INFO,
+                 "operation=admin_teardown event=started active_sessions=%d "
+                 "status=0",
+                 g_nfds - ADMIN_FIXED_FDS);
   /* Sessions the listener forked in its last moments, which never made it
    * into the poll set. Without this they would be orphaned with an open fd. */
   NewSession ns;
@@ -418,6 +474,8 @@ static void admin_teardown(void) {
     reap_bounded(g_pids[i], REAP_TIMEOUT_MS);
     g_nfds--;
   }
+  (void)log_send(LOG_INFO,
+                 "operation=admin_teardown phase=complete status=0");
 }
 
 /*
@@ -426,6 +484,9 @@ static void admin_teardown(void) {
  * pipes) with one poll() - single thread, no locks on the room table.
  */
 static void *admin_thread(void *arg) {
+  (void)log_send(LOG_INFO,
+                 "operation=admin_thread event=started capacity=%d status=0",
+                 MAX_SESSIONS);
   (void)arg;
 
   g_fds[0].fd = g_notify[0];
@@ -510,6 +571,8 @@ static void *admin_thread(void *arg) {
   }
 
   admin_teardown();
+  (void)log_send(LOG_INFO,
+                 "operation=admin_thread phase=complete status=0");
   return NULL;
 }
 
@@ -568,7 +631,8 @@ int main(void) {
 
   /* After resolve_root() for the same reason as the logger below: the rc
    * file is looked up under TETRISH_ROOT, which that call is what sets. */
-  if (rc_get_int("listen_port", 1, 65535, &g_port) != RC_VALUE_FOUND) {
+  if (rc_get_int("listen_port", DEFAULT_PORT, 1, 65535, &g_port) !=
+      RC_VALUE_FOUND) {
     fprintf(stderr, "tetrisd: %s: bad listen_port\n", RC_PATH);
     return 1;
   }
@@ -579,11 +643,17 @@ int main(void) {
    * this process's drop count. */
   (void)log_open_configured();
   atexit(log_close);
-  log_send(LOG_INFO, "tetrisd init");
+  (void)log_send(LOG_INFO,
+                 "operation=main event=started program=tetrisd port=%d "
+                 "session_bin=%s status=0",
+                 g_port, g_session_bin);
 
   if (pipe(g_notify) < 0 || pipe(g_ctl_notify) < 0 || pipe(g_quit) < 0 ||
       pipe(g_admin_quit) < 0) {
     perror("pipe");
+    (void)log_send(LOG_ERROR,
+                   "operation=main phase=complete program=tetrisd status=1 "
+                   "reason=pipe");
     return 1;
   }
   /* Non-blocking read ends so the admin can drain all pending registrations
@@ -596,14 +666,20 @@ int main(void) {
   fcntl(g_quit[1], F_SETFL, O_NONBLOCK);
 
   /* Same teardown for `tetrisctl shutdown`, `kill -TERM` and Ctrl-C. */
-  if (install(SIGTERM, on_terminate) < 0 || install(SIGINT, on_terminate) < 0)
+  if (install(SIGTERM, on_terminate) < 0 || install(SIGINT, on_terminate) < 0) {
+    (void)log_send(LOG_ERROR,
+                   "operation=main phase=complete program=tetrisd status=1 "
+                   "reason=signal");
     return 1;
+  }
 
   char sock_path[PATH_MAX];
   ctl_socket_path(sock_path, sizeof sock_path);
 
-  if (ctl_open(sock_path, g_quit[0], g_quit[1], g_ctl_notify[1]) < 0)
+  if (ctl_open(sock_path, g_quit[0], g_quit[1], g_ctl_notify[1]) < 0) {
     return 1;
+  }
+  log_send(LOG_DEBUG, "tetrisd control plane ready socket=%s", sock_path);
 
   pthread_t listener, admin, ctl;
   int rc;
@@ -611,18 +687,27 @@ int main(void) {
   rc = pthread_create(&admin, NULL, admin_thread, NULL);
   if (rc != 0) {
     fprintf(stderr, "pthread_create admin: %s\n", strerror(rc));
+    (void)log_send(LOG_ERROR,
+                   "operation=main phase=complete program=tetrisd status=1 "
+                   "reason=admin_thread");
     return 1;
   }
 
   rc = pthread_create(&listener, NULL, listener_thread, NULL);
   if (rc != 0) {
     fprintf(stderr, "pthread_create listener: %s\n", strerror(rc));
+    (void)log_send(LOG_ERROR,
+                   "operation=main phase=complete program=tetrisd status=1 "
+                   "reason=listener_thread");
     return 1;
   }
 
   rc = pthread_create(&ctl, NULL, ctl_thread, NULL);
   if (rc != 0) {
     fprintf(stderr, "pthread_create ctl: %s\n", strerror(rc));
+    (void)log_send(LOG_ERROR,
+                   "operation=main phase=complete program=tetrisd status=1 "
+                   "reason=ctl_thread");
     return 1;
   }
 
@@ -641,5 +726,7 @@ int main(void) {
     perror("tetrisd: admin quit pipe");
 
   pthread_join(admin, NULL);
+  (void)log_send(LOG_INFO,
+                 "operation=main phase=complete program=tetrisd status=0");
   return 0;
 }

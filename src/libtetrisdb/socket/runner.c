@@ -59,29 +59,27 @@ int tdb_runner_opts_load(tdb_runner_opts_t *opts) {
   if (opts == NULL)
     return -1;
 
-  /* Seeded by the caller, written back only if every directive is usable. */
-  tdb_runner_opts_t o = *opts;
-
-  if (rc_get("db_dir", NULL, o.dir, sizeof o.dir) != RC_VALUE_FOUND)
+  /* Every field is written by the call that reads it, with conf.h's default as
+   * that call's fallback, so nothing is seeded and then overwritten. recover
+   * is not a directive and is left as the caller set it. */
+  if (rc_get("db_dir", TDB_DEFAULT_DIR, opts->dir, sizeof opts->dir) ==
+      RC_VALUE_INVALID)
     return refuse("db_dir");
-  /* o.ipc is MAX_IPC_PATH, so "longer than a unix socket path can be" is the
-   * same failure as "longer than the buffer" and needs no separate rule. */
-  if (rc_get("db_ipc", NULL, o.ipc, sizeof o.ipc) != RC_VALUE_FOUND)
+  /* opts->ipc is MAX_IPC_PATH, so "longer than a unix socket path can be" is
+   * the same failure as "longer than the buffer" and needs no separate rule. */
+  if (rc_get("db_ipc", TDB_DEFAULT_IPC, opts->ipc, sizeof opts->ipc) ==
+      RC_VALUE_INVALID)
     return refuse("db_ipc");
-  if (rc_get("db_jar", NULL, o.jar, sizeof o.jar) != RC_VALUE_FOUND)
+  if (rc_get("db_jar", TDB_DEFAULT_JAR, opts->jar, sizeof opts->jar) ==
+      RC_VALUE_INVALID)
     return refuse("db_jar");
-  if (rc_get("db_java", NULL, o.java, sizeof o.java) != RC_VALUE_FOUND)
+  if (rc_get("db_java", TDB_DEFAULT_JAVA, opts->java, sizeof opts->java) ==
+      RC_VALUE_INVALID)
     return refuse("db_java");
-  if (rc_get_int("db_sessions", 1, MAX_SESSIONS, &o.sessions) != RC_VALUE_FOUND)
+  if (rc_get_int("db_sessions", TDB_DEFAULT_SESSIONS, 1, MAX_SESSIONS,
+                 &opts->sessions) == RC_VALUE_INVALID)
     return refuse("db_sessions");
-  /* db_timeout is validated with a NULL destination: bin/tetrisdb owns the
-   * namespace and refuses a bad value while an operator is watching, but the
-   * key is consumed by bin/session's login path, not by the launcher. */
-  if (rc_get_int("db_timeout", TDB_TIMEOUT_MIN_MS, TDB_TIMEOUT_MAX_MS, NULL) !=
-      RC_VALUE_FOUND)
-    return refuse("db_timeout");
 
-  *opts = o;
   return 0;
 }
 

@@ -1,13 +1,3 @@
-/*
- * logmsg.c - sender side of the tetriSH logging IPC, plus level helpers.
- *
- * The sender is deliberately tiny and failure-tolerant: one process-wide
- * non-blocking datagram socket, connect()ed to tetrislogd's path so that a
- * send needs no address and the kernel can report a vanished daemon. Nothing
- * here can block, allocate, or abort, because every tetriSH component calls
- * it from paths where a stall would be visible to a player.
- */
-
 #include "libcommon/logmsg.h"
 
 #include "libcommon/rc.h"
@@ -24,34 +14,11 @@
 #include <unistd.h>
 
 /* Process-wide sender state. -1 fd means "not open": every send is a drop. */
-static int g_fd = -1;
-static char g_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
-static unsigned long
-    g_dropped; /**< Lifetime drops; returned by log_dropped(). */
-static unsigned long g_unreported; /**< Drops tetrislogd has not been told
-                                      about; rides the next successful send. */
-static int g_max_attempts = 2;     /* overridable via log_send_attempts in rc */
-
-void log_load_rc(void) {
-  if (rc_get_int("log_send_attempts", 1, 1000, &g_max_attempts) !=
-      RC_VALUE_FOUND)
-    fprintf(stderr, "libcommon: rc: invalid log_send_attempts, keeping %d\n",
-            g_max_attempts);
-}
-
-const char *log_level_str(log_level_t level) {
-  switch (level) {
-  case LOG_INFO:
-    return "INFO ";
-  case LOG_WARN:
-    return "WARN ";
-  case LOG_ERROR:
-    return "ERROR";
-  case LOG_DEBUG:
-    return "DEBUG";
-  }
-  return "?????";
-}
+static int glb_fd = -1;
+static char glb_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+static unsigned long glb_dropped;    /**< Lifetime drops */
+static unsigned long glb_unreported; /**< Current unreported drops */
+static int glb_max_attempts; /* overridable via log_send_attempts in rc */
 
 int log_level_rank(log_level_t level) {
   switch (level) {
@@ -90,11 +57,10 @@ int log_level_parse(const char *name, log_level_t *out) {
   return -1;
 }
 
-/* Open and connect the datagram socket to g_path. Returns 0 or -1 (errno). */
-static int sender_connect(void) {
+static int sender_connect_socket(void) {
   struct sockaddr_un addr;
 
-  if (g_path[0] == '\0') {
+  if (glb_path[0] == '\0') {
     errno = EINVAL;
     return -1;
   }
@@ -103,16 +69,17 @@ static int sender_connect(void) {
   if (fd < 0)
     return -1;
 
-  /* Non-blocking: a wedged reader must cost records, never wall-clock. */
   int flags = fcntl(fd, F_GETFL, 0);
   if (flags >= 0)
+    /* O_NONBLOCK => a send() on this socket never blocks the caller */
     (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-  (void)fcntl(fd, F_SETFD, FD_CLOEXEC); /* never leak into exec'd children */
+  /* FD_CLOEXEC => the fd is automatically closed if this process later
+   * execs a child */
+  (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
-  /* Length was validated in log_open(), so this cannot truncate. */
-  memcpy(addr.sun_path, g_path, strlen(g_path) + 1);
+  memcpy(addr.sun_path, glb_path, strlen(glb_path) + 1);
 
   if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
     int saved = errno;
@@ -121,17 +88,14 @@ static int sender_connect(void) {
     return -1;
   }
 
-  g_fd = fd;
+  glb_fd = fd;
   return 0;
 }
 
-/** Drops the socket without the farewell record log_close() sends. Called by
- * log_close() and by log_vsend()'s reconnect, which must not recurse into it.
- */
-static void sender_disconnect(void) {
-  if (g_fd >= 0) {
-    close(g_fd);
-    g_fd = -1;
+static void sender_disconnect_socket(void) {
+  if (glb_fd >= 0) {
+    close(glb_fd);
+    glb_fd = -1;
   }
 }
 
@@ -140,32 +104,30 @@ int log_open(const char *socket_path) {
     errno = EINVAL;
     return -1;
   }
-  if (strlen(socket_path) >= sizeof(g_path)) {
+  if (strlen(socket_path) >= sizeof(glb_path)) {
     errno = ENAMETOOLONG;
     return -1;
   }
-
+  /* Tear down existing connection first. */
   log_close();
-  memcpy(g_path, socket_path, strlen(socket_path) + 1);
-  log_load_rc();
-  return sender_connect();
+  memcpy(glb_path, socket_path, strlen(socket_path) + 1);
+  (void)rc_get_int("log_send_attempts", 2, 1, 1000, &glb_max_attempts);
+  return sender_connect_socket();
 }
 
 void log_close(void) {
-  if (g_fd >= 0 && g_unreported > 0)
+  if (glb_fd >= 0 && glb_unreported > 0)
     (void)log_send(LOG_WARN, "sender exiting with %lu dropped records",
-                   g_unreported);
-  sender_disconnect();
+                   glb_unreported);
+  sender_disconnect_socket();
 }
 
-unsigned long log_dropped(void) { return g_dropped; }
+unsigned long get_log_dropped(void) { return glb_dropped; }
 
-/** Counts one record this process could not deliver. Both counters move
- * together: g_dropped is for us, g_unreported is for the daemon. */
 static int drop_one(void) {
-  g_dropped++;
-  if (g_unreported < ULONG_MAX)
-    g_unreported++;
+  glb_dropped++;
+  if (glb_unreported < ULONG_MAX)
+    glb_unreported++;
   return -1;
 }
 
@@ -175,47 +137,30 @@ int log_vsend(log_level_t level, const char *fmt, va_list ap) {
   if (fmt == NULL)
     return drop_one();
 
-  /* Zero the whole struct: the padding between fields travels over the
-   * wire, and leaking stack bytes to another process is a disclosure bug. */
   memset(&m, 0, sizeof(m));
   m.pid = getpid();
   m.level = level;
-  /* Piggyback the outstanding drop report. Saturating rather than wrapping
-   * keeps an implausible sender (four billion drops between two successful
-   * sends) merely inaccurate instead of reporting a small number. */
-  unsigned long report = g_unreported > UINT32_MAX ? UINT32_MAX : g_unreported;
-  m.dropped = (uint32_t)report;
-  /* vsnprintf always NUL-terminates and truncates - exactly the contract
-   * logmsg.h promises the receiver. A negative return (encoding error)
-   * leaves msg as the empty string, which is still a valid record. */
+  /* Piggyback the outstanding drop report. */
+  m.dropped = glb_unreported;
+  /* vsnprintf always NUL-terminates and truncates */
   (void)vsnprintf(m.msg, sizeof(m.msg), fmt, ap);
 
-  if (g_fd < 0 && sender_connect() < 0)
+  if (glb_fd < 0 && sender_connect_socket() < 0)
     return drop_one();
 
-  for (int attempt = 0; attempt < g_max_attempts; attempt++) {
-    if (send(g_fd, &m, sizeof(m), 0) == (ssize_t)sizeof(m)) {
-      /* Handed over, so the daemon now owns exactly the count this
-       * datagram carried. Subtract rather than zero: a saturated report
-       * leaves the remainder outstanding for the next record. */
-      g_unreported -= report;
+  for (int attempt = 0; attempt < glb_max_attempts; attempt++) {
+    if (send(glb_fd, &m, sizeof(m), 0) == (ssize_t)sizeof(m)) {
+      glb_unreported -= m.dropped;
       return 0;
     }
 
-    /* The daemon was restarted (its socket file is a new inode) or has
-     * not bound yet: our connected fd is stale. Re-connect once and
-     * retry. Any other error - notably EAGAIN, the receive queue being
-     * full - is a plain drop.
-     *
-     * The exact errno for "peer went away" is not portable: macOS reports
-     * ECONNRESET, Linux ECONNREFUSED, and a never-bound path ENOENT, so
-     * treat the whole family as recoverable. */
+    /* This whitelist is "the peer/socket went away" errors */
     if (errno != ECONNRESET && errno != ECONNREFUSED && errno != ENOENT &&
         errno != ENOTCONN && errno != EPIPE)
       break;
 
-    sender_disconnect();
-    if (sender_connect() < 0)
+    sender_disconnect_socket();
+    if (sender_connect_socket() < 0)
       break;
   }
 

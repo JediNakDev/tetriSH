@@ -101,7 +101,7 @@ incomplete, which is worth knowing before you trust it while debugging.
 | `LOG_ERROR` | something failed and the feature did not happen         |
 | `LOG_WARN`  | something unexpected, handled                           |
 | `LOG_INFO`  | lifecycle: started, stopped, client joined, round ended |
-| `LOG_DEBUG` | per-tick or per-message detail                          |
+| `LOG_DEBUG` | per-tick or internal per-message detail                 |
 
 `log_level` in `.tetrishrc` filters at the daemon, so `LOG_DEBUG` costs a
 datagram even when it will be discarded. Do not put `log_send` inside a 20 Hz
@@ -115,24 +115,25 @@ request and response, room state change, and admin action **must** be logged
 with a timestamp"). The timestamp is not your problem - `tetrislogd` stamps
 every record on arrival. Getting a `log_send` to each of these sites is.
 
-| # | Category                    | Where it belongs                                     | Level   |
-| - | --------------------------- | ---------------------------------------------------- | ------- |
-| 1 | Connection event            | after `accept()` and on session teardown             | `INFO`  |
-| 2 | Secure session established  | after the handshake completes, before the first frame | `INFO`  |
-| 3 | HTTTP request and response  | per message, method + path + status                  | `DEBUG` |
-| 4 | Room state change           | join, leave, start, game over, line clear            | `INFO`  |
-| 5 | Admin action                | every `tetrisctl` command that changes something     | `INFO`  |
+| #   | Category                   | Where it belongs                                      | Level   |
+| --- | -------------------------- | ----------------------------------------------------- | ------- |
+| 1   | Connection event           | after `accept()` and on session teardown              | `INFO`  |
+| 2   | Secure session established | after the handshake completes, before the first frame | `INFO`  |
+| 3   | HTTTP request and response | boundary record with method + path + status           | `INFO`  |
+| 4   | Room lifecycle change      | join, leave, start, game over, round reset            | `INFO`  |
+| 5   | Admin action               | every `tetrisctl` command that changes something      | `INFO`  |
 
 Notes that save a round of rework:
 
-- **Category 3 at `DEBUG`, the rest at `INFO`.** Per-message logging is the
-  only one with request-rate volume, and this is exactly what `log_level` is
-  for: an operator turns it down to `info` and keeps the other four.
+- **HTTTP boundaries at `INFO`, internal gameplay work at `DEBUG`.** This keeps
+  player-visible requests observable while the 20 Hz mechanics remain
+  filterable with `log_level`.
 - **A failed action is still an event.** A rejected `JOIN` or a refused admin
   command is worth an `ERROR`/`WARN` record; only logging successes hides the
   interesting half.
-- **Log after the fact, not before.** "connection from X" belongs after
-  `accept()` returns, so the record describes something that happened.
+- **Log one completion around the real operation.** A connection record belongs
+  after `accept()` returns, so it describes an event that actually happened and
+  includes the final status.
 - **The forked session worker logs for itself.** `bin/session` is `exec`ed, so
   it starts with no sender and must call `log_open()` of its own - categories
   2, 3 and part of 4 are its records, not the parent's.
@@ -163,7 +164,7 @@ carries the count with it, so the gap shows up in the daemon's log as
 ## Testing your integration
 
 ```sh
-./bin/tetrislogd -f - -e          # foreground, log to stdout, echo to stderr
+./bin/tetrislogd                  # foreground; log_path = - in .tetrishrc for stdout
 ```
 
 Run your daemon against it and watch the records arrive. `tests/test_logd.c`
@@ -394,11 +395,11 @@ everything else.
 `tetrislogd` is the reference implementation, and small enough to read in one
 sitting:
 
-| Step                         | Where                                                        |
-| ---------------------------- | ------------------------------------------------------------ |
-| options and rc keys          | `src/tetrislogd/config.c`, `include/tetrislogd/tetrislogd.h` |
-| directory default            | `DEFAULT_DB_DIR` in `src/tetrislogd/main.c`                  |
-| create, start, seed the id   | `mirror_open()` in `src/tetrislogd/sink.c`                   |
-| build and submit a statement | `mirror_write()` in `src/tetrislogd/sink.c`                  |
-| clean shutdown and counters  | end of `logd_run()` in `src/tetrislogd/sink.c`               |
-| tests, including injection   | `tests/test_db.c`                                            |
+| Step                         | Where                                                    |
+| ---------------------------- | -------------------------------------------------------- |
+| options and rc keys          | `src/tetrislogd/config.c`, `include/tetrislogd/logger.h` |
+| directory default            | `DEFAULT_DB_DIR` in `src/tetrislogd/main.c`              |
+| create, start, seed the id   | `mirror_open()` in `src/tetrislogd/sink.c`               |
+| build and submit a statement | `mirror_write()` in `src/tetrislogd/sink.c`              |
+| clean shutdown and counters  | end of `logd_run()` in `src/tetrislogd/sink.c`           |
+| tests, including injection   | `tests/test_db.c`                                        |

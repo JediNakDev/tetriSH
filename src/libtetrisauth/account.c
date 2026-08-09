@@ -124,7 +124,7 @@ static tdb_socket_t *conn_open(void) {
 static sem_t *reg_acquire(void) {
   sem_t *sem = sem_open(REG_SEM_NAME, O_CREAT, 0600, 1);
   if (sem == SEM_FAILED) {
-    log_send(LOG_ERROR, "auth: sem_open(" REG_SEM_NAME ") failed: %s",
+    log_send(LOG_DEBUG, "auth: sem_open(" REG_SEM_NAME ") failed: %s",
              strerror(errno));
     return NULL;
   }
@@ -138,7 +138,7 @@ static sem_t *reg_acquire(void) {
     waited_us += (int)nap;
   }
 
-  log_send(LOG_ERROR,
+  log_send(LOG_DEBUG,
            "auth: no turn at " REG_SEM_NAME " within %d ms; registration "
            "answered 500",
            REG_WAIT_MS);
@@ -193,6 +193,7 @@ static long long next_id(const char *body) {
 }
 
 acct_status_t account_login(const char *name, const cred_t *c, long long *id) {
+  log_send(LOG_DEBUG, "account login lookup user=%s", name);
   char quoted[QUOTED_MAX];
   char sql[256];
   char body[BODY_MAX];
@@ -213,8 +214,12 @@ acct_status_t account_login(const char *name, const cred_t *c, long long *id) {
            quoted);
 
   tdb_socket_t *conn = conn_open();
-  if (conn == NULL)
+  if (conn == NULL) {
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
+  }
 
   /* One re-exec on TDB_RETRY. An auto-commit select is still a transaction and
    * can be picked as the deadlock victim while a registration upgrades a page
@@ -231,22 +236,32 @@ acct_status_t account_login(const char *name, const cred_t *c, long long *id) {
   tdb_socket_close(conn);
 
   if (st != TDB_OK) {
-    log_send(LOG_ERROR, "auth: login query failed (tdb status %d)", (int)st);
+    log_send(LOG_DEBUG, "auth: login query failed (tdb status %d)", (int)st);
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
 
   int rows = tdb_row_count(body);
   if (rows < 0) {
-    log_send(LOG_ERROR, "auth: the login reply carried no table");
+    log_send(LOG_DEBUG, "auth: the login reply carried no table");
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
-  if (rows == 0)
+  if (rows == 0) {
     /* #47 decision 13 made 404 and 401 distinguishable, so there is no dummy
      * salt and no PBKDF2 on this path. The early return IS the decision, not a
      * timing leak to close: deleting it to equalise latency would restore a
      * property the design gave up on purpose, and leaving it in place without
      * knowing that is how it gets deleted next year. */
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_NO_USER);
     return ACCT_NO_USER;
+  }
 
   const char *f[4];
   size_t len[4];
@@ -255,23 +270,35 @@ acct_status_t account_login(const char *name, const cred_t *c, long long *id) {
     /* Fields are POSITIONAL. More or fewer than the projection asked for is a
      * schema disagreement, and reading on would compare a digest against a
      * salt with nothing anywhere reporting it. */
-    log_send(LOG_ERROR, "auth: a user row has %d fields, expected 4", fields);
+    log_send(LOG_DEBUG, "auth: a user row has %d fields, expected 4", fields);
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
   if (len[1] != SALT_HEX_LEN || len[2] != DIGEST_HEX_LEN) {
-    log_send(LOG_ERROR, "auth: a user row has a malformed salt or digest");
+    log_send(LOG_DEBUG, "auth: a user row has a malformed salt or digest");
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
 
   char text[32];
   if (field_text(f[0], len[0], text, sizeof text) != 0) {
-    log_send(LOG_ERROR, "auth: a user row has an unreadable id");
+    log_send(LOG_DEBUG, "auth: a user row has an unreadable id");
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
   long long uid = strtoll(text, NULL, 10);
 
   if (field_text(f[3], len[3], text, sizeof text) != 0) {
-    log_send(LOG_ERROR, "auth: a user row has an unreadable iteration count");
+    log_send(LOG_DEBUG, "auth: a user row has an unreadable iteration count");
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
   /* THIS ROW's iteration count, never the configured one. That is what the
@@ -280,23 +307,35 @@ acct_status_t account_login(const char *name, const cred_t *c, long long *id) {
    * with. */
   int iters = (int)strtol(text, NULL, 10);
   if (iters < 1) {
-    log_send(LOG_ERROR, "auth: a user row has an unusable iteration count");
+    log_send(LOG_DEBUG, "auth: a user row has an unusable iteration count");
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
 
   char want[DIGEST_HEX_LEN + 1];
   if (cred_hash(c, f[1], len[1], iters, want, sizeof want) != 0) {
-    log_send(LOG_ERROR, "auth: PBKDF2 failed on the login path");
+    log_send(LOG_DEBUG, "auth: PBKDF2 failed on the login path");
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
 
   int match = CRYPTO_memcmp(want, f[2], DIGEST_HEX_LEN) == 0;
   OPENSSL_cleanse(want, sizeof want);
 
-  if (!match)
+  if (!match) {
+    (void)log_send(LOG_INFO,
+                   "operation=account_login phase=complete status=%d",
+                   ACCT_BAD_PASSWORD);
     return ACCT_BAD_PASSWORD;
+  }
 
   *id = uid;
+  (void)log_send(LOG_INFO,
+                 "operation=account_login phase=complete status=%d", ACCT_OK);
   return ACCT_OK;
 }
 
@@ -310,6 +349,7 @@ acct_status_t account_login(const char *name, const cred_t *c, long long *id) {
 static tdb_status_t register_txn(tdb_socket_t *conn, const char *quoted,
                                  const char *salt_hex, const char *digest_hex,
                                  int iters, int *taken, long long *id) {
+  log_send(LOG_DEBUG, "account registration transaction iterations=%d", iters);
   char sql[512];
   char body[BODY_MAX];
   tdb_status_t st;
@@ -317,8 +357,11 @@ static tdb_status_t register_txn(tdb_socket_t *conn, const char *quoted,
   *taken = 0;
 
   st = tdb_socket_exec(conn, "set transaction read write;", NULL, 0);
-  if (st != TDB_OK)
+  if (st != TDB_OK) {
+    (void)log_send(LOG_INFO,
+                   "operation=register_txn phase=complete status=%d", st);
     return st;
+  }
 
   /* The id allocation is the first statement of the transaction, so the scan
    * that reads max(id) holds its locks until the insert that uses it commits
@@ -326,25 +369,39 @@ static tdb_status_t register_txn(tdb_socket_t *conn, const char *quoted,
    * expires before it is used. */
   st = tdb_socket_exec(conn, "select max(id) from " TETRISAUTH_DB_TABLE ";",
                        body, sizeof body);
-  if (st != TDB_OK)
+  log_send(LOG_DEBUG, "registration transaction allocated-id query status=%d",
+           st);
+  if (st != TDB_OK) {
+    (void)log_send(LOG_INFO,
+                   "operation=register_txn phase=complete status=%d", st);
     return st;
+  }
 
   long long next = next_id(body);
   if (next < 0) {
-    log_send(LOG_ERROR, "auth: could not read max(id) from the registration "
+    log_send(LOG_DEBUG, "auth: could not read max(id) from the registration "
                         "reply");
+    (void)log_send(LOG_INFO,
+                   "operation=register_txn phase=complete status=%d",
+                   TDB_ERROR);
     return TDB_ERROR;
   }
 
   snprintf(sql, sizeof sql,
            "select id from " TETRISAUTH_DB_TABLE " where name = %s;", quoted);
   st = tdb_socket_exec(conn, sql, body, sizeof body);
-  if (st != TDB_OK)
+  if (st != TDB_OK) {
+    (void)log_send(LOG_INFO,
+                   "operation=register_txn phase=complete status=%d", st);
     return st;
+  }
 
   int rows = tdb_row_count(body);
   if (rows < 0) {
-    log_send(LOG_ERROR, "auth: the existence check carried no table");
+    log_send(LOG_DEBUG, "auth: the existence check carried no table");
+    (void)log_send(LOG_INFO,
+                   "operation=register_txn phase=complete status=%d",
+                   TDB_ERROR);
     return TDB_ERROR;
   }
   if (rows > 0) {
@@ -354,6 +411,8 @@ static tdb_status_t register_txn(tdb_socket_t *conn, const char *quoted,
      * ends. */
     (void)tdb_socket_exec(conn, "rollback;", NULL, 0);
     *taken = 1;
+    (void)log_send(LOG_INFO,
+                   "operation=register_txn phase=complete status=%d", TDB_OK);
     return TDB_OK;
   }
 
@@ -365,19 +424,28 @@ static tdb_status_t register_txn(tdb_socket_t *conn, const char *quoted,
            " values (%lld, %s, '%s', '%s', %d, %lld);",
            next, quoted, salt_hex, digest_hex, iters, (long long)time(NULL));
   st = tdb_socket_exec(conn, sql, NULL, 0);
-  if (st != TDB_OK)
+  if (st != TDB_OK) {
+    (void)log_send(LOG_INFO,
+                   "operation=register_txn phase=complete status=%d", st);
     return st;
+  }
 
   st = tdb_socket_exec(conn, "commit;", NULL, 0);
-  if (st != TDB_OK)
+  if (st != TDB_OK) {
+    (void)log_send(LOG_INFO,
+                   "operation=register_txn phase=complete status=%d", st);
     return st;
+  }
 
   *id = next;
+  (void)log_send(LOG_INFO,
+                 "operation=register_txn phase=complete status=%d", TDB_OK);
   return TDB_OK;
 }
 
 acct_status_t account_register(const char *name, const cred_t *c,
                                long long *id) {
+  log_send(LOG_DEBUG, "account registration requested user=%s", name);
   const auth_conf_t *conf = auth_conf();
   char quoted[QUOTED_MAX];
   char salt_hex[SALT_HEX_LEN + 1];
@@ -387,24 +455,37 @@ acct_status_t account_register(const char *name, const cred_t *c,
   tdb_quote(quoted, sizeof quoted, name);
 
   if (cred_new_salt(salt_hex, sizeof salt_hex) != 0) {
-    log_send(LOG_ERROR, "auth: RAND_bytes failed while making a salt");
+    log_send(LOG_DEBUG, "auth: RAND_bytes failed while making a salt");
+    (void)log_send(LOG_INFO,
+                   "operation=account_register phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
   /* Before the semaphore and before the connection, so the 65 ms nobody can
    * avoid is spent while holding neither. */
   if (cred_hash(c, salt_hex, strlen(salt_hex), conf->pbkdf2_iters, digest_hex,
                 sizeof digest_hex) != 0) {
-    log_send(LOG_ERROR, "auth: PBKDF2 failed on the registration path");
+    log_send(LOG_DEBUG, "auth: PBKDF2 failed on the registration path");
+    (void)log_send(LOG_INFO,
+                   "operation=account_register phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
 
   sem_t *sem = reg_acquire();
-  if (sem == NULL)
+  if (sem == NULL) {
+    (void)log_send(LOG_INFO,
+                   "operation=account_register phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
+  }
 
   tdb_socket_t *conn = conn_open();
   if (conn == NULL) {
     reg_release(sem);
+    (void)log_send(LOG_INFO,
+                   "operation=account_register phase=complete status=%d",
+                   ACCT_UNAVAILABLE);
     return ACCT_UNAVAILABLE;
   }
 
@@ -418,7 +499,7 @@ acct_status_t account_register(const char *name, const cred_t *c,
       continue;
     }
     if (st != TDB_OK) {
-      log_send(LOG_ERROR, "auth: registration failed (tdb status %d)", (int)st);
+      log_send(LOG_DEBUG, "auth: registration failed (tdb status %d)", (int)st);
       break;
     }
     result = taken ? ACCT_TAKEN : ACCT_OK;
@@ -427,5 +508,8 @@ acct_status_t account_register(const char *name, const cred_t *c,
 
   tdb_socket_close(conn);
   reg_release(sem);
+  (void)log_send(LOG_INFO,
+                 "operation=account_register phase=complete status=%d",
+                 result);
   return result;
 }

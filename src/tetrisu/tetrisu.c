@@ -120,11 +120,8 @@ int main(int argc, char **argv) {
   char ca_path[PATH_MAX];
   (void)rc_get("ca_path", DEFAULT_CA_PATH, ca_path, sizeof ca_path);
 
-  int port = DEFAULT_PORT;
-  if (rc_get_int("listen_port", 1, 65535, &port) != RC_VALUE_FOUND) {
-    fprintf(stderr, "tetrisu: %s: bad listen_port\n", RC_PATH);
-    return 1;
-  }
+  int port;
+  (void)rc_get_int("listen_port", DEFAULT_PORT, 1, 65535, &port);
 
   if (argc >= 2 && strcmp(argv[1], "--help") == 0) {
     usage(argv[0], port);

@@ -143,6 +143,8 @@ static bool attempts_exhausted(void) {
  * account and then fail to mint - which would answer 500 and then 409 on the
  * retry, corrupting the meaning 409 was given. */
 static int credential_flow(const htttp_request_t *req, bool is_register) {
+  log_send(LOG_DEBUG, "authentication request method=%s body_len=%u",
+           is_register ? "REGISTER" : "LOGIN", req->body_len);
   unsigned char secret[SECRET_MAX];
   char token[JWT_MAX_LEN];
   char name[MAX_PLAYER_NAME];
@@ -164,6 +166,8 @@ static int credential_flow(const htttp_request_t *req, bool is_register) {
     status = 400;
     goto done;
   }
+  log_send(LOG_DEBUG, "authentication credentials parsed method=%s user=%s",
+           is_register ? "REGISTER" : "LOGIN", name);
   /* The password bounds are REGISTER's only. Enforcing a minimum at LOGIN
    * would make every existing account permanently unloggable the day the
    * minimum is raised (#47 decision 8). */
@@ -204,7 +208,7 @@ static int credential_flow(const htttp_request_t *req, bool is_register) {
   claims.exp = claims.iat + auth_conf()->token_ttl;
 
   if (jwt_mint(token, sizeof token, &claims, secret, (size_t)secret_len) != 0) {
-    log_send(LOG_ERROR, "auth: could not mint a token for '%s'", name);
+    log_send(LOG_DEBUG, "auth: could not mint a token for '%s'", name);
     status = 500;
     goto done;
   }
@@ -216,6 +220,11 @@ static int credential_flow(const htttp_request_t *req, bool is_register) {
   status = 200;
 
 done:
+  (void)log_send(status >= 500 ? LOG_ERROR
+                               : status >= 400 ? LOG_WARN : LOG_INFO,
+                 "operation=credential_flow phase=complete method=%s "
+                 "status=%d",
+                 is_register ? "REGISTER" : "LOGIN", status);
   OPENSSL_cleanse(secret, sizeof secret);
   /* The token goes out in the 200's body and the client discards it (#46
    * decision 5). Nothing in tetriSH ever verifies one. */
@@ -232,6 +241,7 @@ done:
 static void accept_guest(void) {
   g_name[0] = '\0';
   reply(200, NULL);
+  log_send(LOG_INFO, "operation=accept_guest phase=complete status=200");
 }
 
 /*
@@ -269,22 +279,34 @@ static auth_method_t auth_method_of(const htttp_request_t *req) {
 /* One frame during the pre-auth exchange. True once the client is an account
  * or an accepted guest. */
 static bool pre_auth_frame(const htttp_request_t *req) {
+  log_send(LOG_DEBUG, "processing pre-authentication method=%s body_len=%u",
+           req->method, req->body_len);
   switch (auth_method_of(req)) {
   case AUTH_GUEST:
     accept_guest();
+    (void)log_send(LOG_INFO,
+                   "operation=pre_auth_frame phase=complete method=GUEST "
+                   "status=1");
     return true;
-  case AUTH_LOGIN:
+  case AUTH_LOGIN: {
     return counted(credential_flow(req, false)) == 200;
-  case AUTH_REGISTER:
+  }
+  case AUTH_REGISTER: {
     return counted(credential_flow(req, true)) == 200;
+  }
   case AUTH_NONE:
   default:
     reply(401, NULL);
+    (void)log_send(LOG_WARN,
+                   "operation=pre_auth_frame phase=complete method=%s "
+                   "status=401",
+                   req->method);
     return false;
   }
 }
 
 int tauth_login(session_t *sh) {
+  log_send(LOG_DEBUG, "authentication gate opened fd=%d", sh->fd);
   uint8_t buf[SESSION_MAX_FRAME];
   int verdict;
 
@@ -325,6 +347,8 @@ int tauth_login(session_t *sh) {
   }
 
   OPENSSL_cleanse(buf, sizeof buf);
+  (void)log_send(LOG_INFO,
+                 "operation=tauth_login phase=complete status=%d", verdict);
   return verdict;
 }
 
@@ -338,6 +362,9 @@ bool tauth_offer(const htttp_request_t *req, const SessionState *st) {
     return false;
 
   reply(409, NULL);
+  (void)log_send(LOG_WARN,
+                 "operation=tauth_offer phase=complete method=%s status=409",
+                 req->method);
 
   if (req->body != NULL && req->body_len > 0)
     OPENSSL_cleanse((void *)(uintptr_t)req->body, req->body_len);

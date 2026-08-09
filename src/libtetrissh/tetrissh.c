@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "libtetrissh/tetrissh.h"
 #include "common.h"
+#include "libcommon/logmsg.h"
 
 _Static_assert(sizeof(((session_t *)0)->key) == SESSION_KEY_LEN,
                "session_t.key must match SESSION_KEY_LEN in common.h");
@@ -51,6 +52,7 @@ static int read_u32(int fd, uint32_t *value)
  * the stack copy of the session key. s is only written on success. */
 int session_connect(session_t *s, int fd, const char *ca_path)
 {
+    log_send(LOG_DEBUG, "secure client handshake fd=%d ca=%s", fd, ca_path);
     int rc = SESSION_OK;
     unsigned char *signed_nonce_len_buf = NULL;
     unsigned char *signed_nonce = NULL;
@@ -65,7 +67,13 @@ int session_connect(session_t *s, int fd, const char *ca_path)
     memset(s, 0, sizeof(*s));
 
     if (RAND_bytes(nonce, sizeof(nonce)) != 1)
+    {
+        (void)log_send(
+            LOG_INFO,
+            "operation=session_connect phase=complete status=%d",
+            SESSION_ERR_CRYPTO);
         return SESSION_ERR_CRYPTO;
+    }
     size_t nonce_len = sizeof(nonce);
 
     if (send_int(fd, nonce_len) < 0 || send_all(fd, nonce, nonce_len) < 0)
@@ -120,6 +128,8 @@ int session_connect(session_t *s, int fd, const char *ca_path)
         goto fail;
     }
     TSSH_LOG("tetrissh: verified server cert\n");
+    log_send(LOG_DEBUG, "secure session fd=%d server certificate verified",
+             fd);
 
     if (!verify_message_pss(server_cert, signed_nonce, signed_nonce_len, nonce, nonce_len))
     {
@@ -168,6 +178,8 @@ fail:
     free(sym_key);
     X509_free(server_cert);
     EVP_PKEY_free(server_pub);
+    (void)log_send(LOG_INFO,
+                   "operation=session_connect phase=complete status=%d", rc);
     return rc;
 }
 
@@ -175,6 +187,8 @@ fail:
  * session_connect; the decrypted key buffer is cleansed before free. */
 int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
 {
+    log_send(LOG_DEBUG, "secure server handshake fd=%d cert=%s", fd,
+             cert_path);
     int rc = SESSION_OK;
     unsigned char *nonce_len_buf = NULL;
     unsigned char *nonce = NULL;
@@ -260,6 +274,7 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
         goto fail;
     }
     TSSH_LOG("tetrissh: authentication phase done\n");
+    log_send(LOG_DEBUG, "secure session fd=%d nonce signed and cert sent", fd);
 
     symkey_len_buf = read_bytes(fd, INT_BYTES);
     if (!symkey_len_buf)
@@ -304,6 +319,8 @@ fail:
     free(symkey_len_buf);
     free(symkey_buf);
     free(key_buf);
+    (void)log_send(LOG_INFO,
+                   "operation=session_accept phase=complete status=%d", rc);
     return rc;
 }
 
@@ -311,6 +328,8 @@ fail:
 
 int session_send(session_t *s, const uint8_t *buf, uint32_t len)
 {
+    log_send(LOG_DEBUG, "sending encrypted frame fd=%d plaintext_len=%u",
+             s->fd, len);
     if (!s->established)
     {
         TSSH_LOG("tetrissh: send before handshake\n");
@@ -338,6 +357,8 @@ int session_send(session_t *s, const uint8_t *buf, uint32_t len)
 
 int session_recv(session_t *s, uint8_t *buf, uint32_t *len)
 {
+    log_send(LOG_DEBUG, "receiving encrypted frame fd=%d capacity=%u", s->fd,
+             *len);
     if (!s->established)
     {
         TSSH_LOG("tetrissh: recv before handshake\n");

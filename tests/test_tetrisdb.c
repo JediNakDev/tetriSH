@@ -705,8 +705,8 @@ static int test_check_rejects_invalid_configuration_without_changes(void) {
   snprintf(path, sizeof path, "%s/.tetrishrc", root);
   int fd = open(path, O_WRONLY | O_APPEND);
   CHECK(fd >= 0, "open fixture config");
-  const char *bad = "auth_typo = 1\n";
-  CHECK(write_all(fd, bad, strlen(bad)) == 0, "append unknown auth key");
+  const char *bad = "auth_max_attempts = 0\n";
+  CHECK(write_all(fd, bad, strlen(bad)) == 0, "append invalid auth key");
   close(fd);
 
   char output[4096];

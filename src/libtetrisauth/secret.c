@@ -144,19 +144,19 @@ int tauth_secret_load(const char *root, unsigned char *out, size_t outlen) {
   char defect[128];
 
   if (build_path(root, path, sizeof path) != 0) {
-    log_send(LOG_ERROR, "auth/jwt_secret: path too long for root '%s'", root);
+    log_send(LOG_DEBUG, "auth/jwt_secret: path too long for root '%s'", root);
     return -1;
   }
 
   long len;
   int fd = open_validated(path, &len, defect, sizeof defect, NULL);
   if (fd < 0) {
-    log_send(LOG_ERROR, "%s: %s", path, defect);
+    log_send(LOG_DEBUG, "%s: %s", path, defect);
     return -1;
   }
 
   if ((size_t)len > outlen) {
-    log_send(LOG_ERROR,
+    log_send(LOG_DEBUG,
              "%s: %ld bytes does not fit the caller's %zu-byte buffer",
              path, len, outlen);
     close(fd);
@@ -169,12 +169,12 @@ int tauth_secret_load(const char *root, unsigned char *out, size_t outlen) {
     if (n < 0) {
       if (errno == EINTR)
         continue;
-      log_send(LOG_ERROR, "%s: read failed: %s", path, strerror(errno));
+      log_send(LOG_DEBUG, "%s: read failed: %s", path, strerror(errno));
       close(fd);
       return -1;
     }
     if (n == 0) {
-      log_send(LOG_ERROR, "%s: short read (%zu of %ld bytes)", path, total, len);
+      log_send(LOG_DEBUG, "%s: short read (%zu of %ld bytes)", path, total, len);
       close(fd);
       return -1;
     }
@@ -186,6 +186,7 @@ int tauth_secret_load(const char *root, unsigned char *out, size_t outlen) {
 }
 
 int tauth_secret_provision(const char *root, char *err, size_t errlen) {
+  log_send(LOG_DEBUG, "provisioning authentication secret root=%s", root);
   char path[PATH_MAX];
   char defect[128];
 
@@ -194,6 +195,8 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen) {
 
   if (build_path(root, path, sizeof path) != 0) {
     set_err(err, errlen, "path too long for root '%s'", root);
+    (void)log_send(LOG_INFO,
+                   "operation=tauth_secret_provision phase=complete status=-1");
     return -1;
   }
 
@@ -206,10 +209,14 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen) {
   int fd = open_validated(path, &len, defect, sizeof defect, &absent);
   if (fd >= 0) {
     close(fd);
+    (void)log_send(LOG_INFO,
+                   "operation=tauth_secret_provision phase=complete status=0");
     return 0;
   }
   if (!absent) {
     set_err(err, errlen, "%s: %s", path, defect);
+    (void)log_send(LOG_INFO,
+                   "operation=tauth_secret_provision phase=complete status=-1");
     return -1;
   }
 
@@ -219,12 +226,16 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen) {
   int n = snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
   if (n <= 0 || (size_t)n >= sizeof tmp) {
     set_err(err, errlen, "path too long for root '%s'", root);
+    (void)log_send(LOG_INFO,
+                   "operation=tauth_secret_provision phase=complete status=-1");
     return -1;
   }
 
   int tfd = mkstemp(tmp);
   if (tfd < 0) {
     set_err(err, errlen, "%s: mkstemp: %s", tmp, strerror(errno));
+    (void)log_send(LOG_INFO,
+                   "operation=tauth_secret_provision phase=complete status=-1");
     return -1;
   }
 
@@ -277,9 +288,13 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen) {
   fd = open_validated(path, &len, defect, sizeof defect, NULL);
   if (fd < 0) {
     set_err(err, errlen, "%s: %s", path, defect);
+    (void)log_send(LOG_INFO,
+                   "operation=tauth_secret_provision phase=complete status=-1");
     return -1;
   }
   close(fd);
+  (void)log_send(LOG_INFO,
+                 "operation=tauth_secret_provision phase=complete status=0");
   return 0;
 
 fail:
@@ -287,5 +302,7 @@ fail:
   if (tfd >= 0)
     close(tfd);
   unlink(tmp);
+  (void)log_send(LOG_INFO,
+                 "operation=tauth_secret_provision phase=complete status=-1");
   return -1;
 }

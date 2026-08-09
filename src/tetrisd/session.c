@@ -22,6 +22,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "libcommon/logmsg.h"
 
 #include <openssl/pem.h>
 
@@ -146,21 +147,33 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
     if (strcmp(m, "MOVE") == 0) {
       int dir = body_byte(req); /* 0=left, 1=right */
       tetrisbrain_input(&s->game, dir ? MOVE_RIGHT : MOVE_LEFT);
+      (void)log_send(LOG_INFO,
+                     "operation=session_dispatch phase=complete method=MOVE "
+                     "status=200");
       return;
     }
     if (strcmp(m, "ROTATE") == 0) {
       int dir = body_byte(req); /* 0=left, 1=right */
       tetrisbrain_input(&s->game, dir ? MOVE_ROT_RIGHT : MOVE_ROT_LEFT);
+      (void)log_send(LOG_INFO,
+                     "operation=session_dispatch phase=complete method=ROTATE "
+                     "status=200");
       return;
     }
     if (strcmp(m, "DROP") == 0) {
       int type = body_byte(req); /* 0=soft, 1=hard */
       tetrisbrain_input(&s->game, type ? MOVE_HARD_DROP : MOVE_SOFT_DROP);
       session_flush_garbage(s); /* a drop can complete a clear */
+      (void)log_send(LOG_INFO,
+                     "operation=session_dispatch phase=complete method=DROP "
+                     "status=200");
       return;
     }
     if (strcmp(m, "HOLD") == 0) {
       tetrisbrain_input(&s->game, HOLD); /* HOLD() takes no argument */
+      (void)log_send(LOG_INFO,
+                     "operation=session_dispatch phase=complete method=HOLD "
+                     "status=200");
       return;
     }
   }
@@ -170,24 +183,40 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
     /* htttp.md: roomid 0=new, >0=that room. One raw byte (0..255). */
     AdminMsg out = {.type = ADMIN_JOIN, .room_id = body_byte(req)};
     tauth_name(out.name, sizeof out.name);
-    admin_send(s->admin_fd, &out);
+    int rc = admin_send(s->admin_fd, &out);
+    (void)log_send(rc == 0 ? LOG_INFO : LOG_ERROR,
+                   "operation=session_dispatch phase=complete method=JOIN "
+                   "status=%d",
+                   rc);
     /* admin replies with ADMIN_SESSION; handled in the main loop. */
     return;
   }
   if (strcmp(m, "LEAVE") == 0) {
     AdminMsg out = {.type = ADMIN_LEAVE};
-    admin_send(s->admin_fd, &out);
+    int rc = admin_send(s->admin_fd, &out);
+    (void)log_send(rc == 0 ? LOG_INFO : LOG_ERROR,
+                   "operation=session_dispatch phase=complete method=LEAVE "
+                   "status=%d",
+                   rc);
     return;
   }
   if (strcmp(m, "START") == 0) {
     AdminMsg out = {.type = ADMIN_START};
-    admin_send(s->admin_fd, &out);
+    int rc = admin_send(s->admin_fd, &out);
+    (void)log_send(rc == 0 ? LOG_INFO : LOG_ERROR,
+                   "operation=session_dispatch phase=complete method=START "
+                   "status=%d",
+                   rc);
     /* admin replies with ADMIN_SEED -> session_start_game(s, seed). */
     return;
   }
 
   /* Unknown / not-valid-in-this-phase method.
    * Error responses are out of scope per htttp.md, so ignore for now. */
+  (void)log_send(LOG_WARN,
+                 "operation=session_dispatch phase=complete method=%s "
+                 "status=400",
+                 m);
 }
 
 /* Serialize and send one request to the client. Shared by every push. */
@@ -202,8 +231,23 @@ static void push_request(session_t *sh, const char *method, const char *path,
 
   uint8_t out[SESSION_MAX_FRAME];
   uint32_t out_len = sizeof out;
-  if (htttp_serialize_request(&req, out, &out_len) == HTTTP_OK)
-    session_send(sh, out, out_len);
+  int rc = htttp_serialize_request(&req, out, &out_len);
+  if (rc != HTTTP_OK) {
+    (void)log_send(LOG_ERROR,
+                   "operation=push_request phase=complete method=%s status=%d",
+                   method, rc);
+    return;
+  }
+  rc = session_send(sh, out, out_len);
+  if (rc != SESSION_OK) {
+    (void)log_send(LOG_ERROR,
+                   "operation=push_request phase=complete method=%s status=%d",
+                   method, rc);
+    return;
+  }
+  (void)log_send(strcmp(method, "UPD_GAME") == 0 ? LOG_DEBUG : LOG_INFO,
+                 "operation=push_request phase=complete method=%s status=0",
+                 method);
 }
 
 /*
@@ -356,6 +400,10 @@ static void session_push_game(Session *s, session_t *sh) {
 }
 
 void session_main(int client_fd, int admin_fd) {
+  (void)log_send(LOG_INFO,
+                 "operation=session_main event=started client_fd=%d "
+                 "admin_fd=%d status=0",
+                 client_fd, admin_fd);
   Session s;
   session_reset(&s, client_fd, admin_fd);
 
@@ -372,6 +420,9 @@ void session_main(int client_fd, int admin_fd) {
   EVP_PKEY *priv = load_server_key(key_path);
   if (priv == NULL) {
     fprintf(stderr, "session: cannot load private key %s\n", key_path);
+    (void)log_send(LOG_ERROR,
+                   "operation=session_main phase=complete status=-1 "
+                   "reason=private_key");
     close(client_fd);
     close(admin_fd);
     return;
@@ -379,12 +430,23 @@ void session_main(int client_fd, int admin_fd) {
 
   session_t sh;
   int hs = session_accept(&sh, client_fd, priv, cert_path_buf);
+  log_send(LOG_DEBUG, "player session handshake status=%d", hs);
   /* The key is only needed to sign the handshake nonce. Free it immediately
    * so a long-lived session is not sitting on private key material it can no
    * longer use. */
   EVP_PKEY_free(priv);
 
   if (hs != SESSION_OK) {
+    log_level_t level =
+        hs == SESSION_ERR_CRYPTO ? LOG_ERROR
+        : hs == SESSION_ERR_AUTH || hs == SESSION_ERR_PROTO ||
+                hs == SESSION_ERR_TOOBIG
+            ? LOG_WARN
+            : LOG_INFO;
+    (void)log_send(level,
+                   "operation=session_main phase=complete status=%d "
+                   "reason=handshake",
+                   hs);
     close(client_fd);
     close(admin_fd);
     return;
@@ -399,6 +461,10 @@ void session_main(int client_fd, int admin_fd) {
     close(admin_fd);
     return;
   }
+  (void)log_send(LOG_INFO,
+                 "operation=session_main event=authenticated client_fd=%d "
+                 "status=0",
+                 client_fd);
 
   /* --- main loop ---
    * One poll() multiplexes three things: client htttp frames, admin messages,
@@ -505,6 +571,8 @@ void session_main(int client_fd, int admin_fd) {
   session_close(&sh);
   close(client_fd);
   close(admin_fd);
+  (void)log_send(LOG_INFO,
+                 "operation=session_main phase=complete status=0");
 }
 
 /*
@@ -524,7 +592,6 @@ int main(int argc, char **argv) {
 
   (void)log_open_configured();
   atexit(log_close);
-  log_send(LOG_INFO, "session init");
 
   int client_fd = atoi(argv[1]);
   int admin_fd = atoi(argv[2]);

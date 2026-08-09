@@ -11,6 +11,7 @@
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libtetrisbrain/action.h"    /* action_*, spawn_next */
 #include "libtetrisbrain/rng.h"       /* rng_piece            */
+#include "libcommon/logmsg.h"
 
 /* Ticks between auto-falls. Constant for now (constant speed). */
 #define GRAVITY_TICKS 20
@@ -54,10 +55,15 @@ void tetrisbrain_init(GameState *g, unsigned seed) {
      */
 
     spawn_next(g);   /* pop the first piece as active; refills the queue tail */
+    log_send(LOG_INFO,
+             "operation=tetrisbrain_init phase=complete seed=%u status=0",
+             seed);
 }
 
 void tetrisbrain_tick(GameState *g) {
-    if (g->game_over) return;
+    if (g->game_over) {
+        return;
+    }
 
     /* softdrop resets tick_count and runs the full lock cycle on landing. */
     if (++g->tick_count >= g->tick_trigger)
@@ -65,7 +71,9 @@ void tetrisbrain_tick(GameState *g) {
 }
 
 void tetrisbrain_input(GameState *g, Move m) {
-    if (g->game_over) return;
+    if (g->game_over) {
+        return;
+    }
 
     switch (m) {
         case MOVE_LEFT:      action_lmove(g);    break;

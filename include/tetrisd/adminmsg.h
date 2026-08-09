@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <unistd.h>
 
+
 #include "libcommon/sessionstate.h"
 #include "libcommon/gamestate.h"   /* PlayerStanding / MAX_STANDINGS */
 
@@ -141,7 +142,9 @@ static inline int adminmsg_write(int fd, const AdminMsg *m)
         if (n < 0 && errno == EINTR)
             continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        {
             return ADMINMSG_WOULDBLOCK;
+        }
         return -1; /* peer closed, or an error we cannot resume from */
     }
     return 0;

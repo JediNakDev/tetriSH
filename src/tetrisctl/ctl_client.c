@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "libhtttp/htttp.h"
+#include "libcommon/logmsg.h"
 #include "tetrisctl/ctl_client.h"
 
 /* ---- tiny JSON reader ---------------------------------------------------- */
@@ -211,7 +212,16 @@ int ctl_request(const char *sock, const char *method, const char *path,
         body[0] = '\0';
 
     if (g_mock != CTL_MOCK_OFF)
-        return mock_request(method, timeout_ms, body, body_cap);
+    {
+        int rc = mock_request(method, timeout_ms, body, body_cap);
+        log_level_t level = rc >= 500 || rc < 0 ? LOG_ERROR
+                              : rc >= 400       ? LOG_WARN
+                                                : LOG_INFO;
+        log_send(level,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, rc);
+        return rc;
+    }
 
     htttp_request_t req;
     memset(&req, 0, sizeof req);
@@ -221,15 +231,28 @@ int ctl_request(const char *sock, const char *method, const char *path,
     static uint8_t frame[CTL_MAX_FRAME];
     uint32_t len = sizeof frame;
     if (htttp_serialize_request(&req, frame, &len) != HTTTP_OK)
+    {
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, CTL_ERR_PROTO);
         return CTL_ERR_PROTO;
+    }
 
     int fd = ctl_connect(sock, timeout_ms);
     if (fd < 0)
+    {
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, CTL_ERR_CONNECT);
         return CTL_ERR_CONNECT;
+    }
 
     if (ctl_frame_write(fd, frame, len) != 0)
     {
         close(fd);
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, CTL_ERR_IO);
         return CTL_ERR_IO;
     }
 
@@ -240,14 +263,23 @@ int ctl_request(const char *sock, const char *method, const char *path,
         close(fd);
         /* Accepted, then silent: the one failure a wedged daemon produces and
          * the reason the TUI passes a shorter timeout than the CLI. */
-        return (e == EAGAIN || e == EWOULDBLOCK) ? CTL_ERR_TIMEOUT
-                                                 : CTL_ERR_IO;
+        int rc = (e == EAGAIN || e == EWOULDBLOCK) ? CTL_ERR_TIMEOUT
+                                                    : CTL_ERR_IO;
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, rc);
+        return rc;
     }
     close(fd);
 
     htttp_response_t res;
     if (htttp_parse_response(frame, rlen, &res) != HTTTP_OK)
+    {
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, CTL_ERR_PROTO);
         return CTL_ERR_PROTO;
+    }
 
     if (body != NULL && body_cap > 0)
     {
@@ -257,6 +289,12 @@ int ctl_request(const char *sock, const char *method, const char *path,
             memcpy(body, res.body, n);
         body[n] = '\0';
     }
+    log_level_t level = res.status >= 500 ? LOG_ERROR
+                          : res.status >= 400 ? LOG_WARN
+                                              : LOG_INFO;
+    log_send(level,
+             "operation=ctl_request phase=complete method=%s status=%d",
+             method, res.status);
     return res.status;
 }
 
@@ -376,22 +414,24 @@ int ctl_refresh(const char *sock, int timeout_ms, CtlSnapshot *snap)
      * mid-sequence failure leaves the held snapshot whole rather than half
      * updated from two different instants. */
     rc = ctl_request(sock, "STATUS", "/", timeout_ms, body, sizeof body);
-    if (rc != 200 || ctl_decode_status(body, &st) != 0)
-        goto failed;
+    if (rc != 200)
+        goto request_failed;
+    if (ctl_decode_status(body, &st) != 0)
+        goto decode_failed;
 
     rc = ctl_request(sock, "ROOMS", "/", timeout_ms, body, sizeof body);
     if (rc != 200)
-        goto failed;
+        goto request_failed;
     int n_rooms = ctl_decode_rooms(body, rooms, MAX_ROOMS);
     if (n_rooms < 0)
-        goto failed;
+        goto decode_failed;
 
     rc = ctl_request(sock, "PLAYERS", "/", timeout_ms, body, sizeof body);
     if (rc != 200)
-        goto failed;
+        goto request_failed;
     int n_players = ctl_decode_players(body, players, MAX_SESSIONS);
     if (n_players < 0)
-        goto failed;
+        goto decode_failed;
 
     snap->status = st;
     memcpy(snap->rooms, rooms, sizeof(CtlRoom) * (size_t)n_rooms);
@@ -401,9 +441,23 @@ int ctl_refresh(const char *sock, int timeout_ms, CtlSnapshot *snap)
     snap->have = true;
     snap->stale = false;
     snap->taken = time(NULL);
+    (void)log_send(
+        LOG_INFO,
+        "operation=ctl_refresh phase=complete sessions=%d rooms=%d players=%d "
+        "status=0",
+        snap->status.sessions, snap->n_rooms, snap->n_players);
     return 0;
 
-failed:
+decode_failed:
     snap->stale = true;
-    return rc < 0 ? rc : CTL_ERR_PROTO;
+    (void)log_send(LOG_ERROR,
+                   "operation=ctl_refresh phase=complete status=%d",
+                   CTL_ERR_PROTO);
+    return CTL_ERR_PROTO;
+
+request_failed:
+    snap->stale = true;
+    (void)log_send(LOG_INFO,
+                   "operation=ctl_refresh phase=complete status=%d", rc);
+    return rc;
 }
