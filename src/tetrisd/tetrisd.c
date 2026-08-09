@@ -96,6 +96,10 @@ static int g_quit[2];
  * session table is provably stable before it is torn down.
  */
 static int g_admin_quit[2];
+/* Signal handler -> admin thread. Carries 'H' (reload) or 'U' (state dump). */
+static int g_signal_notify[2];
+/* Admin -> listener, carrying a validated replacement TCP port. */
+static int g_listener_reload[2];
 static pthread_mutex_t g_stop_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_stop_requested;
 
@@ -107,7 +111,7 @@ static bool g_stop_requested;
  * single-owner - only the admin thread touches these, exactly like the room
  * tables in room.c.
  */
-#define ADMIN_FIXED_FDS 3 /* g_notify, g_ctl_notify, g_admin_quit */
+#define ADMIN_FIXED_FDS 4 /* notify, ctl, admin quit, signal events */
 
 static struct pollfd g_fds[ADMIN_FIXED_FDS + MAX_SESSIONS];
 static pid_t g_pids[ADMIN_FIXED_FDS + MAX_SESSIONS];
@@ -146,6 +150,12 @@ static void on_terminate(int sig) {
   const char b = 'x';
   ssize_t n = write(g_quit[1], &b, 1);
   (void)n; /* nothing useful to do about a failure from here */
+}
+
+static void on_admin_signal(int sig) {
+  const char event = sig == SIGHUP ? 'H' : 'U';
+  ssize_t n = write(g_signal_notify[1], &event, 1);
+  (void)n;
 }
 
 static int install(int sig, void (*fn)(int)) {
@@ -247,17 +257,19 @@ static void *listener_thread(void *arg) {
                  "session_bin=%s status=0",
                  g_port, g_session_bin);
 
-  struct pollfd p[2];
+  struct pollfd p[3];
   p[0].fd = g_quit[0];
   p[0].events = POLLIN;
-  p[1].fd = lfd;
+  p[1].fd = g_listener_reload[0];
   p[1].events = POLLIN;
+  p[2].fd = lfd;
+  p[2].events = POLLIN;
   int status = 0;
 
   while (true) {
-    p[0].revents = p[1].revents = 0;
+    p[0].revents = p[1].revents = p[2].revents = 0;
 
-    if (poll(p, 2, -1) < 0) {
+    if (poll(p, 3, -1) < 0) {
       if (errno == EINTR)
         continue; /* interrupted by a signal */
       perror("poll");
@@ -268,7 +280,30 @@ static void *listener_thread(void *arg) {
     if (p[0].revents & POLLIN)
       break; /* checked first: quit wins */
 
-    if (!(p[1].revents & POLLIN))
+    if (p[1].revents & POLLIN) {
+      int port;
+      if (read(g_listener_reload[0], &port, sizeof port) == (ssize_t)sizeof port &&
+          port != g_port) {
+        int replacement = make_listen_socket(port);
+        if (replacement >= 0) {
+          close(lfd);
+          lfd = replacement;
+          p[2].fd = lfd;
+          g_port = port;
+          (void)log_send(LOG_INFO,
+                         "operation=config_reload event=listener_rebound "
+                         "port=%d status=0",
+                         port);
+        } else {
+          (void)log_send(LOG_ERROR,
+                         "operation=config_reload event=listener_rebound "
+                         "port=%d status=-1",
+                         port);
+        }
+      }
+    }
+
+    if (!(p[2].revents & POLLIN))
       continue;
 
     int cfd = accept(lfd, NULL, NULL);
@@ -495,6 +530,8 @@ static void *admin_thread(void *arg) {
   g_fds[1].events = POLLIN;
   g_fds[2].fd = g_admin_quit[0];
   g_fds[2].events = POLLIN;
+  g_fds[3].fd = g_signal_notify[0];
+  g_fds[3].events = POLLIN;
   g_nfds = ADMIN_FIXED_FDS;
 
   for (;;) {
@@ -509,6 +546,31 @@ static void *admin_thread(void *arg) {
      * threads are joined, there is nothing left worth servicing. */
     if (g_fds[2].revents & POLLIN)
       break;
+
+    /* (0b) process deferred signals on the room table's owning thread. */
+    if (g_fds[3].revents & POLLIN) {
+      char event;
+      while (read(g_signal_notify[0], &event, 1) == 1) {
+        if (event == 'H') {
+          int port;
+          rc_reload();
+          if (rc_get_int("listen_port", DEFAULT_PORT, 1, 65535, &port) ==
+              RC_VALUE_FOUND &&
+              write(g_listener_reload[1], &port, sizeof port) ==
+                  (ssize_t)sizeof port) {
+            (void)log_send(LOG_INFO,
+                           "operation=config_reload phase=complete port=%d "
+                           "status=0",
+                           port);
+          } else {
+            (void)log_send(LOG_ERROR,
+                           "operation=config_reload phase=complete status=-1");
+          }
+        } else if (event == 'U') {
+          room_log_state();
+        }
+      }
+    }
 
     /* (1) new session registrations from the listener */
     if (g_fds[0].revents & POLLIN) {
@@ -649,7 +711,8 @@ int main(void) {
                  g_port, g_session_bin);
 
   if (pipe(g_notify) < 0 || pipe(g_ctl_notify) < 0 || pipe(g_quit) < 0 ||
-      pipe(g_admin_quit) < 0) {
+      pipe(g_admin_quit) < 0 || pipe(g_signal_notify) < 0 ||
+      pipe(g_listener_reload) < 0) {
     perror("pipe");
     (void)log_send(LOG_ERROR,
                    "operation=main phase=complete program=tetrisd status=1 "
@@ -663,10 +726,15 @@ int main(void) {
    * repeatedly can never block inside write(). */
   fcntl(g_notify[0], F_SETFL, O_NONBLOCK);
   fcntl(g_ctl_notify[0], F_SETFL, O_NONBLOCK);
+  fcntl(g_signal_notify[0], F_SETFL, O_NONBLOCK);
+  fcntl(g_signal_notify[1], F_SETFL, O_NONBLOCK);
+  fcntl(g_listener_reload[1], F_SETFL, O_NONBLOCK);
   fcntl(g_quit[1], F_SETFL, O_NONBLOCK);
 
   /* Same teardown for `tetrisctl shutdown`, `kill -TERM` and Ctrl-C. */
-  if (install(SIGTERM, on_terminate) < 0 || install(SIGINT, on_terminate) < 0) {
+  if (install(SIGTERM, on_terminate) < 0 || install(SIGINT, on_terminate) < 0 ||
+      install(SIGHUP, on_admin_signal) < 0 ||
+      install(SIGUSR1, on_admin_signal) < 0) {
     (void)log_send(LOG_ERROR,
                    "operation=main phase=complete program=tetrisd status=1 "
                    "reason=signal");

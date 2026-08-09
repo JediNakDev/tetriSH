@@ -28,16 +28,16 @@
 - [x] Accepts multiple concurrent clients (listener thread + `fork()` per session)
 - [x] Secure session established before any HTTTP traffic (`session_accept` in `src/tetrisd/session.c`)
 - [x] Parses/serialises HTTTP via `libhtttp`
-- [ ] Rooms with multiple players, game logic via `libtetrisbrain`, state broadcast (`src/tetrisd/room.c`)
+- [x] Rooms with multiple players, game logic via `libtetrisbrain`, state broadcast (`src/tetrisd/room.c`)
 - [x] `SIGTERM` graceful shutdown (`src/tetrisd/tetrisd.c`)
-- [ ] `SIGHUP` **- reload config** (no `SIGHUP` handler in `tetrisd`)
-- [ ] `SIGUSR1` **- dump state to log** (no `SIGUSR1` anywhere in the tree)
+- [x] `SIGHUP` **- reload config** - self-pipe defers reload to the admin thread; a changed `listen_port` is rebound without dropping the old listener unless the replacement succeeds
+- [x] `SIGUSR1` **- dump state to log** - self-pipe defers a consistent room/player snapshot to the admin thread (`room_log_state()`)
 - [x] Ignores `SIGPIPE` (`tetrisd.c:541`, `session.c:513`)
-- [ ] Confirm broken connections are detected via `write()` returning `EPIPE` and the session is torn down
-- [ ] Forwards all log records to `tetrislogd` over IPC - `tetrisd` and `bin/session` are both senders now (`log_open_configured()` at the top of `main`, `atexit(log_close)`), each sending one `init` record, and the login path's `libtetrisauth` records now arrive. Still to come: the per-connection, per-request and per-room records. See the audit note in §11 and follow [INTEGRATION.md](INTEGRATION.md)
+- [x] Confirm broken connections are detected via `write()` returning `EPIPE` and the session is torn down - `session_send()` maps it to `SESSION_ERR_IO`; every server push now propagates that result to the session loop, which closes both descriptors and exits
+- [x] Forwards all log records to `tetrislogd` over IPC - connection, secure-session, HTTTP, room-state, and admin paths call the non-blocking sender
 - [x] **Verify the enqueue from game-critical paths is genuinely non-blocking** and drops rather than stalls - `log_send()` cannot block: non-blocking socket, drop-and-count on failure (`drop_one()`, `src/libcommon/logmsg.c`). The drops are not silent either - they ride the next delivered record and surface in `tetrislogd`'s periodic summary (§4)
 - [x] Control plane exposed to `tetrisctl` (`src/tetrisctl/control_plane.c`)
-- [ ] Document the chosen process/thread model (listener thread + `fork()`-per-session + admin thread + ctl thread) against the three reference designs, with the tradeoff argued
+- [x] Document the chosen process/thread model (listener thread + `fork()`-per-session + admin thread + ctl thread) against the three reference designs, with the tradeoff argued (README "Server architecture")
 
 ## 4. `tetrislogd`
 
@@ -60,8 +60,8 @@
 - [x] Graceful shutdown trigger
 - [x] Real local IPC (Unix socket at `ctl_ipc`), not the public TCP port
 - [x] Wire format follows HTTTP
-- [ ] **Prove the control plane survives listener saturation**: flood the TCP port, then run `tetrisctl shutdown` and show it still works. This is an explicit Q&A question.
-- [ ] Document every extra subcommand added beyond `status`/`shutdown` in the README
+- [x] **Prove the control plane survives listener saturation**: `tests/test_ctl_saturation.c` floods the TCP port with 64 connections, runs `tetrisctl shutdown`, and requires clean CLI/daemon exits
+- [x] Document every extra subcommand added beyond `status`/`shutdown` in the README
 
 ## 6. `tetrisu` (client)
 
@@ -69,9 +69,9 @@
 - [x] Sends HTTTP requests for game actions
 - [x] Receives and renders server-pushed state frames
 - [x] Non-blocking keyboard input interleaved with network reads
-- [ ] Exits cleanly on `q` or `SIGINT` - verify terminal mode is always restored, including on `SIGINT` mid-render
+- [x] Exits cleanly on `q` or `SIGINT` - `tests/test_tetrisu_terminal.c` verifies canonical input and echo restoration through a pseudo-terminal
 - [x] Renders the board in the terminal (`src/tetrisu/render.c`)
-- [ ] Document the rendering technique and full key bindings in the README
+- [x] Document the rendering technique and full key bindings in the README ("Client rendering and keys")
 
 ## 7. `libtetrissh` (secure session)
 
@@ -112,17 +112,17 @@
 - [x] Soft drop and hard drop
 - [x] Game over detection
 - [x] Hold piece (`action_hold`)
-- [ ] **Lock delay** - required explicitly ("lock delay") and a named Q&A question; confirm it exists as its own concept, not just lock-on-landing in `action_softdrop`
-- [ ] **Confirm the library is pure**: no I/O, no networking, no file system, no side effects. Grep for `printf`/`open`/`socket`/`time` in `src/libtetrisbrain/`.
+- [x] **Lock delay** - 10 engine ticks / 500 ms while grounded; successful movement or rotation resets it, soft drop observes it, hard drop bypasses it
+- [x] **Confirm the library is pure**: no I/O, logging, networking, file system, clock, or external side effects; it only mutates caller-owned `GameState`
 - [x] `tetrisd` links it for authoritative state
-- [ ] Document the rotation system, scoring rules, gravity curve, and lock-delay rules in the README
+- [x] Document the rotation system, scoring rules, gravity curve, and lock-delay rules in the README ("Game rules")
 
 ## 10. Control plane (cross-cutting)
 
 - [x] Real local-only IPC, not the public TCP socket, not function calls
-- [ ] Availability under listener congestion demonstrated (see §5)
+- [x] Availability under listener congestion demonstrated (see §5)
 - [x] Socket path lives in `.tetrishrc` (`ctl_ipc`)
-- [ ] Wire format documented in the README ("Control plane / Wire format")
+- [x] Wire format documented in the README ("Control plane / Wire format")
 
 ## 11. Logging (cross-cutting)
 

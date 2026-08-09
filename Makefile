@@ -22,11 +22,14 @@ SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 
 BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisdb $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
-.PHONY: all clean dirs rc start
+.PHONY: all clean dirs rc start java-db
 start: clean all
 	./tetrish
 
-all: dirs rc $(LIBS) $(BINS)
+all: dirs rc java-db $(LIBS) $(BINS)
+
+java-db:
+	ant -f db/build.xml dist
 
 dirs:
 	@mkdir -p $(BIN_DIR) $(LIB_DIR) var/log var/run
@@ -140,8 +143,8 @@ $(BIN_DIR)/test_session: tests/test_session.c $(LIB_DIR)/libtetrissh.a $(LIB_DIR
 $(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_htttp.c -o $(BIN_DIR)/test_htttp $(LDFLAGS) -lhtttp -lcommon
 
-$(BIN_DIR)/test_logd: tests/test_logd.c src/tetrisd/room.c $(BIN_DIR)/tetrisctl $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libcommon.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_logd.c src/tetrisd/room.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -ltetrisbrain -lcommon
+$(BIN_DIR)/test_logd: tests/test_logd.c src/tetrisd/room.c $(BIN_DIR)/tetrisctl $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libcommon.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_logd.c src/tetrisd/room.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -ltetrisbrain -lhtttp -lcommon
 
 $(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -lcommon -lpthread
@@ -175,6 +178,9 @@ $(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/
 $(BIN_DIR)/test_ctl_client: tests/test_ctl_client.c src/tetrisctl/ctl_client.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp -lcommon
 
+$(BIN_DIR)/test_ctl_saturation: tests/test_ctl_saturation.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrisctl $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_ctl_saturation.c -o $@
+
 $(BIN_DIR)/test_render_fixtures: tests/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcommon -lncurses
 
@@ -187,6 +193,9 @@ $(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/
 $(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libcommon.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lcommon -lncurses
 
+$(BIN_DIR)/test_tetrisu_terminal: tests/test_tetrisu_terminal.c $(BIN_DIR)/tetrisu $(LIB_DIR)/libtetrisui.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_tetrisu_terminal.c -o $@ $(LDFLAGS) -ltetrisui -lncurses
+
 .PHONY: gui
 gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
           $(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input
@@ -194,16 +203,16 @@ gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
 $(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c src/tetrisu/mock.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/test_authcount: tests/test_authcount.c src/tetrisu/net.c src/tetrisu/mock.c $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/test_authbudget: tests/test_authbudget.c $(LIB_DIR)/libcommon.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_authbudget.c -o $@ $(LDFLAGS) -lcommon
 
 
 .PHONY: test
 test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client \
-      $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authcount \
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
+      $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
@@ -215,16 +224,18 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 	./$(BIN_DIR)/test_tetrisdb
 	./$(BIN_DIR)/test_ctl
 	./$(BIN_DIR)/test_ctl_client
+	./$(BIN_DIR)/test_ctl_saturation
+	./$(BIN_DIR)/test_tetrisu_terminal
 	./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
 	./$(BIN_DIR)/test_auth
-	./$(BIN_DIR)/test_authcount
+	./$(BIN_DIR)/test_authbudget
 
 .PHONY: test-ci
 test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_authcount \
+      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./$(BIN_DIR)/test_board
 	./$(BIN_DIR)/test_room
@@ -235,7 +246,9 @@ test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd
 	./$(BIN_DIR)/test_rc
 	./$(BIN_DIR)/test_ctl
 	./$(BIN_DIR)/test_ctl_client
+	./$(BIN_DIR)/test_ctl_saturation
+	./$(BIN_DIR)/test_tetrisu_terminal
 	TETRISH_NO_RUNNER=1 ./$(BIN_DIR)/test_db
 	./$(BIN_DIR)/test_jwt
 	TETRISH_NO_RUNNER=1 ./$(BIN_DIR)/test_auth
-	./$(BIN_DIR)/test_authcount
+	./$(BIN_DIR)/test_authbudget

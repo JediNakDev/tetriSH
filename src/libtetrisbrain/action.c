@@ -32,6 +32,7 @@ bool action_try_move(GameState *g, int dx, int dy) {
     Piece cand = action_move(g->active, dx, dy);
     if (board_collides(g, cand)) return false;
     g->active = cand;
+    g->lock_ticks = 0;
     return true;
 }
 
@@ -54,6 +55,7 @@ bool action_try_rotate(GameState *g, int dir) {
     goto unable;
     able:
         g->active = cand;
+        g->lock_ticks = 0;
         return true;
     unable:
         return false;
@@ -98,19 +100,21 @@ static void post_lock(GameState *g) {
         g->game_over = true;
 }
 
+void action_lock_active(GameState *g) {
+    board_lock(g, g->active);
+    g->lock_ticks = 0;
+    post_lock(g);
+}
+
 bool action_softdrop(GameState *g) {
     bool result = action_try_move(g, 0, +1);
-    if (!result) {
-        board_lock(g, g->active);
-        post_lock(g);          /* finish the lock cycle */
-    }
     g->tick_count = 0;
     return result;
 }
 int action_harddrop(GameState *g) {
     int dropped = 0;
-    while (action_softdrop(g)) dropped++;
-    /* softdrop locks the piece once it can no longer fall. */
+    while (action_try_move(g, 0, +1)) dropped++;
+    action_lock_active(g); /* hard drop deliberately bypasses lock delay */
     return dropped;
 }
 
