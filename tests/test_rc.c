@@ -183,7 +183,7 @@ static int test_defaults_stand_without_a_file(void) {
   CHECK(strcmp(log.log_path, "var/log/tetrisd.log") == 0, "log_path default");
   CHECK(strcmp(log.socket_path, "var/run/tetrislogd.sock") == 0,
         "log_ipc default");
-  CHECK(log.min_level == LOG_DEBUG, "log_level default");
+  CHECK(log.min_level == LOG_INFO, "log_level default");
   CHECK(log.summary_secs == 30, "log_summary_secs default");
   CHECK(log.db_enable == 0, "log_db default");
   CHECK(strcmp(log.db.dir, "var/db_log") == 0, "log_db_dir default");
@@ -323,7 +323,7 @@ static int test_invalid_log_values_fall_back_to_defaults(void) {
           "log_path did not fall back to its default");
     CHECK(strcmp(opts.socket_path, "var/run/tetrislogd.sock") == 0,
           "log_ipc did not fall back to its default");
-    CHECK(opts.min_level == LOG_DEBUG,
+    CHECK(opts.min_level == LOG_INFO,
           "log_level did not fall back to its default");
     CHECK(opts.summary_secs == 30,
           "log_summary_secs did not fall back to its default");

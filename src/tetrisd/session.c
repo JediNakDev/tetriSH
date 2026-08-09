@@ -22,6 +22,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "libcommon/logmsg.h"
 
 #include <openssl/pem.h>
 
@@ -44,12 +45,13 @@
  * an EVP_PKEY* precisely so the application owns key loading.
  */
 static EVP_PKEY *load_server_key(const char *path) {
+    LOG_SCOPE(LOG_INFO);
   FILE *fp = fopen(path, "r");
   if (fp == NULL)
-    return NULL;
+    LOG_RETURN_POINTER((NULL));
   EVP_PKEY *key = PEM_read_PrivateKey(fp, NULL, NULL, NULL);
   fclose(fp);
-  return key;
+  LOG_RETURN_POINTER((key));
 }
 
 /* Gravity clock: the brain advances one tick per TICK_MS of real time. */
@@ -58,23 +60,27 @@ static EVP_PKEY *load_server_key(const char *path) {
 
 /* Monotonic millisecond clock (immune to wall-clock changes). */
 static long now_ms(void) {
+    LOG_SCOPE(LOG_DEBUG);
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
-  return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+  LOG_RETURN_SCALAR((ts.tv_sec * 1000L + ts.tv_nsec / 1000000L));
 }
 
 /* One AdminMsg to/from the admin thread over the socketpair. The pair is a
  * stream, so both directions go through the framing helpers in adminmsg.h.
  * Return 0 on success, -1 on error or a closed peer. */
 static int admin_send(int admin_fd, const AdminMsg *m) {
-  return adminmsg_write(admin_fd, m);
+    LOG_SCOPE(LOG_DEBUG);
+  LOG_RETURN_SCALAR((adminmsg_write(admin_fd, m)));
 }
 static int admin_recv(int admin_fd, AdminMsg *m) {
-  return adminmsg_read(admin_fd, m) == 1 ? 0 : -1;
+    LOG_SCOPE(LOG_DEBUG);
+  LOG_RETURN_SCALAR((adminmsg_read(admin_fd, m) == 1 ? 0 : -1));
 }
 
 /* Fresh session: connected, but not in a room and not playing yet. */
 static void session_reset(Session *s, int client_fd, int admin_fd) {
+    LOG_SCOPE(LOG_DEBUG);
   s->client_fd = client_fd;
   s->admin_fd = admin_fd;
   s->session.phase = SESSION_IDLE;
@@ -99,6 +105,7 @@ static void session_reset(Session *s, int client_fd, int admin_fd) {
 
 /* The room started: seed comes from the admin thread, shared by all players. */
 static void session_start_game(Session *s, unsigned seed) {
+    LOG_SCOPE(LOG_DEBUG);
   tetrisbrain_init(&s->game, seed);
   s->session.phase = SESSION_PLAYING;
 }
@@ -111,6 +118,7 @@ static void session_start_game(Session *s, unsigned seed) {
  * so a full socketpair delays an attack rather than losing it.
  */
 static void session_flush_garbage(Session *s) {
+    LOG_SCOPE(LOG_INFO);
   if (s->game.garbage_out <= 0)
     return;
 
@@ -123,9 +131,10 @@ static void session_flush_garbage(Session *s) {
  * Serves every single-byte argument: MOVE/ROTATE/DROP flags and JOIN room id.
  */
 static int body_byte(const htttp_request_t *req) {
+    LOG_SCOPE(LOG_DEBUG);
   if (!req->body || req->body_len < 1)
-    return 0;
-  return (unsigned char)req->body[0];
+    LOG_RETURN_SCALAR((0));
+  LOG_RETURN_SCALAR(((unsigned char)req->body[0]));
 }
 
 /*
@@ -134,7 +143,12 @@ static int body_byte(const htttp_request_t *req) {
  * confirmed with the client author.
  */
 static void session_dispatch(Session *s, const htttp_request_t *req) {
+    LOG_SCOPE(LOG_INFO);
   const char *m = req->method;
+  log_send(LOG_INFO,
+           "session command method=%s phase=%d room=%d player=%d body_len=%u",
+           m, s->session.phase, s->session.room_id, s->session.player_id,
+           req->body_len);
 
   /* Guest -> account upgrade (LOGIN/REGISTER/GUEST after the pre-auth gate
    * already passed). See include/libtetrisauth/tetrisauth.h. */
@@ -193,6 +207,7 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
 /* Serialize and send one request to the client. Shared by every push. */
 static void push_request(session_t *sh, const char *method, const char *path,
                          const void *body, uint32_t body_len) {
+    LOG_SCOPE(LOG_INFO);
   htttp_request_t req;
   memset(&req, 0, sizeof req);
   snprintf(req.method, sizeof req.method, "%s", method);
@@ -215,6 +230,7 @@ static void push_request(session_t *sh, const char *method, const char *path,
  * non-owner is never told the game began.
  */
 static void session_push_session(Session *s, session_t *sh) {
+    LOG_SCOPE(LOG_DEBUG);
   push_request(sh, "UPD_SESSION", "/session/state", &s->session,
                (uint32_t)sizeof s->session);
 }
@@ -230,6 +246,7 @@ static void session_push_session(Session *s, session_t *sh) {
  * successful one.
  */
 static void session_push_reject(session_t *sh, int status) {
+    LOG_SCOPE(LOG_DEBUG);
   htttp_response_t res;
   memset(&res, 0, sizeof res);
   res.status = status;
@@ -246,6 +263,11 @@ static void session_push_game(Session *s, session_t *sh);
 
 /* Apply one message from the admin thread. */
 static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO,
+           "session admin event type=%d phase=%d room=%d player=%d",
+           m->type, s->session.phase, s->session.room_id,
+           s->session.player_id);
   switch (m->type) {
   case ADMIN_SESSION:
     s->session = m->session; /* new phase / room / owner */
@@ -351,11 +373,15 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
  * it. See htttp.md UPD_GAME.
  */
 static void session_push_game(Session *s, session_t *sh) {
+    LOG_SCOPE(LOG_DEBUG);
   push_request(sh, "UPD_GAME", "/game/state", &s->game,
                (uint32_t)sizeof s->game);
 }
 
 void session_main(int client_fd, int admin_fd) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO, "player session starting client_fd=%d admin_fd=%d",
+           client_fd, admin_fd);
   Session s;
   session_reset(&s, client_fd, admin_fd);
 
@@ -379,6 +405,7 @@ void session_main(int client_fd, int admin_fd) {
 
   session_t sh;
   int hs = session_accept(&sh, client_fd, priv, cert_path_buf);
+  log_send(LOG_DEBUG, "player session handshake status=%d", hs);
   /* The key is only needed to sign the handshake nonce. Free it immediately
    * so a long-lived session is not sitting on private key material it can no
    * longer use. */
@@ -399,6 +426,7 @@ void session_main(int client_fd, int admin_fd) {
     close(admin_fd);
     return;
   }
+  log_send(LOG_INFO, "player session authenticated client_fd=%d", client_fd);
 
   /* --- main loop ---
    * One poll() multiplexes three things: client htttp frames, admin messages,
@@ -514,9 +542,10 @@ void session_main(int client_fd, int admin_fd) {
  * the socketpair to the admin thread.
  */
 int main(int argc, char **argv) {
+  LOG_SCOPE(LOG_DEBUG);
   if (argc < 3) {
     fprintf(stderr, "usage: %s <client_fd> <admin_fd>\n", argv[0]);
-    return 1;
+    LOG_RETURN_SCALAR((1));
   }
 
   /* A dead client socket must not kill us with SIGPIPE on session_send. */
@@ -529,5 +558,5 @@ int main(int argc, char **argv) {
   int client_fd = atoi(argv[1]);
   int admin_fd = atoi(argv[2]);
   session_main(client_fd, admin_fd);
-  return 0;
+  LOG_RETURN_SCALAR((0));
 }

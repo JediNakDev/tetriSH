@@ -1,4 +1,5 @@
 #include "libcommon/rc.h"
+#include "libcommon/logmsg.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -128,27 +129,32 @@ static int lookup(const char *key, char *out, size_t cap) {
 
 rc_get_status_t rc_get(const char *key, const char *fallback, char *out,
                        size_t cap) {
+    LOG_SCOPE(LOG_INFO);
   if (out == NULL)
-    return RC_OUT_NULL_POINTER;
+  {
+    LOG_RETURN_SCALAR((RC_OUT_NULL_POINTER));
+  }
 
   int found = lookup(key, out, cap);
 
   if (found != 1 && fallback != NULL)
     snprintf(out, cap, "%s", fallback);
-  return found;
+  LOG_RETURN_SCALAR((found));
 }
 
 rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi,
                            int *out) {
-  if (out == NULL)
-    return RC_OUT_NULL_POINTER;
+  LOG_SCOPE(LOG_INFO);
+  if (out == NULL) {
+    LOG_RETURN_SCALAR(RC_OUT_NULL_POINTER);
+  }
 
   char value[64];
 
   int found = lookup(key, value, sizeof value);
   if (found != 1) {
     *out = fallback;
-    return found;
+    LOG_RETURN_SCALAR(found);
   }
 
   char *end;
@@ -156,38 +162,40 @@ rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi,
   /* Whole-string: "30s" is a typo, not the number 30. */
   if (end == value || *end != '\0' || n < lo || n > hi) {
     *out = fallback;
-    return RC_VALUE_INVALID;
+    LOG_RETURN_SCALAR(RC_VALUE_INVALID);
   }
 
   *out = (int)n;
-  return RC_VALUE_FOUND;
+  LOG_RETURN_SCALAR(RC_VALUE_FOUND);
 }
 
 static const char *const yes[] = {"on", "yes", "true", "1"};
 static const char *const no[] = {"off", "no", "false", "0"};
 
 rc_get_status_t rc_get_bool(const char *key, int fallback, int *out) {
-  if (out == NULL)
-    return RC_OUT_NULL_POINTER;
+  LOG_SCOPE(LOG_INFO);
+  if (out == NULL) {
+    LOG_RETURN_SCALAR(RC_OUT_NULL_POINTER);
+  }
 
   char value[16];
 
   int found = lookup(key, value, sizeof value);
   if (found != 1) {
     *out = fallback;
-    return found;
+    LOG_RETURN_SCALAR(found);
   }
 
   for (size_t i = 0; i < sizeof yes / sizeof yes[0]; i++) {
     if (strcasecmp(value, yes[i]) == 0) {
       *out = 1;
-      return RC_VALUE_FOUND;
+      LOG_RETURN_SCALAR(RC_VALUE_FOUND);
     }
     if (strcasecmp(value, no[i]) == 0) {
       *out = 0;
-      return RC_VALUE_FOUND;
+      LOG_RETURN_SCALAR(RC_VALUE_FOUND);
     }
   }
   *out = fallback;
-  return RC_VALUE_INVALID;
+  LOG_RETURN_SCALAR(RC_VALUE_INVALID);
 }

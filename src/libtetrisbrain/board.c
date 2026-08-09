@@ -7,8 +7,10 @@
 #include <assert.h>
 #include "libtetrisbrain/board.h"
 #include "libtetrisbrain/piece.h"
+#include "libcommon/logmsg.h"
 
 bool board_collides(const GameState *g, Piece p) {
+    LOG_SCOPE(LOG_DEBUG);
     int n = piece_size(p);
 
     for (int r = 0; r < n; r++) {
@@ -20,29 +22,31 @@ bool board_collides(const GameState *g, Piece p) {
 
             /* outside the playfield */
             if (bx < 0 || bx >= BOARD_WIDTH || by < 0 || by >= BOARD_HEIGHT)
-                return true;
+                LOG_RETURN_SCALAR((true));
 
             /* lands on an already-filled cell */
             if (g->board[by][bx] != PIECE_NONE)
-                return true;
+                LOG_RETURN_SCALAR((true));
         }
     }
-    return false;
+    LOG_RETURN_SCALAR((false));
 }
 
 bool board_spawn_piece(GameState *g, PieceKind kind) {
+    LOG_SCOPE(LOG_DEBUG);
     Piece p;
     p.kind=kind;
     p.rot=0;
     p.y=BOARD_BUFFER_HEIGHT-piece_size(p);
     p.x=3;
-    if(board_collides(g,p))return false;
+    if(board_collides(g,p))LOG_RETURN_SCALAR((false));
     g->active = p;
     g->tick_count=0;
-    return true;
+    LOG_RETURN_SCALAR((true));
 }
 
 void board_lock(GameState *g, Piece p) {
+    LOG_SCOPE(LOG_DEBUG);
     int n = piece_size(p);
 
     for (int r = 0; r < n; r++) {
@@ -64,14 +68,18 @@ void board_lock(GameState *g, Piece p) {
 
 /* Is board row `row` completely filled? */
 static bool row_full(const GameState *g, int row) {
+    LOG_SCOPE(LOG_DEBUG);
     assert(0<=row && row<=BOARD_HEIGHT);
     for (int c = 0; c < BOARD_WIDTH; c++)
         if (g->board[row][c] == PIECE_NONE)
-            return false;
-    return true;
+            LOG_RETURN_SCALAR((false));
+    LOG_RETURN_SCALAR((true));
 }
 
 int board_clear_lines(GameState *g) {
+    LOG_SCOPE(LOG_DEBUG);
+    log_send(LOG_DEBUG, "checking board for completed lines score=%d lines=%d",
+             g->score, g->lines);
     int cleared = 0;
 
     /* Walk bottom -> top. `dst` is where the next surviving row is written;
@@ -94,11 +102,14 @@ int board_clear_lines(GameState *g) {
             g->board[dst][c] = PIECE_NONE;
     }
 
-    return cleared;
+    LOG_RETURN_SCALAR((cleared));
 }
 
 bool board_add_garbage(GameState *g, int rows) {
-    if (rows <= 0) return true;
+    LOG_SCOPE(LOG_DEBUG);
+    log_send(LOG_DEBUG, "adding garbage rows=%d active_y=%d", rows,
+             g->active.y);
+    if (rows <= 0) LOG_RETURN_SCALAR((true));
     if (rows > BOARD_HEIGHT) rows = BOARD_HEIGHT;
 
     /* Whatever sits in the top `rows` rows is about to be pushed past row 0.
@@ -124,9 +135,9 @@ bool board_add_garbage(GameState *g, int rows) {
      * it may now be buried. Walk it up until it is clear - or off the top, in
      * which case there is nowhere to put it. */
     while (g->active.kind != PIECE_NONE && board_collides(g, g->active)) {
-        if (g->active.y <= -piece_size(g->active)) return false;
+        if (g->active.y <= -piece_size(g->active)) LOG_RETURN_SCALAR((false));
         g->active.y--;
     }
 
-    return !topped;
+    LOG_RETURN_SCALAR((!topped));
 }

@@ -17,6 +17,7 @@
  * tdb_t, and taking only the shared header is what keeps it that way. */
 #include "libtetrisdb/socket/conf.h"
 #include "libtetrisdb/socket/db.h"
+#include "libcommon/logmsg.h"
 
 #include "../wire.h"
 
@@ -48,6 +49,7 @@ struct tdb_socket {
 };
 
 void tdb_socket_opts_default(tdb_socket_opts_t *opts) {
+    LOG_SCOPE(LOG_DEBUG);
   snprintf(opts->sock, sizeof(opts->sock), "%s", TDB_DEFAULT_IPC);
   opts->timeout_ms = TDB_DEFAULT_TIMEOUT_MS;
 }
@@ -59,6 +61,7 @@ void tdb_socket_opts_default(tdb_socket_opts_t *opts) {
  * overloaded runner this deadline is for, so it is waited on rather than
  * treated as an error. */
 static int connect_deadline(const char *path, long long deadline) {
+    LOG_SCOPE(LOG_INFO);
   struct sockaddr_un addr;
 
   memset(&addr, 0, sizeof(addr));
@@ -66,14 +69,14 @@ static int connect_deadline(const char *path, long long deadline) {
   if (strlen(path) >= sizeof(addr.sun_path)) {
     fprintf(stderr, "tetrisdb: socket path too long (%zu >= %zu): %s\n",
             strlen(path), sizeof(addr.sun_path), path);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
   memcpy(addr.sun_path, path, strlen(path));
 
   int fd = socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) {
     fprintf(stderr, "tetrisdb: socket: %s\n", strerror(errno));
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
   (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
   (void)fcntl(fd, F_SETFL, O_NONBLOCK);
@@ -89,12 +92,12 @@ static int connect_deadline(const char *path, long long deadline) {
 #endif
 
   if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
-    return fd;
+    LOG_RETURN_SCALAR((fd));
 
   if (errno != EINPROGRESS) {
     fprintf(stderr, "tetrisdb: connect %s: %s\n", path, strerror(errno));
     close(fd);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   struct pollfd p;
@@ -106,7 +109,7 @@ static int connect_deadline(const char *path, long long deadline) {
     if (left <= 0) {
       fprintf(stderr, "tetrisdb: connect %s: deadline passed\n", path);
       close(fd);
-      return -1;
+      LOG_RETURN_SCALAR((-1));
     }
     p.fd = fd;
     p.events = POLLOUT;
@@ -117,13 +120,13 @@ static int connect_deadline(const char *path, long long deadline) {
     if (r == 0) {
       fprintf(stderr, "tetrisdb: connect %s: deadline passed\n", path);
       close(fd);
-      return -1;
+      LOG_RETURN_SCALAR((-1));
     }
     if (errno == EINTR)
       continue;
     fprintf(stderr, "tetrisdb: poll: %s\n", strerror(errno));
     close(fd);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   /* A ready-for-write socket is not a connected one: the result of the
@@ -133,22 +136,25 @@ static int connect_deadline(const char *path, long long deadline) {
     fprintf(stderr, "tetrisdb: connect %s: %s\n", path,
             strerror(err != 0 ? err : errno));
     close(fd);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
-  return fd;
+  LOG_RETURN_SCALAR((fd));
 }
 
 tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts) {
+    LOG_SCOPE(LOG_INFO);
   if (opts == NULL || opts->sock[0] == '\0') {
     fprintf(stderr,
             "tetrisdb: no socket path set (see tdb_socket_opts_t.sock)\n");
-    return NULL;
+    LOG_SCOPE_OUTCOME(LOG_INFO, TDB_IO);
+    LOG_RETURN_POINTER((NULL));
   }
 
   tdb_socket_t *c = calloc(1, sizeof(*c));
   if (c == NULL) {
     fprintf(stderr, "tetrisdb: out of memory\n");
-    return NULL;
+    LOG_SCOPE_OUTCOME(LOG_INFO, TDB_IO);
+    LOG_RETURN_POINTER((NULL));
   }
 
   /* The clock starts before the connect, because the connect is one of the
@@ -160,7 +166,8 @@ tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts) {
   c->wire.fd = connect_deadline(opts->sock, c->deadline);
   if (c->wire.fd < 0) {
     free(c);
-    return NULL;
+    LOG_SCOPE_OUTCOME(LOG_INFO, TDB_IO);
+    LOG_RETURN_POINTER((NULL));
   }
 
   /* The greeting. A queued connection sits here, silently, until a session
@@ -175,44 +182,53 @@ tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts) {
                                 : "unexpected greeting");
     close(c->wire.fd);
     free(c);
-    return NULL;
+    LOG_SCOPE_OUTCOME(LOG_INFO, r);
+    LOG_RETURN_POINTER((NULL));
   }
-  return c;
+  LOG_RETURN_POINTER((c));
 }
 
 tdb_status_t tdb_socket_exec(tdb_socket_t *c, const char *sql, char *body,
                              size_t cap) {
+    LOG_SCOPE(LOG_INFO);
   if (body != NULL && cap > 0)
     body[0] = '\0';
 
   if (c == NULL)
-    return TDB_IO;
+  {
+    LOG_RETURN_SCALAR((TDB_IO));
+  }
 
   /* Terminal statuses are sticky: after an abandoned exchange the socket
    * still holds an unread response, so the next statement's reply cannot be
    * told from this one's leftovers. This is also what stops a caller's retry
    * loop from outrunning the deadline. */
   if (c->failed != TDB_OK)
-    return c->failed;
+  {
+    LOG_RETURN_SCALAR((c->failed));
+  }
 
   if (strpbrk(sql, "\n\r") != NULL) {
     fprintf(stderr, "tetrisdb: refusing a statement containing a newline\n");
-    return TDB_ERROR;
+    LOG_RETURN_SCALAR((TDB_ERROR));
   }
 
   int w = tdb_wire_write(c->wire.fd, sql, strlen(sql), c->deadline);
   if (w == 0)
     w = tdb_wire_write(c->wire.fd, "\n", 1, c->deadline);
-  if (w != 0)
-    return c->failed = (w == TDB_WIRE_LATE) ? TDB_TIMEOUT : TDB_IO;
+  if (w != 0) {
+    c->failed = (w == TDB_WIRE_LATE) ? TDB_TIMEOUT : TDB_IO;
+    LOG_RETURN_SCALAR((c->failed));
+  }
 
   tdb_status_t st = tdb_wire_response(&c->wire, body, cap, c->deadline);
   if (st == TDB_TIMEOUT || st == TDB_IO)
     c->failed = st;
-  return st;
+  LOG_RETURN_SCALAR((st));
 }
 
 void tdb_socket_close(tdb_socket_t *c) {
+    LOG_SCOPE(LOG_DEBUG);
   if (c == NULL)
     return;
 

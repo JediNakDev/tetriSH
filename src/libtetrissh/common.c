@@ -7,6 +7,7 @@
  */
 
 #include "common.h"
+#include "libcommon/logmsg.h"
 
 /* ======================================================================
  * Integer <-> byte conversion
@@ -24,13 +25,14 @@ void int_to_bytes(uint64_t x, unsigned char buf[INT_BYTES])
 
 uint64_t bytes_to_int(const unsigned char buf[INT_BYTES])
 {
+    LOG_SCOPE(LOG_DEBUG);
     /* Big-endian decoding */
     uint64_t result = 0;
     for (int i = 0; i < INT_BYTES; i++)
     {
         result = (result << 8) | buf[i];
     }
-    return result;
+    LOG_RETURN_SCALAR((result));
 }
 
 /* ======================================================================
@@ -39,6 +41,7 @@ uint64_t bytes_to_int(const unsigned char buf[INT_BYTES])
 
 unsigned char *read_bytes(int sockfd, uint64_t length)
 {
+    LOG_SCOPE(LOG_DEBUG);
     /**
      * Reads exactly 'length' bytes from the socket.
      */
@@ -46,7 +49,7 @@ unsigned char *read_bytes(int sockfd, uint64_t length)
     if (!buffer)
     {
         perror("malloc");
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
 
     uint64_t bytes_received = 0;
@@ -60,15 +63,16 @@ unsigned char *read_bytes(int sockfd, uint64_t length)
         {
             fprintf(stderr, "Socket connection broken\n");
             free(buffer);
-            return NULL;
+            LOG_RETURN_POINTER((NULL));
         }
         bytes_received += (uint64_t)n;
     }
-    return buffer;
+    LOG_RETURN_POINTER((buffer));
 }
 
 int send_all(int sockfd, const unsigned char *buf, uint64_t length)
 {
+    LOG_SCOPE(LOG_DEBUG);
     /**
      * Sends exactly 'length' bytes over the socket.
      */
@@ -79,19 +83,20 @@ int send_all(int sockfd, const unsigned char *buf, uint64_t length)
         if (n <= 0)
         {
             perror("send");
-            return -1;
+            LOG_RETURN_SCALAR((-1));
         }
         total_sent += (uint64_t)n;
     }
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 int send_int(int sockfd, uint64_t value)
 {
+    LOG_SCOPE(LOG_DEBUG);
     /** Convenience: encode integer as 8 big-endian bytes and send. */
     unsigned char buf[INT_BYTES];
     int_to_bytes(value, buf);
-    return send_all(sockfd, buf, INT_BYTES);
+    LOG_RETURN_SCALAR((send_all(sockfd, buf, INT_BYTES)));
 }
 
 /* ======================================================================
@@ -140,20 +145,21 @@ X509 *load_cert_file(const char *filename)
 
 X509 *load_cert_bytes(const unsigned char *data, int len)
 {
+    LOG_SCOPE(LOG_INFO);
     /**
      * Parses an X.509 certificate from a PEM-encoded byte buffer received
      * over the network.
      */
     BIO *bio = BIO_new_mem_buf(data, len);
     if (!bio)
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     X509 *cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
     BIO_free(bio);
     if (!cert)
     {
         print_ssl_error("load_cert_bytes");
     }
-    return cert;
+    LOG_RETURN_POINTER((cert));
 }
 
 /* ======================================================================
@@ -162,6 +168,8 @@ X509 *load_cert_bytes(const unsigned char *data, int len)
 
 int verify_server_cert(X509 *server_cert, const char *ca_cert_path)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO, "verifying server certificate ca=%s", ca_cert_path);
     /**
      * Verifies that server_cert was signed by the CA, and checks validity.
      *
@@ -174,7 +182,7 @@ int verify_server_cert(X509 *server_cert, const char *ca_cert_path)
     /* Load CA certificate */
     X509 *ca_cert = load_cert_file(ca_cert_path);
     if (!ca_cert)
-        return 0;
+        LOG_RETURN_SCALAR((0));
 
     /* Print validity period  */
     BIO *bio_out = BIO_new_fp(stdout, BIO_NOCLOSE);
@@ -223,7 +231,7 @@ int verify_server_cert(X509 *server_cert, const char *ca_cert_path)
 
 cleanup:
     X509_free(ca_cert);
-    return ret;
+    LOG_RETURN_SCALAR((ret));
 }
 
 /* ======================================================================
@@ -234,13 +242,14 @@ unsigned char *sign_message_pss(EVP_PKEY *priv_key,
                                 const unsigned char *msg, size_t msg_len,
                                 size_t *sig_len)
 {
+    LOG_SCOPE(LOG_INFO);
     /**
      * Signs a message using RSA-PSS with SHA-256 and maximum salt length.
      */
     unsigned char *sig = NULL;
     EVP_MD_CTX *md_ctx = EVP_MD_CTX_new();
     if (!md_ctx)
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
 
     EVP_PKEY_CTX *pkey_ctx = NULL;
 
@@ -275,26 +284,27 @@ fail:
     if (!sig)
         print_ssl_error("sign_message_pss");
     EVP_MD_CTX_free(md_ctx);
-    return sig;
+    LOG_RETURN_POINTER((sig));
 }
 
 int verify_message_pss(X509 *cert,
                        const unsigned char *sig, size_t sig_len,
                        const unsigned char *msg, size_t msg_len)
 {
+    LOG_SCOPE(LOG_INFO);
     /**
      * Verifies an RSA-PSS signature.
      */
     int ret = 0;
     EVP_PKEY *pub_key = X509_get_pubkey(cert);
     if (!pub_key)
-        return 0;
+        LOG_RETURN_SCALAR((0));
 
     EVP_MD_CTX *md_ctx = EVP_MD_CTX_new();
     if (!md_ctx)
     {
         EVP_PKEY_free(pub_key);
-        return 0;
+        LOG_RETURN_SCALAR((0));
     }
 
     EVP_PKEY_CTX *pkey_ctx = NULL;
@@ -315,7 +325,7 @@ done:
         print_ssl_error("verify_message_pss");
     EVP_MD_CTX_free(md_ctx);
     EVP_PKEY_free(pub_key);
-    return ret;
+    LOG_RETURN_SCALAR((ret));
 }
 
 /* ======================================================================
@@ -326,6 +336,7 @@ unsigned char *rsa_encrypt_block(EVP_PKEY *pub_key,
                                  const unsigned char *plain, size_t plain_len,
                                  size_t *out_len, int use_oaep)
 {
+    LOG_SCOPE(LOG_INFO);
     /**
      * Encrypts a single plaintext block with RSA.
      *
@@ -336,7 +347,7 @@ unsigned char *rsa_encrypt_block(EVP_PKEY *pub_key,
     unsigned char *out = NULL;
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pub_key, NULL);
     if (!ctx)
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
 
     if (EVP_PKEY_encrypt_init(ctx) <= 0)
         goto fail;
@@ -374,20 +385,21 @@ fail:
     if (!out)
         print_ssl_error("rsa_encrypt_block");
     EVP_PKEY_CTX_free(ctx);
-    return out;
+    LOG_RETURN_POINTER((out));
 }
 
 unsigned char *rsa_decrypt_block(EVP_PKEY *priv_key,
                                  const unsigned char *cipher, size_t cipher_len,
                                  size_t *out_len, int use_oaep)
 {
+    LOG_SCOPE(LOG_INFO);
     /**
      * Decrypts a single RSA-encrypted block.
      */
     unsigned char *out = NULL;
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(priv_key, NULL);
     if (!ctx)
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
 
     if (EVP_PKEY_decrypt_init(ctx) <= 0)
         goto fail;
@@ -425,7 +437,7 @@ fail:
     if (!out)
         print_ssl_error("rsa_decrypt_block");
     EVP_PKEY_CTX_free(ctx);
-    return out;
+    LOG_RETURN_POINTER((out));
 }
 
 /* ======================================================================
@@ -435,19 +447,21 @@ fail:
 
 int generate_session_key(unsigned char key_out[SESSION_KEY_LEN])
 {
+    LOG_SCOPE(LOG_INFO);
     /** Generate a cryptographically secure random session key. */
     if (RAND_bytes(key_out, SESSION_KEY_LEN) != 1)
     {
         print_ssl_error("generate_session_key");
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 unsigned char *session_encrypt(const unsigned char key[SESSION_KEY_LEN],
                                const unsigned char *plain, size_t plain_len,
                                size_t *out_len)
 {
+    LOG_SCOPE(LOG_INFO);
     /**
      * Encrypts plaintext using AES-128-CBC with PKCS7 padding, then appends
      * an HMAC-SHA256 over (IV || ciphertext).
@@ -462,7 +476,7 @@ unsigned char *session_encrypt(const unsigned char key[SESSION_KEY_LEN],
     if (RAND_bytes(iv, AES_IV_LEN) != 1)
     {
         print_ssl_error("session_encrypt: RAND_bytes");
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
 
     /* Allocate output: IV + ciphertext (at most plain_len + AES_BLOCK for padding) + HMAC */
@@ -470,7 +484,7 @@ unsigned char *session_encrypt(const unsigned char key[SESSION_KEY_LEN],
     size_t max_out = AES_IV_LEN + max_ct_len + HMAC_LEN;
     unsigned char *output = malloc(max_out);
     if (!output)
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
 
     /* Copy IV to start of output */
     memcpy(output, iv, AES_IV_LEN);
@@ -480,7 +494,7 @@ unsigned char *session_encrypt(const unsigned char key[SESSION_KEY_LEN],
     if (!ctx)
     {
         free(output);
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
 
     int ct_len = 0, final_len = 0;
@@ -493,7 +507,7 @@ unsigned char *session_encrypt(const unsigned char key[SESSION_KEY_LEN],
         print_ssl_error("session_encrypt");
         EVP_CIPHER_CTX_free(ctx);
         free(output);
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
     EVP_CIPHER_CTX_free(ctx);
 
@@ -508,17 +522,18 @@ unsigned char *session_encrypt(const unsigned char key[SESSION_KEY_LEN],
     {
         print_ssl_error("session_encrypt: HMAC");
         free(output);
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
 
     *out_len = AES_IV_LEN + total_ct + HMAC_LEN;
-    return output;
+    LOG_RETURN_POINTER((output));
 }
 
 unsigned char *session_decrypt(const unsigned char key[SESSION_KEY_LEN],
                                const unsigned char *token, size_t token_len,
                                size_t *out_len)
 {
+    LOG_SCOPE(LOG_INFO);
     /**
      * Decrypts a token produced by session_encrypt().
      * Verifies HMAC first, then decrypts AES-128-CBC.
@@ -530,7 +545,7 @@ unsigned char *session_decrypt(const unsigned char key[SESSION_KEY_LEN],
     if (token_len < AES_IV_LEN + AES_BLOCK + HMAC_LEN)
     {
         fprintf(stderr, "session_decrypt: token too short\n");
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
 
     size_t ct_len = token_len - AES_IV_LEN - HMAC_LEN;
@@ -546,24 +561,24 @@ unsigned char *session_decrypt(const unsigned char key[SESSION_KEY_LEN],
               hmac_computed, &hmac_out_len))
     {
         print_ssl_error("session_decrypt: HMAC compute");
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
     if (CRYPTO_memcmp(hmac_computed, hmac_received, HMAC_LEN) != 0)
     {
         fprintf(stderr, "session_decrypt: HMAC verification failed!\n");
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
 
     /* Decrypt AES-128-CBC */
     unsigned char *plain = malloc(ct_len); /* at most ct_len bytes after removing padding */
     if (!plain)
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
 
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx)
     {
         free(plain);
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
 
     int pt_len = 0, final_len = 0;
@@ -574,12 +589,12 @@ unsigned char *session_decrypt(const unsigned char key[SESSION_KEY_LEN],
         print_ssl_error("session_decrypt");
         EVP_CIPHER_CTX_free(ctx);
         free(plain);
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
     EVP_CIPHER_CTX_free(ctx);
 
     *out_len = (size_t)(pt_len + final_len);
-    return plain;
+    LOG_RETURN_POINTER((plain));
 }
 
 /* ======================================================================

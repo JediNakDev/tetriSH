@@ -44,6 +44,7 @@
 #include <unistd.h>
 
 #include "libcommon/rc.h"
+#include "libcommon/logmsg.h"
 
 /*
  * Default socket path, used when .tetrishrc names no ctl_ipc.
@@ -99,6 +100,7 @@ typedef struct {
  */
 static inline void ctl_socket_path(char *out, size_t out_len)
 {
+    LOG_SCOPE(LOG_DEBUG);
     (void)rc_get("ctl_ipc", CTL_SOCK_DEFAULT, out, out_len);
 }
 
@@ -107,6 +109,7 @@ static inline void ctl_socket_path(char *out, size_t out_len)
 /* Loop until `len` bytes have moved. Returns 0, or -1 if the peer is gone. */
 static inline int ctl_write_all(int fd, const uint8_t *p, size_t len)
 {
+    LOG_SCOPE(LOG_DEBUG);
     while (len > 0) {
         ssize_t n = write(fd, p, len);
         if (n > 0) {
@@ -116,15 +119,16 @@ static inline int ctl_write_all(int fd, const uint8_t *p, size_t len)
         }
         if (n < 0 && errno == EINTR)
             continue;
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 /* Mirror of ctl_write_all. Returns 0, -1 on error, and -2 on a short read,
  * which the caller must treat as a truncated frame rather than an empty one. */
 static inline int ctl_read_all(int fd, uint8_t *p, size_t len)
 {
+    LOG_SCOPE(LOG_DEBUG);
     size_t want = len;
     while (len > 0) {
         ssize_t n = read(fd, p, len);
@@ -134,25 +138,31 @@ static inline int ctl_read_all(int fd, uint8_t *p, size_t len)
             continue;
         }
         if (n == 0)
-            return len == want ? -2 : -1;   /* clean EOF vs torn frame */
+        {
+            int status = len == want ? -2 : -1;
+            LOG_RETURN_SCALAR((status));   /* clean EOF vs torn frame */
+        }
         if (errno == EINTR)
             continue;
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 /* Send one frame: 4-byte big-endian length, then the payload. */
 static inline int ctl_frame_write(int fd, const uint8_t *buf, uint32_t len)
 {
+    LOG_SCOPE(LOG_INFO);
     uint8_t prefix[CTL_PREFIX_LEN] = {
         (uint8_t)(len >> 24), (uint8_t)(len >> 16),
         (uint8_t)(len >> 8),  (uint8_t)len,
     };
 
-    if (ctl_write_all(fd, prefix, sizeof prefix) != 0)
-        return -1;
-    return ctl_write_all(fd, buf, len);
+    if (ctl_write_all(fd, prefix, sizeof prefix) != 0) {
+        LOG_RETURN_SCALAR((-1));
+    }
+    int status = ctl_write_all(fd, buf, len);
+    LOG_RETURN_SCALAR((status));
 }
 
 /*
@@ -164,10 +174,12 @@ static inline int ctl_frame_write(int fd, const uint8_t *buf, uint32_t len)
 static inline int ctl_frame_read(int fd, uint8_t *buf, uint32_t cap,
                                  uint32_t *len)
 {
+    LOG_SCOPE(LOG_INFO);
     uint8_t prefix[CTL_PREFIX_LEN];
     int rc = ctl_read_all(fd, prefix, sizeof prefix);
-    if (rc != 0)
-        return rc;
+    if (rc != 0) {
+        LOG_RETURN_SCALAR((rc));
+    }
 
     uint32_t n = ((uint32_t)prefix[0] << 24) | ((uint32_t)prefix[1] << 16) |
                  ((uint32_t)prefix[2] << 8) | (uint32_t)prefix[3];
@@ -175,14 +187,16 @@ static inline int ctl_frame_read(int fd, uint8_t *buf, uint32_t cap,
     /* Bound before allocating attention to it: the length is attacker-supplied
      * even on a local socket, and 0 would leave the caller parsing stale bytes.
      */
-    if (n == 0 || n > cap)
-        return -1;
+    if (n == 0 || n > cap) {
+        LOG_RETURN_SCALAR((-1));
+    }
 
-    if (ctl_read_all(fd, buf, n) != 0)
-        return -1;
+    if (ctl_read_all(fd, buf, n) != 0) {
+        LOG_RETURN_SCALAR((-1));
+    }
 
     *len = n;
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 

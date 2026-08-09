@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "libhtttp/htttp.h"
+#include "libcommon/logmsg.h"
 #include "tetrisctl/ctl_client.h"
 
 /* ---- tiny JSON reader ---------------------------------------------------- */
@@ -24,29 +25,32 @@
 /* Find "key": and return the character after the colon, or NULL. */
 static const char *find_key(const char *json, const char *key)
 {
+    LOG_SCOPE(LOG_DEBUG);
     char pat[64];
     snprintf(pat, sizeof pat, "\"%s\":", key);
     const char *p = strstr(json, pat);
-    return p ? p + strlen(pat) : NULL;
+    LOG_RETURN_POINTER((p ? p + strlen(pat) : NULL));
 }
 
 static long json_int(const char *json, const char *key, long fallback)
 {
+    LOG_SCOPE(LOG_DEBUG);
     const char *p = find_key(json, key);
-    return p ? strtol(p, NULL, 10) : fallback;
+    LOG_RETURN_SCALAR((p ? strtol(p, NULL, 10) : fallback));
 }
 
 /* Copy a string value into out. Returns false if the key is missing. */
 static bool json_str(const char *json, const char *key, char *out, size_t cap)
 {
+    LOG_SCOPE(LOG_DEBUG);
     const char *p = find_key(json, key);
     if (!p)
-        return false;
+        LOG_RETURN_SCALAR((false));
 
     while (*p == ' ')
         p++;
     if (*p != '"')
-        return false;
+        LOG_RETURN_SCALAR((false));
     p++;
 
     size_t o = 0;
@@ -57,17 +61,18 @@ static bool json_str(const char *json, const char *key, char *out, size_t cap)
         out[o++] = *p++;
     }
     out[o] = '\0';
-    return true;
+    LOG_RETURN_SCALAR((true));
 }
 
 static bool json_bool(const char *json, const char *key)
 {
+    LOG_SCOPE(LOG_DEBUG);
     const char *p = find_key(json, key);
     if (!p)
-        return false;
+        LOG_RETURN_SCALAR((false));
     while (*p == ' ')
         p++;
-    return strncmp(p, "true", 4) == 0;
+    LOG_RETURN_SCALAR((strncmp(p, "true", 4) == 0));
 }
 
 /*
@@ -80,6 +85,7 @@ static void json_each(const char *json,
                       void (*fn)(const char *, int, void *), void *ctx,
                       int *count)
 {
+    LOG_SCOPE(LOG_DEBUG);
     const char *p = strchr(json, '[');
     if (!p)
         return;
@@ -121,6 +127,7 @@ static CtlMock g_mock = CTL_MOCK_OFF;
 
 int ctl_mock_parse(const char *name, CtlMock *out)
 {
+    LOG_SCOPE(LOG_DEBUG);
     if (strcmp(name, "normal") == 0)
         *out = CTL_MOCK_NORMAL;
     else if (strcmp(name, "down") == 0)
@@ -130,12 +137,13 @@ int ctl_mock_parse(const char *name, CtlMock *out)
     else if (strcmp(name, "spawnfail") == 0)
         *out = CTL_MOCK_SPAWNFAIL;
     else
-        return -1;
-    return 0;
+        LOG_RETURN_SCALAR((-1));
+    LOG_RETURN_SCALAR((0));
 }
 
 void ctl_mock_set(CtlMock m)
 {
+    LOG_SCOPE(LOG_DEBUG);
     g_mock = m;
 }
 
@@ -149,13 +157,14 @@ CtlMock ctl_mock_get(void)
 static int mock_request(const char *method, int timeout_ms, char *body,
                         size_t body_cap)
 {
+    LOG_SCOPE(LOG_INFO);
     if (g_mock == CTL_MOCK_DOWN || g_mock == CTL_MOCK_SPAWNFAIL)
-        return CTL_ERR_CONNECT;
+        LOG_RETURN_SCALAR((CTL_ERR_CONNECT));
 
     if (g_mock == CTL_MOCK_SLOW)
     {
         usleep((useconds_t)(timeout_ms + 50) * 1000);
-        return CTL_ERR_TIMEOUT;
+        LOG_RETURN_SCALAR((CTL_ERR_TIMEOUT));
     }
 
     const char *out;
@@ -169,22 +178,23 @@ static int mock_request(const char *method, int timeout_ms, char *body,
               "{\"room\":1,\"player\":3,\"pid\":8815,\"owner\":false,"
               "\"score\":400,\"lines\":2,\"name\":\"Player 3\"}]";
     else if (strcmp(method, "RELOAD") == 0)
-        return 501;
+        LOG_RETURN_SCALAR((501));
     else
         out = "{\"ok\":true}";
 
     if (body != NULL && body_cap > 0)
         snprintf(body, body_cap, "%s", out);
-    return 200;
+    LOG_RETURN_SCALAR((200));
 }
 
 /* ---- transport ----------------------------------------------------------- */
 
 static int ctl_connect(const char *path, int timeout_ms)
 {
+    LOG_SCOPE(LOG_INFO);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof addr);
@@ -199,19 +209,34 @@ static int ctl_connect(const char *path, int timeout_ms)
     if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0)
     {
         close(fd);
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
-    return fd;
+    LOG_RETURN_SCALAR((fd));
 }
 
 int ctl_request(const char *sock, const char *method, const char *path,
                 int timeout_ms, char *body, size_t body_cap)
 {
+    log_send(LOG_INFO, "operation=ctl_request phase=start method=%s path=%s",
+             method, path ? path : "/");
+    log_send(LOG_INFO,
+             "sending control request method=%s path=%s socket=%s timeout_ms=%d",
+             method, path ? path : "/", sock, timeout_ms);
+
     if (body != NULL && body_cap > 0)
         body[0] = '\0';
 
     if (g_mock != CTL_MOCK_OFF)
-        return mock_request(method, timeout_ms, body, body_cap);
+    {
+        int rc = mock_request(method, timeout_ms, body, body_cap);
+        log_level_t level = rc >= 500 || rc < 0 ? LOG_ERROR
+                              : rc >= 400       ? LOG_WARN
+                                                : LOG_INFO;
+        log_send(level,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, rc);
+        return rc;
+    }
 
     htttp_request_t req;
     memset(&req, 0, sizeof req);
@@ -221,15 +246,28 @@ int ctl_request(const char *sock, const char *method, const char *path,
     static uint8_t frame[CTL_MAX_FRAME];
     uint32_t len = sizeof frame;
     if (htttp_serialize_request(&req, frame, &len) != HTTTP_OK)
+    {
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, CTL_ERR_PROTO);
         return CTL_ERR_PROTO;
+    }
 
     int fd = ctl_connect(sock, timeout_ms);
     if (fd < 0)
+    {
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, CTL_ERR_CONNECT);
         return CTL_ERR_CONNECT;
+    }
 
     if (ctl_frame_write(fd, frame, len) != 0)
     {
         close(fd);
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, CTL_ERR_IO);
         return CTL_ERR_IO;
     }
 
@@ -240,14 +278,23 @@ int ctl_request(const char *sock, const char *method, const char *path,
         close(fd);
         /* Accepted, then silent: the one failure a wedged daemon produces and
          * the reason the TUI passes a shorter timeout than the CLI. */
-        return (e == EAGAIN || e == EWOULDBLOCK) ? CTL_ERR_TIMEOUT
-                                                 : CTL_ERR_IO;
+        int rc = (e == EAGAIN || e == EWOULDBLOCK) ? CTL_ERR_TIMEOUT
+                                                    : CTL_ERR_IO;
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, rc);
+        return rc;
     }
     close(fd);
 
     htttp_response_t res;
     if (htttp_parse_response(frame, rlen, &res) != HTTTP_OK)
+    {
+        log_send(LOG_ERROR,
+                 "operation=ctl_request phase=complete method=%s status=%d",
+                 method, CTL_ERR_PROTO);
         return CTL_ERR_PROTO;
+    }
 
     if (body != NULL && body_cap > 0)
     {
@@ -257,30 +304,38 @@ int ctl_request(const char *sock, const char *method, const char *path,
             memcpy(body, res.body, n);
         body[n] = '\0';
     }
+    log_level_t level = res.status >= 500 ? LOG_ERROR
+                          : res.status >= 400 ? LOG_WARN
+                                              : LOG_INFO;
+    log_send(level,
+             "operation=ctl_request phase=complete method=%s status=%d",
+             method, res.status);
     return res.status;
 }
 
 const char *ctl_strerror(int rc)
 {
+    LOG_SCOPE(LOG_DEBUG);
     switch (rc)
     {
     case CTL_ERR_CONNECT:
-        return "cannot reach tetrisd (is it running?)";
+        LOG_RETURN_POINTER(("cannot reach tetrisd (is it running?)"));
     case CTL_ERR_IO:
-        return "connection to tetrisd broke mid-exchange";
+        LOG_RETURN_POINTER(("connection to tetrisd broke mid-exchange"));
     case CTL_ERR_TIMEOUT:
-        return "tetrisd accepted but did not answer in time";
+        LOG_RETURN_POINTER(("tetrisd accepted but did not answer in time"));
     case CTL_ERR_PROTO:
-        return "malformed reply from tetrisd";
+        LOG_RETURN_POINTER(("malformed reply from tetrisd"));
     default:
         break;
     }
     const char *reason = htttp_reason(rc);
-    return reason ? reason : "refused";
+    LOG_RETURN_POINTER((reason ? reason : "refused"));
 }
 
 void ctl_fmt_uptime(char *out, size_t cap, long secs)
 {
+    LOG_SCOPE(LOG_DEBUG);
     if (secs < 60)
         snprintf(out, cap, "%lds", secs);
     else if (secs < 3600)
@@ -293,12 +348,13 @@ void ctl_fmt_uptime(char *out, size_t cap, long secs)
 
 int ctl_decode_status(const char *body, CtlStatus *out)
 {
+    LOG_SCOPE(LOG_INFO);
     if (find_key(body, "uptime") == NULL)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     out->uptime = json_int(body, "uptime", 0);
     out->sessions = (int)json_int(body, "sessions", 0);
     out->rooms = (int)json_int(body, "rooms", 0);
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 typedef struct
@@ -309,6 +365,7 @@ typedef struct
 
 static void room_item(const char *item, int index, void *vctx)
 {
+    LOG_SCOPE(LOG_DEBUG);
     RoomCtx *c = vctx;
     if (index >= c->cap)
         return;
@@ -322,12 +379,13 @@ static void room_item(const char *item, int index, void *vctx)
 
 int ctl_decode_rooms(const char *body, CtlRoom *out, int cap)
 {
+    LOG_SCOPE(LOG_INFO);
     if (strchr(body, '[') == NULL)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     RoomCtx ctx = {out, cap};
     int n = 0;
     json_each(body, room_item, &ctx, &n);
-    return n > cap ? cap : n;
+    LOG_RETURN_SCALAR((n > cap ? cap : n));
 }
 
 typedef struct
@@ -338,6 +396,7 @@ typedef struct
 
 static void player_item(const char *item, int index, void *vctx)
 {
+    LOG_SCOPE(LOG_DEBUG);
     PlayerCtx *c = vctx;
     if (index >= c->cap)
         return;
@@ -354,18 +413,22 @@ static void player_item(const char *item, int index, void *vctx)
 
 int ctl_decode_players(const char *body, CtlPlayer *out, int cap)
 {
+    LOG_SCOPE(LOG_INFO);
     if (strchr(body, '[') == NULL)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     PlayerCtx ctx = {out, cap};
     int n = 0;
     json_each(body, player_item, &ctx, &n);
-    return n > cap ? cap : n;
+    LOG_RETURN_SCALAR((n > cap ? cap : n));
 }
 
 /* ---- snapshot ------------------------------------------------------------ */
 
 int ctl_refresh(const char *sock, int timeout_ms, CtlSnapshot *snap)
 {
+    log_send(LOG_INFO, "operation=ctl_refresh phase=start");
+    log_send(LOG_INFO, "refreshing control snapshot socket=%s timeout_ms=%d",
+             sock, timeout_ms);
     static char body[CTL_BODY_MAX];
     CtlStatus st;
     CtlRoom rooms[MAX_ROOMS];
@@ -401,9 +464,14 @@ int ctl_refresh(const char *sock, int timeout_ms, CtlSnapshot *snap)
     snap->have = true;
     snap->stale = false;
     snap->taken = time(NULL);
+    log_send(LOG_INFO,
+             "control snapshot refreshed sessions=%d rooms=%d players=%d status=0",
+             snap->status.sessions, snap->n_rooms, snap->n_players);
     return 0;
 
 failed:
     snap->stale = true;
-    return rc < 0 ? rc : CTL_ERR_PROTO;
+    rc = rc < 0 ? rc : CTL_ERR_PROTO;
+    log_send(LOG_ERROR, "operation=ctl_refresh phase=complete status=%d", rc);
+    return rc;
 }

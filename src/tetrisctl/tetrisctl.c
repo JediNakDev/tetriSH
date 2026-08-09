@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "libcommon/logmsg.h"
 
 #include "libhtttp/htttp.h"
 #include "tetrisctl/control_plane.h"
@@ -45,6 +46,7 @@
 
 static void usage(void)
 {
+    LOG_SCOPE(LOG_DEBUG);
     fprintf(stderr,
             "usage: tetrisctl [--json] [--socket PATH] [--mock SCEN] "
             "[<command>]\n"
@@ -65,6 +67,7 @@ static void usage(void)
 
 static void format_status(const CtlStatus *s)
 {
+    LOG_SCOPE(LOG_DEBUG);
     char up[32];
     ctl_fmt_uptime(up, sizeof up, s->uptime);
     printf("uptime %s  sessions %d  rooms %d\n", up, s->sessions, s->rooms);
@@ -72,6 +75,7 @@ static void format_status(const CtlStatus *s)
 
 static void format_rooms(const CtlRoom *r, int n)
 {
+    LOG_SCOPE(LOG_DEBUG);
     if (n == 0)
     {
         printf("no rooms\n");
@@ -92,6 +96,7 @@ static void format_rooms(const CtlRoom *r, int n)
 
 static void format_players(const CtlPlayer *p, int n)
 {
+    LOG_SCOPE(LOG_DEBUG);
     if (n == 0)
     {
         printf("no players connected\n");
@@ -118,6 +123,7 @@ static void format_players(const CtlPlayer *p, int n)
  * the failure path writes - and so a slow confirm shows progress as it goes. */
 static void cli_step(int index, int ok, void *ctx)
 {
+    LOG_SCOPE(LOG_DEBUG);
     const char **names = ctx;
     printf("%-34s ... %s\n", names[index], ok ? "OK" : "FAILED");
     fflush(stdout);
@@ -125,10 +131,16 @@ static void cli_step(int index, int ok, void *ctx)
 
 static int cmd_start(const char *who, const char *sock)
 {
+    log_send(LOG_INFO, "operation=cmd_start phase=start daemon=%s", who);
+    log_send(LOG_INFO, "operator requested daemon start daemon=%s socket=%s",
+             who, sock);
     Daemon d;
     if (ctl_daemon_parse(who, &d) != 0)
     {
         fprintf(stderr, "tetrisctl: unknown daemon '%s'\n", who);
+        log_send(LOG_WARN,
+                 "operation=cmd_start phase=complete daemon=%s status=%d",
+                 who, EXIT_USAGE);
         return EXIT_USAGE;
     }
 
@@ -141,23 +153,38 @@ static int cmd_start(const char *who, const char *sock)
     if (rc == CTL_START_ALREADY)
     {
         printf("%s\n", err);
+        log_send(LOG_INFO,
+                 "operation=cmd_start phase=complete daemon=%s status=%d",
+                 who, EXIT_OK);
         return EXIT_OK;
     }
     if (rc != CTL_START_OK)
     {
         fprintf(stderr, "tetrisctl: %s\n", err);
+        log_send(LOG_ERROR,
+                 "operation=cmd_start phase=complete daemon=%s status=%d",
+                 who, EXIT_NOCONN);
         return EXIT_NOCONN;
     }
     printf("%s is up\n", ctl_daemon_name(d));
+    log_send(LOG_INFO,
+             "operation=cmd_start phase=complete daemon=%s status=%d", who,
+             EXIT_OK);
     return EXIT_OK;
 }
 
 static int cmd_stop(const char *who, const char *sock)
 {
+    log_send(LOG_INFO, "operation=cmd_stop phase=start daemon=%s", who);
+    log_send(LOG_INFO, "operator requested daemon stop daemon=%s socket=%s",
+             who, sock);
     Daemon d;
     if (ctl_daemon_parse(who, &d) != 0)
     {
         fprintf(stderr, "tetrisctl: unknown daemon '%s'\n", who);
+        log_send(LOG_WARN,
+                 "operation=cmd_stop phase=complete daemon=%s status=%d", who,
+                 EXIT_USAGE);
         return EXIT_USAGE;
     }
 
@@ -168,9 +195,15 @@ static int cmd_stop(const char *who, const char *sock)
                           sizeof err) != 0)
         {
             fprintf(stderr, "tetrisctl: %s\n", err);
+            log_send(LOG_ERROR,
+                     "operation=cmd_stop phase=complete daemon=%s status=%d",
+                     who, EXIT_REFUSED);
             return EXIT_REFUSED;
         }
         printf("tetrislogd stopped\n");
+        log_send(LOG_INFO,
+                 "operation=cmd_stop phase=complete daemon=%s status=%d", who,
+                 EXIT_OK);
         return EXIT_OK;
     }
 
@@ -179,9 +212,15 @@ static int cmd_stop(const char *who, const char *sock)
     if (rc != 200)
     {
         fprintf(stderr, "tetrisctl: %s\n", ctl_strerror(rc));
+        log_send(rc < 0 || rc >= 500 ? LOG_ERROR : LOG_WARN,
+                 "operation=cmd_stop phase=complete daemon=%s status=%d", who,
+                 rc);
         return rc < 0 ? EXIT_NOCONN : EXIT_REFUSED;
     }
     printf("tetrisd shutting down\n");
+    log_send(LOG_INFO,
+             "operation=cmd_stop phase=complete daemon=%s status=%d", who,
+             EXIT_OK);
     return EXIT_OK;
 }
 
@@ -189,6 +228,7 @@ static int cmd_stop(const char *who, const char *sock)
 
 int main(int argc, char **argv)
 {
+    LOG_SCOPE(LOG_INFO);
     bool as_json = false;
     char sock[PATH_MAX] = "";
     const char *args[8];
@@ -201,7 +241,7 @@ int main(int argc, char **argv)
      * process's drop count. */
     (void)log_open_configured();
     atexit(log_close);
-    log_send(LOG_INFO, "tetrisctl init");
+    log_send(LOG_INFO, "tetrisctl invoked argc=%d", argc);
 
     for (int i = 1; i < argc; i++)
     {
@@ -214,7 +254,7 @@ int main(int argc, char **argv)
             if (++i >= argc)
             {
                 usage();
-                return EXIT_USAGE;
+                LOG_RETURN_SCALAR((EXIT_USAGE));
             }
             snprintf(sock, sizeof sock, "%s", argv[i]);
         }
@@ -225,14 +265,14 @@ int main(int argc, char **argv)
             {
                 fprintf(stderr, "tetrisctl: --mock needs one of "
                                 "normal|down|slow|spawnfail\n");
-                return EXIT_USAGE;
+                LOG_RETURN_SCALAR((EXIT_USAGE));
             }
             ctl_mock_set(m);
         }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
         {
             usage();
-            return EXIT_OK;
+            LOG_RETURN_SCALAR((EXIT_OK));
         }
         else if (n_args < (int)(sizeof args / sizeof args[0]))
         {
@@ -253,22 +293,24 @@ int main(int argc, char **argv)
         if (as_json || !isatty(STDOUT_FILENO))
         {
             usage();
-            return EXIT_USAGE;
+            LOG_RETURN_SCALAR((EXIT_USAGE));
         }
-        return ctl_tui_run(sock);
+        LOG_RETURN_SCALAR((ctl_tui_run(sock)));
     }
 
     const char *cmd = args[0];
+    log_send(LOG_INFO, "tetrisctl command=%s socket=%s json=%d", cmd, sock,
+             as_json);
 
     if (strcmp(cmd, "start") == 0 || strcmp(cmd, "stop") == 0)
     {
         if (n_args != 2)
         {
             fprintf(stderr, "tetrisctl: %s needs <tetrisd|tetrislogd>\n", cmd);
-            return EXIT_USAGE;
+            LOG_RETURN_SCALAR((EXIT_USAGE));
         }
-        return strcmp(cmd, "start") == 0 ? cmd_start(args[1], sock)
-                                         : cmd_stop(args[1], sock);
+        LOG_RETURN_SCALAR((strcmp(cmd, "start") == 0 ? cmd_start(args[1], sock)
+                                         : cmd_stop(args[1], sock)));
     }
 
     /*
@@ -282,7 +324,7 @@ int main(int argc, char **argv)
     if (strcmp(cmd, "status") == 0)
         method = "STATUS";
     else if (strcmp(cmd, "shutdown") == 0)
-        return cmd_stop("tetrisd", sock); /* alias */
+        LOG_RETURN_SCALAR((cmd_stop("tetrisd", sock))); /* alias */
     else if (strcmp(cmd, "rooms") == 0)
         method = "ROOMS";
     else if (strcmp(cmd, "players") == 0)
@@ -294,7 +336,7 @@ int main(int argc, char **argv)
         if (n_args != 3)
         {
             fprintf(stderr, "tetrisctl: kick needs <room> <player>\n");
-            return EXIT_USAGE;
+            LOG_RETURN_SCALAR((EXIT_USAGE));
         }
         method = "KICK";
         snprintf(path, sizeof path, "/room/%s/player/%s", args[1], args[2]);
@@ -303,7 +345,7 @@ int main(int argc, char **argv)
     {
         fprintf(stderr, "tetrisctl: unknown command '%s'\n", cmd);
         usage();
-        return EXIT_USAGE;
+        LOG_RETURN_SCALAR((EXIT_USAGE));
     }
 
     static char body[CTL_BODY_MAX];
@@ -313,7 +355,7 @@ int main(int argc, char **argv)
     if (rc < 0)
     {
         fprintf(stderr, "tetrisctl: %s (%s)\n", ctl_strerror(rc), sock);
-        return EXIT_NOCONN;
+        LOG_RETURN_SCALAR((EXIT_NOCONN));
     }
 
     if (rc < 200 || rc >= 300)
@@ -335,20 +377,20 @@ int main(int argc, char **argv)
         {
             fprintf(stderr, "tetrisctl: %d %s\n", rc, ctl_strerror(rc));
         }
-        return EXIT_REFUSED;
+        LOG_RETURN_SCALAR((EXIT_REFUSED));
     }
 
     if (as_json)
     {
         printf("%s\n", body);
-        return EXIT_OK;
+        LOG_RETURN_SCALAR((EXIT_OK));
     }
 
     if (strcmp(cmd, "status") == 0)
     {
         CtlStatus s;
         if (ctl_decode_status(body, &s) != 0)
-            return EXIT_REFUSED;
+            LOG_RETURN_SCALAR((EXIT_REFUSED));
         format_status(&s);
     }
     else if (strcmp(cmd, "rooms") == 0)
@@ -356,7 +398,7 @@ int main(int argc, char **argv)
         static CtlRoom rooms[MAX_ROOMS];
         int n = ctl_decode_rooms(body, rooms, MAX_ROOMS);
         if (n < 0)
-            return EXIT_REFUSED;
+            LOG_RETURN_SCALAR((EXIT_REFUSED));
         format_rooms(rooms, n);
     }
     else if (strcmp(cmd, "players") == 0)
@@ -364,7 +406,7 @@ int main(int argc, char **argv)
         static CtlPlayer players[MAX_SESSIONS];
         int n = ctl_decode_players(body, players, MAX_SESSIONS);
         if (n < 0)
-            return EXIT_REFUSED;
+            LOG_RETURN_SCALAR((EXIT_REFUSED));
         format_players(players, n);
     }
     else if (strcmp(cmd, "kick") == 0)
@@ -372,5 +414,5 @@ int main(int argc, char **argv)
     else
         printf("%s\n", body);
 
-    return EXIT_OK;
+    LOG_RETURN_SCALAR((EXIT_OK));
 }

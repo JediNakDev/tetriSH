@@ -68,34 +68,42 @@ static int g_frozen;
  * @returns NULL when every value is usable, or the first key that is not.
  */
 static const char *take_auth_keys(auth_conf_t *dst) {
+    LOG_SCOPE(LOG_INFO);
   if (rc_get_int("auth_max_attempts", TAUTH_DEFAULT_MAX_ATTEMPTS, 1, 100,
                  &dst->max_attempts) == RC_VALUE_INVALID)
-    return "auth_max_attempts";
+    LOG_RETURN_POINTER(("auth_max_attempts"));
   if (rc_get_int("auth_token_ttl", TAUTH_DEFAULT_TOKEN_TTL, 60, 31536000,
                  &dst->token_ttl) == RC_VALUE_INVALID)
-    return "auth_token_ttl";
+    LOG_RETURN_POINTER(("auth_token_ttl"));
   if (rc_get_int("auth_pbkdf2_iters", TAUTH_DEFAULT_PBKDF2_ITERS, 1, 10000000,
                  &dst->pbkdf2_iters) == RC_VALUE_INVALID)
-    return "auth_pbkdf2_iters";
-  return NULL;
+    LOG_RETURN_POINTER(("auth_pbkdf2_iters"));
+  LOG_RETURN_POINTER((NULL));
 }
 
 int tauth_rc_validate(void) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO, "validating authentication configuration file=%s",
+           RC_PATH);
   auth_conf_t scratch = g_conf;
 
   const char *bad = take_auth_keys(&scratch);
   if (bad != NULL) {
     fprintf(stderr, "tetrisdb: %s: invalid directive '%s'\n", RC_PATH, bad);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
-  return 0;
+  LOG_RETURN_SCALAR((0));
 }
 
-const auth_conf_t *auth_conf(void) { return &g_conf; }
+const auth_conf_t *auth_conf(void) {
+    LOG_SCOPE(LOG_DEBUG);
+    LOG_RETURN_POINTER((&g_conf));
+}
 
 int auth_conf_load(void) {
+    LOG_SCOPE(LOG_INFO);
   if (g_frozen)
-    return 0;
+    LOG_RETURN_SCALAR((0));
 
   auth_conf_t scratch = g_conf;
 
@@ -109,7 +117,7 @@ int auth_conf_load(void) {
              "auth: %s could not be read; LOGIN and REGISTER will answer 500 "
              "and the attempt counter runs on %d. GUEST is unaffected",
              RC_PATH, g_conf.max_attempts);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   /* The two db_ values are libtetrisdb's; this reader is their consumer, and
@@ -133,7 +141,7 @@ int auth_conf_load(void) {
              "auth: %s: unusable value (%s); LOGIN and REGISTER answer "
              "500 until it is corrected. GUEST is unaffected",
              RC_PATH, bad);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   g_conf = scratch;
@@ -147,5 +155,5 @@ int auth_conf_load(void) {
            "pbkdf2_iters=%d db_ipc=%s db_timeout=%d",
            RC_PATH, g_conf.max_attempts, g_conf.token_ttl, g_conf.pbkdf2_iters,
            g_conf.db_sock, g_conf.db_timeout_ms);
-  return 0;
+  LOG_RETURN_SCALAR((0));
 }

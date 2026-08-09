@@ -15,6 +15,7 @@
 
 /* Process-wide sender state. -1 fd means "not open": every send is a drop. */
 static int glb_fd = -1;
+static int glb_suppress_scope;
 static char glb_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static unsigned long glb_dropped;    /**< Lifetime drops */
 static unsigned long glb_unreported; /**< Current unreported drops */
@@ -111,7 +112,9 @@ int log_open(const char *socket_path) {
   /* Tear down existing connection first. */
   log_close();
   memcpy(glb_path, socket_path, strlen(socket_path) + 1);
+  glb_suppress_scope = 1;
   (void)rc_get_int("log_send_attempts", 2, 1, 1000, &glb_max_attempts);
+  glb_suppress_scope = 0;
   return sender_connect_socket();
 }
 
@@ -173,4 +176,23 @@ int log_send(log_level_t level, const char *fmt, ...) {
   int rc = log_vsend(level, fmt, ap);
   va_end(ap);
   return rc;
+}
+
+log_scope_t log_scope_start(log_level_t level, const char *operation) {
+  log_scope_t scope = {
+      .operation = operation,
+      .level = level,
+      .status = 0,
+      .active = glb_path[0] != '\0' && !glb_suppress_scope,
+  };
+  if (scope.active)
+    (void)log_send(level, "operation=%s phase=start", operation);
+  return scope;
+}
+
+void log_scope_finish(log_scope_t *scope) {
+  if (!scope->active)
+    return;
+  (void)log_send(scope->level, "operation=%s phase=complete status=%lld",
+                 scope->operation, scope->status);
 }

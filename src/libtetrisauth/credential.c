@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "libcommon/logmsg.h"
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -43,15 +44,16 @@ _Static_assert(CRED_NAME_MAX + 1 == MAX_PLAYER_NAME,
                "people on the roster");
 
 int cred_split(const uint8_t *body, uint32_t body_len, cred_t *out) {
+    LOG_SCOPE(LOG_INFO);
   if (body == NULL || body_len == 0)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   /* The FIRST LF, so everything after it is the password whatever it
    * contains. A password holding an LF is legal and works; a username holding
    * one is impossible by construction rather than by a rule. */
   const uint8_t *lf = memchr(body, '\n', body_len);
   if (lf == NULL)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   out->user = (const char *)body;
   out->user_len = (size_t)(lf - body);
@@ -61,25 +63,28 @@ int cred_split(const uint8_t *body, uint32_t body_len, cred_t *out) {
   /* An empty field is 400 from #48's malformed-body rule, and it is checked
    * here for both fields so that no arm downstream has to remember to. */
   if (out->user_len == 0 || out->pass_len == 0)
-    return -1;
-  return 0;
+    LOG_RETURN_SCALAR((-1));
+  LOG_RETURN_SCALAR((0));
 }
 
 int cred_name(const cred_t *c, char *dst, size_t cap) {
+    LOG_SCOPE(LOG_INFO);
   /* The allowlist, the length and the fold are libcommon/playername.h's, so
    * this reader and the client's form validator cannot disagree about what a
    * legal name is. */
-  return player_name_fold(dst, cap, c->user, c->user_len);
+  LOG_RETURN_SCALAR((player_name_fold(dst, cap, c->user, c->user_len)));
 }
 
 int cred_password_ok_for_register(const cred_t *c) {
-  return (c->pass_len >= CRED_PASS_MIN && c->pass_len <= CRED_PASS_MAX) ? 0
-                                                                        : -1;
+    LOG_SCOPE(LOG_INFO);
+  LOG_RETURN_SCALAR(((c->pass_len >= CRED_PASS_MIN && c->pass_len <= CRED_PASS_MAX) ? 0
+                                                                        : -1));
 }
 
 static const char HEX[] = "0123456789abcdef";
 
 static void hex_encode(const unsigned char *in, size_t n, char *out) {
+    LOG_SCOPE(LOG_DEBUG);
   for (size_t i = 0; i < n; i++) {
     out[i * 2] = HEX[in[i] >> 4];
     out[i * 2 + 1] = HEX[in[i] & 0x0f];
@@ -88,40 +93,45 @@ static void hex_encode(const unsigned char *in, size_t n, char *out) {
 }
 
 static int hex_nibble(unsigned char c) {
+    LOG_SCOPE(LOG_DEBUG);
   if (c >= '0' && c <= '9')
-    return c - '0';
+    LOG_RETURN_VALUE((c - '0'));
   if (c >= 'a' && c <= 'f')
-    return c - 'a' + 10;
-  return -1;
+    LOG_RETURN_VALUE((c - 'a' + 10));
+  LOG_RETURN_SCALAR((-1));
 }
 
 static int hex_decode(const char *in, size_t in_len, unsigned char *out,
                       size_t cap) {
+    LOG_SCOPE(LOG_DEBUG);
   if (in_len % 2 != 0 || in_len / 2 > cap)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   for (size_t i = 0; i < in_len; i += 2) {
     int hi = hex_nibble((unsigned char)in[i]);
     int lo = hex_nibble((unsigned char)in[i + 1]);
     if (hi < 0 || lo < 0)
-      return -1;
+      LOG_RETURN_SCALAR((-1));
     out[i / 2] = (unsigned char)((hi << 4) | lo);
   }
-  return (int)(in_len / 2);
+  LOG_RETURN_SCALAR(((int)(in_len / 2)));
 }
 
 int cred_hash(const cred_t *c, const char *salt_hex, size_t salt_hex_len,
               int iters, char *out_hex, size_t cap) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO, "deriving credential hash salt_len=%zu iterations=%d",
+           salt_hex_len, iters);
   unsigned char salt[CRED_SALT_BYTES];
   unsigned char digest[CRED_DIGEST_BYTES];
   int rc = -1;
 
   if (out_hex == NULL || cap < CRED_DIGEST_BYTES * 2 + 1 || iters < 1)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   int salt_len = hex_decode(salt_hex, salt_hex_len, salt, sizeof salt);
   if (salt_len <= 0)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   /* c->pass is not NUL-terminated and does not need to be: the length is
    * explicit, which is the whole reason the credential path can stay
@@ -139,17 +149,18 @@ done:
    * path. */
   OPENSSL_cleanse(digest, sizeof digest);
   OPENSSL_cleanse(salt, sizeof salt);
-  return rc;
+  LOG_RETURN_SCALAR((rc));
 }
 
 int cred_new_salt(char *out_hex, size_t cap) {
+    LOG_SCOPE(LOG_INFO);
   unsigned char salt[CRED_SALT_BYTES];
 
   if (out_hex == NULL || cap < CRED_SALT_BYTES * 2 + 1)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   if (RAND_bytes(salt, sizeof salt) != 1)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   hex_encode(salt, sizeof salt, out_hex);
-  return 0;
+  LOG_RETURN_SCALAR((0));
 }

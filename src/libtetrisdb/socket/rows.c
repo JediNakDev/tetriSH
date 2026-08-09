@@ -48,33 +48,37 @@
  */
 
 #include "libtetrisdb/socket/db.h"
+#include "libcommon/logmsg.h"
 
 #include <stddef.h>
 #include <string.h>
 
 /* Start of the line after p, or NULL if p was the last one. */
 static const char *next_line(const char *p) {
+    LOG_SCOPE(LOG_DEBUG);
   const char *nl = strchr(p, '\n');
-  return nl != NULL ? nl + 1 : NULL;
+  LOG_RETURN_POINTER((nl != NULL ? nl + 1 : NULL));
 }
 
 /* Length of the line at p, excluding its newline. */
 static size_t line_len(const char *p) {
+    LOG_SCOPE(LOG_DEBUG);
   const char *nl = strchr(p, '\n');
-  return nl != NULL ? (size_t)(nl - p) : strlen(p);
+  LOG_RETURN_SCALAR((nl != NULL ? (size_t)(nl - p) : strlen(p)));
 }
 
 /* Is this line nothing but dashes? That is the rule under a header, and it is
  * the one line in the output whose shape is unmistakable. */
 static int is_rule(const char *p) {
+    LOG_SCOPE(LOG_DEBUG);
   size_t n = line_len(p);
 
   if (n == 0)
-    return 0;
+    LOG_RETURN_SCALAR((0));
   for (size_t i = 0; i < n; i++)
     if (p[i] != '-')
-      return 0;
-  return 1;
+      LOG_RETURN_SCALAR((0));
+  LOG_RETURN_SCALAR((1));
 }
 
 /** The first data row of a select reply, or NULL if body carries no table.
@@ -85,17 +89,18 @@ static int is_rule(const char *p) {
  * The first rule line wins. A row of dashes further down is data, and data
  * cannot appear before the rule that introduces it. */
 static const char *rows_begin(const char *body) {
+    LOG_SCOPE(LOG_DEBUG);
   if (body == NULL)
-    return NULL;
+    LOG_RETURN_POINTER((NULL));
 
   /* From the second line on: a rule needs a header above it, and a body that
    * opens with dashes is not a table. */
   for (const char *p = next_line(body); p != NULL && *p != '\0';
        p = next_line(p))
     if (is_rule(p))
-      return next_line(p);
+      LOG_RETURN_POINTER((next_line(p)));
 
-  return NULL;
+  LOG_RETURN_POINTER((NULL));
 }
 
 /** How many rows the reply says it has, or -1 if it does not say.
@@ -107,6 +112,7 @@ static const char *rows_begin(const char *body) {
  * rows that happened to fit would turn a truncated read into a confident wrong
  * answer - "no such user" for a user who exists. */
 static int block_count(const char *rows) {
+    LOG_SCOPE(LOG_DEBUG);
   int n = 0;
 
   for (const char *p = rows; p != NULL && *p != '\0'; p = next_line(p), n++) {
@@ -116,7 +122,7 @@ static int block_count(const char *rows) {
     /* The blank line: the trailer is next. */
     const char *t = next_line(p);
     if (t == NULL)
-      return -1;
+      LOG_RETURN_SCALAR((-1));
     while (*t == ' ')
       t++;
 
@@ -126,33 +132,35 @@ static int block_count(const char *rows) {
       digits++;
     }
     if (digits == 0 || strncmp(t, " rows.", 6) != 0)
-      return -1;
+      LOG_RETURN_SCALAR((-1));
 
     /* The runner's count and the lines it printed disagreeing means this is
      * not the output it looks like, and guessing which one is right is how a
      * salt gets read as a digest. */
-    return said == n ? n : -1;
+    LOG_RETURN_SCALAR((said == n ? n : -1));
   }
-  return -1; /* no blank line: the body was cut off mid-table */
+  LOG_RETURN_SCALAR((-1)); /* no blank line: the body was cut off mid-table */
 }
 
 int tdb_row_count(const char *body) {
+    LOG_SCOPE(LOG_INFO);
   const char *rows = rows_begin(body);
 
-  return rows != NULL ? block_count(rows) : -1;
+  LOG_RETURN_SCALAR((rows != NULL ? block_count(rows) : -1));
 }
 
 int tdb_row_fields(const char *body, int row, const char *f[], size_t len[],
                    int max) {
+    LOG_SCOPE(LOG_INFO);
   int count = tdb_row_count(body);
   if (count < 0 || row < 0 || row >= count)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   const char *p = rows_begin(body);
   for (int i = 0; i < row; i++) {
     p = next_line(p);
     if (p == NULL)
-      return -1; /* the trailer promised more rows than the body carries */
+      LOG_RETURN_SCALAR((-1)); /* the trailer promised more rows than the body carries */
   }
 
   size_t left = line_len(p);
@@ -176,5 +184,5 @@ int tdb_row_fields(const char *body, int row, const char *f[], size_t len[],
     left -= flen + 1;
     p = tab + 1;
   }
-  return n;
+  LOG_RETURN_SCALAR((n));
 }

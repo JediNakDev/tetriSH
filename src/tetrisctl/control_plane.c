@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "libcommon/limits.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_PLAYER_NAME */
+#include "libcommon/logmsg.h"
 #include "libhtttp/htttp.h"
 #include "tetrisctl/control_plane.h"
 #include "tetrisd/room.h"
@@ -39,31 +40,34 @@ static struct timespec g_started;
 
 static long uptime_seconds(void)
 {
+    LOG_SCOPE(LOG_DEBUG);
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return (long)(now.tv_sec - g_started.tv_sec);
+    LOG_RETURN_SCALAR(((long)(now.tv_sec - g_started.tv_sec)));
 }
 
 static void set_timeout(int fd, int opt, int ms)
 {
+    LOG_SCOPE(LOG_DEBUG);
     struct timeval tv = {.tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000};
     setsockopt(fd, SOL_SOCKET, opt, &tv, sizeof tv);
 }
 
 static const char *phase_name(int phase)
 {
+    LOG_SCOPE(LOG_DEBUG);
     switch (phase)
     {
     case SESSION_WAITING:
-        return "waiting";
+        LOG_RETURN_POINTER(("waiting"));
     case SESSION_PLAYING:
-        return "playing";
+        LOG_RETURN_POINTER(("playing"));
     case SESSION_GAME_OVER:
-        return "game_over";
+        LOG_RETURN_POINTER(("game_over"));
     case SESSION_IDLE:
-        return "idle";
+        LOG_RETURN_POINTER(("idle"));
     default:
-        return "none";
+        LOG_RETURN_POINTER(("none"));
     }
 }
 
@@ -79,6 +83,7 @@ static const char *phase_name(int phase)
  */
 static int json_escape(char *out, size_t cap, const char *src)
 {
+    LOG_SCOPE(LOG_DEBUG);
     size_t o = 0;
     for (const unsigned char *p = (const unsigned char *)src; *p; p++)
     {
@@ -115,21 +120,21 @@ static int json_escape(char *out, size_t cap, const char *src)
         {
             size_t len = strlen(esc);
             if (o + len >= cap)
-                return -1;
+                LOG_RETURN_SCALAR((-1));
             memcpy(out + o, esc, len);
             o += len;
         }
         else
         {
             if (o + 1 >= cap)
-                return -1;
+                LOG_RETURN_SCALAR((-1));
             out[o++] = (char)*p;
         }
     }
     if (o >= cap)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     out[o] = '\0';
-    return (int)o;
+    LOG_RETURN_SCALAR(((int)o));
 }
 
 /*
@@ -150,6 +155,9 @@ static int json_escape(char *out, size_t cap, const char *src)
 static void ctl_reply(int fd, int status, const char *body)
 {
     static _Thread_local uint8_t out[CTL_MAX_FRAME];
+    int final_status = status;
+
+    log_send(LOG_INFO, "operation=ctl_reply phase=start status=%d", status);
 
     htttp_response_t res;
     memset(&res, 0, sizeof res);
@@ -179,12 +187,27 @@ static void ctl_reply(int fd, int status, const char *body)
     {
         memset(&res, 0, sizeof res);
         res.status = 500;
+        final_status = 500;
         len = sizeof out;
         rc = htttp_serialize_response(&res, out, &len);
     }
 
     if (rc == HTTTP_OK)
-        (void)ctl_frame_write(fd, out, len);
+    {
+        int write_rc = ctl_frame_write(fd, out, len);
+        log_level_t level = write_rc != 0 || final_status >= 500 ? LOG_ERROR
+                              : final_status >= 400               ? LOG_WARN
+                                                            : LOG_INFO;
+        log_send(level,
+                 "operation=ctl_reply phase=complete status=%d write_status=%d",
+                 final_status, write_rc);
+    }
+    else
+    {
+        log_send(LOG_ERROR,
+                 "operation=ctl_reply phase=complete status=%d serialize_status=%d",
+                 final_status, rc);
+    }
 
     close(fd);
 }
@@ -193,6 +216,8 @@ static void ctl_reply(int fd, int status, const char *body)
 
 int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO, "opening control plane socket=%s", path);
     clock_gettime(CLOCK_MONOTONIC, &g_started);
     snprintf(g_sock_path, sizeof g_sock_path, "%s", path);
     g_quit_rd = quit_rd;
@@ -206,7 +231,7 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
     if (strlen(path) >= sizeof addr.sun_path)
     {
         fprintf(stderr, "tetrisd: control socket path too long: %s\n", path);
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
     snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
 
@@ -226,7 +251,7 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
         {
             fprintf(stderr, "tetrisd: refusing to replace non-socket %s\n",
                     path);
-            return -1;
+            LOG_RETURN_SCALAR((-1));
         }
 
         /*
@@ -255,7 +280,7 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
                 fprintf(stderr,
                         "tetrisd: %s is already served by a running tetrisd\n",
                         path);
-                return -1;
+                LOG_RETURN_SCALAR((-1));
             }
         }
         unlink(path);
@@ -265,7 +290,7 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
     if (fd < 0)
     {
         perror("tetrisd: ctl socket");
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
 
     /*
@@ -283,7 +308,7 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
     {
         perror("tetrisd: ctl bind");
         close(fd);
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
 
     /* Belt and braces: some platforms ignore the umask for socket files. */
@@ -295,11 +320,11 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
         perror("tetrisd: ctl listen");
         close(fd);
         unlink(path);
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
 
     g_lfd = fd;
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 /* ---- request parsing (ctl thread) --------------------------------------- */
@@ -307,7 +332,8 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
 /* Parse "/room/<id>/player/<pid>". Returns true and fills both ids on match. */
 static bool parse_kick_path(const char *path, int *room, int *player)
 {
-    return sscanf(path, "/room/%d/player/%d", room, player) == 2;
+    LOG_SCOPE(LOG_DEBUG);
+    LOG_RETURN_SCALAR((sscanf(path, "/room/%d/player/%d", room, player) == 2));
 }
 
 /*
@@ -316,6 +342,7 @@ static bool parse_kick_path(const char *path, int *room, int *player)
  */
 static void classify(const htttp_request_t *req, CtlReq *out)
 {
+    LOG_SCOPE(LOG_INFO);
     out->verb = CTL_VERB_BAD;
     out->room = 0;
     out->player = 0;
@@ -346,6 +373,8 @@ static void classify(const htttp_request_t *req, CtlReq *out)
  */
 static void handle_conn(int cfd)
 {
+    log_send(LOG_INFO, "operation=handle_conn phase=start");
+    log_send(LOG_INFO, "accepted control connection fd=%d", cfd);
     static _Thread_local uint8_t frame[CTL_MAX_FRAME];
 
     set_timeout(cfd, SO_RCVTIMEO, CTL_IO_TIMEOUT_MS);
@@ -354,6 +383,8 @@ static void handle_conn(int cfd)
     uint32_t len = 0;
     if (ctl_frame_read(cfd, frame, sizeof frame, &len) != 0)
     {
+        log_send(LOG_WARN,
+                 "operation=handle_conn phase=complete status=400 reason=frame");
         close(cfd); /* truncated, oversized, or just hung up */
         return;
     }
@@ -369,6 +400,8 @@ static void handle_conn(int cfd)
     memset(&cr, 0, sizeof cr);
     cr.fd = cfd;
     classify(&req, &cr);
+    log_send(LOG_DEBUG, "control request parsed method=%s path=%s verb=%d",
+             req.method, req.path, cr.verb);
 
     if (cr.verb == CTL_VERB_BAD)
     {
@@ -385,10 +418,16 @@ static void handle_conn(int cfd)
         perror("tetrisd: ctl notify");
         ctl_reply(cfd, 500, "{\"error\":\"control plane busy\"}");
     }
+    else
+        log_send(LOG_INFO,
+                 "operation=handle_conn phase=complete method=%s status=0",
+                 req.method);
 }
 
 void *ctl_thread(void *arg)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO, "control listener thread running socket=%s", g_sock_path);
     (void)arg;
 
     /*
@@ -468,7 +507,7 @@ void *ctl_thread(void *arg)
         ssize_t n = write(g_quit_wr, &b, 1);
         (void)n;
     }
-    return NULL;
+    LOG_RETURN_POINTER((NULL));
 }
 
 /* ---- verbs (admin thread) ----------------------------------------------- */
@@ -493,14 +532,16 @@ static char g_body[CTL_MAX_FRAME / 2];
 
 static int build_status(void)
 {
+    LOG_SCOPE(LOG_INFO);
     int off = 0;
     BODY_APPEND(off, "{\"uptime\":%ld,\"sessions\":%d,\"rooms\":%d}",
                 uptime_seconds(), client_count(), room_count());
-    return off;
+    LOG_RETURN_SCALAR((off));
 }
 
 static int build_rooms(void)
 {
+    LOG_SCOPE(LOG_INFO);
     static RoomInfo rooms[MAX_ROOMS];
     int n = room_snapshot(rooms, MAX_ROOMS);
     int off = 0;
@@ -514,11 +555,12 @@ static int build_rooms(void)
             rooms[i].members, rooms[i].owner_player);
     }
     BODY_APPEND(off, "]");
-    return off;
+    LOG_RETURN_SCALAR((off));
 }
 
 static int build_players(void)
 {
+    LOG_SCOPE(LOG_INFO);
     static PlayerInfo players[MAX_SESSIONS];
     int n = player_snapshot(players, MAX_SESSIONS);
     int off = 0;
@@ -528,7 +570,7 @@ static int build_players(void)
     {
         char name[MAX_PLAYER_NAME * 6]; /* worst case: every byte -> \uXXXX */
         if (json_escape(name, sizeof name, players[i].name) < 0)
-            return -1;
+            LOG_RETURN_SCALAR((-1));
 
         BODY_APPEND(off,
                     "%s{\"room\":%d,\"player\":%d,\"pid\":%d,\"owner\":%s,"
@@ -538,11 +580,15 @@ static int build_players(void)
                     players[i].score, players[i].lines, name);
     }
     BODY_APPEND(off, "]");
-    return off;
+    LOG_RETURN_SCALAR((off));
 }
 
 CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO,
+             "dispatching control command verb=%d room=%d player=%d fd=%d",
+             req->verb, req->room, req->player, req->fd);
     /*
      * A control client that stops reading must not wedge the admin thread. The
      * ctl thread already set this on the fd, but the option travels with the
@@ -620,14 +666,14 @@ CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
         (void)adminmsg_write(fd, &m);
 
         *kick_fd = fd;
-        return CTL_AFTER_KICK;
+        LOG_RETURN_SCALAR((CTL_AFTER_KICK));
     }
 
     case CTL_VERB_SHUTDOWN:
         /* Reply before anything begins to come down: once teardown starts
          * the client would see an EOF it cannot distinguish from a crash. */
         ctl_reply(req->fd, 200, "{\"shutdown\":true}");
-        return CTL_AFTER_SHUTDOWN;
+        LOG_RETURN_SCALAR((CTL_AFTER_SHUTDOWN));
 
     case CTL_VERB_RELOAD:
         ctl_reply(req->fd, 501, "{\"error\":\"reload not implemented\"}");
@@ -638,5 +684,5 @@ CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
         break;
     }
 
-    return CTL_AFTER_NONE;
+    LOG_RETURN_SCALAR((CTL_AFTER_NONE));
 }

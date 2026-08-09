@@ -16,6 +16,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "libcommon/logmsg.h"
 
 #include "tetrisctl/ctl_client.h"
 #include "tetrisctl/ctl_lifecycle.h"
@@ -40,62 +41,68 @@ const char *ctl_stop_logd_step_names[CTL_STOP_LOGD_STEPS] = {
 
 const char *ctl_daemon_name(Daemon d)
 {
-    return d == DAEMON_TETRISD ? "tetrisd" : "tetrislogd";
+    LOG_SCOPE(LOG_DEBUG);
+    LOG_RETURN_POINTER((d == DAEMON_TETRISD ? "tetrisd" : "tetrislogd"));
 }
 
 int ctl_daemon_parse(const char *name, Daemon *out)
 {
+    LOG_SCOPE(LOG_DEBUG);
     if (strcmp(name, "tetrisd") == 0)
         *out = DAEMON_TETRISD;
     else if (strcmp(name, "tetrislogd") == 0)
         *out = DAEMON_TETRISLOGD;
     else
-        return -1;
-    return 0;
+        LOG_RETURN_SCALAR((-1));
+    LOG_RETURN_SCALAR((0));
 }
 
 /* ---- paths --------------------------------------------------------------- */
 
 int ctl_root(char *out, size_t cap)
 {
+    LOG_SCOPE(LOG_DEBUG);
     const char *root = getenv("TETRISD_ROOT");
     if (root == NULL || root[0] == '\0')
         root = ".";
-    return snprintf(out, cap, "%s", root) < (int)cap ? 0 : -1;
+    LOG_RETURN_SCALAR((snprintf(out, cap, "%s", root) < (int)cap ? 0 : -1));
 }
 
 int ctl_root_path(char *out, size_t cap, const char *rel)
 {
+    LOG_SCOPE(LOG_DEBUG);
     char root[PATH_MAX];
     if (ctl_root(root, sizeof root) != 0)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     if (rel[0] == '/')
-        return snprintf(out, cap, "%s", rel) < (int)cap ? 0 : -1;
-    return snprintf(out, cap, "%s/%s", root, rel) < (int)cap ? 0 : -1;
+        LOG_RETURN_SCALAR((snprintf(out, cap, "%s", rel) < (int)cap ? 0 : -1));
+    LOG_RETURN_SCALAR((snprintf(out, cap, "%s/%s", root, rel) < (int)cap ? 0 : -1));
 }
 
 /* dspawn2 names its files after the program: var/run/<name>.pid. */
 static int pidfile_path(Daemon d, char *out, size_t cap)
 {
+    LOG_SCOPE(LOG_DEBUG);
     char rel[64];
     snprintf(rel, sizeof rel, "var/run/%s.pid", ctl_daemon_name(d));
-    return ctl_root_path(out, cap, rel);
+    LOG_RETURN_SCALAR((ctl_root_path(out, cap, rel)));
 }
 
 static pid_t read_pidfile(Daemon d)
 {
+    LOG_SCOPE(LOG_INFO);
     char path[PATH_MAX];
     if (pidfile_path(d, path, sizeof path) != 0)
-        return 0;
+        LOG_RETURN_SCALAR((0));
 
     FILE *f = fopen(path, "r");
     if (f == NULL)
-        return 0;
+        LOG_RETURN_SCALAR((0));
 
     long pid = 0;
     int got = fscanf(f, "%ld", &pid);
     fclose(f);
-    return (got == 1 && pid > 0) ? (pid_t)pid : 0;
+    LOG_RETURN_SCALAR(((got == 1 && pid > 0) ? (pid_t)pid : 0));
 }
 
 /* ---- liveness ------------------------------------------------------------ */
@@ -109,13 +116,14 @@ static pid_t read_pidfile(Daemon d)
  */
 static bool logd_socket_alive(void)
 {
+    LOG_SCOPE(LOG_INFO);
     char path[PATH_MAX];
     if (ctl_root_path(path, sizeof path, LOGD_SOCK_REL) != 0)
-        return false;
+        LOG_RETURN_SCALAR((false));
 
     int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
     if (fd < 0)
-        return false;
+        LOG_RETURN_SCALAR((false));
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof addr);
@@ -124,45 +132,49 @@ static bool logd_socket_alive(void)
 
     bool ok = connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0;
     close(fd);
-    return ok;
+    LOG_RETURN_SCALAR((ok));
 }
 
 bool ctl_probe(Daemon d, const char *sock, pid_t *pid_out)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO, "probing daemon=%s socket=%s", ctl_daemon_name(d),
+             sock != NULL ? sock : "configured");
     if (ctl_mock_get() != CTL_MOCK_OFF)
     {
         if (ctl_mock_get() != CTL_MOCK_NORMAL)
-            return false;
+            LOG_RETURN_SCALAR((false));
         if (pid_out != NULL)
             *pid_out = d == DAEMON_TETRISD ? 8800 : 8801;
-        return true;
+        LOG_RETURN_SCALAR((true));
     }
 
     if (d == DAEMON_TETRISD)
     {
         if (ctl_request(sock, "STATUS", "/", CTL_TIMEOUT_TUI_MS, NULL, 0) !=
             200)
-            return false;
+            LOG_RETURN_SCALAR((false));
         pid_t pid = read_pidfile(d);
         if (pid_out != NULL && pid > 0)
             *pid_out = pid;
-        return true;
+        LOG_RETURN_SCALAR((true));
     }
 
     /* Neither signal alone is enough: the pidfile outlives the process, and
      * the socket does not name who owns it. */
     pid_t pid = read_pidfile(d);
     if (pid <= 0 || !logd_socket_alive())
-        return false;
+        LOG_RETURN_SCALAR((false));
     if (kill(pid, 0) != 0 && errno != EPERM)
-        return false;
+        LOG_RETURN_SCALAR((false));
     if (pid_out != NULL)
         *pid_out = pid;
-    return true;
+    LOG_RETURN_SCALAR((true));
 }
 
 static void nap_ms(int ms)
 {
+    LOG_SCOPE(LOG_DEBUG);
     usleep((useconds_t)ms * 1000);
 }
 
@@ -178,24 +190,25 @@ static void nap_ms(int ms)
  */
 static int spawn_dspawn2(Daemon d, char *msg, size_t msg_cap)
 {
+    LOG_SCOPE(LOG_INFO);
     char root[PATH_MAX];
     char target[64];
     int pfd[2];
 
     msg[0] = '\0';
     if (ctl_root(root, sizeof root) != 0)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     snprintf(target, sizeof target, "bin/%s", ctl_daemon_name(d));
 
     if (pipe(pfd) != 0)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
 
     pid_t pid = fork();
     if (pid < 0)
     {
         close(pfd[0]);
         close(pfd[1]);
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
 
     if (pid == 0)
@@ -223,13 +236,16 @@ static int spawn_dspawn2(Daemon d, char *msg, size_t msg_cap)
      * execvp, so this says nothing about the daemon. Only 127 is meaningful,
      * and only because it is ours. */
     if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 127)
-        return -1;
-    return 0;
+        LOG_RETURN_SCALAR((-1));
+    LOG_RETURN_SCALAR((0));
 }
 
 int ctl_start(Daemon d, const char *sock, CtlStepFn step, void *ctx, char *err,
               size_t err_cap)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO, "starting daemon=%s socket=%s", ctl_daemon_name(d),
+             sock != NULL ? sock : "configured");
     char msg[512];
 
     if (err_cap > 0)
@@ -245,7 +261,7 @@ int ctl_start(Daemon d, const char *sock, CtlStepFn step, void *ctx, char *err,
     if (ctl_probe(d, sock, NULL))
     {
         snprintf(err, err_cap, "%s is already running", ctl_daemon_name(d));
-        return CTL_START_ALREADY;
+        LOG_RETURN_SCALAR((CTL_START_ALREADY));
     }
 
     /* Never fork a real daemon from a mock run. */
@@ -263,7 +279,7 @@ int ctl_start(Daemon d, const char *sock, CtlStepFn step, void *ctx, char *err,
                      "var/log/%s.err",
                      ctl_daemon_name(d), CONFIRM_TIMEOUT_MS / 1000,
                      ctl_daemon_name(d));
-        return ok ? CTL_START_OK : CTL_START_FAILED;
+        LOG_RETURN_SCALAR((ok ? CTL_START_OK : CTL_START_FAILED));
     }
 
     if (spawn_dspawn2(d, msg, sizeof msg) != 0)
@@ -272,10 +288,12 @@ int ctl_start(Daemon d, const char *sock, CtlStepFn step, void *ctx, char *err,
             step(0, 0, ctx);
         snprintf(err, err_cap, "could not exec %s from the project root",
                  DSPAWN);
-        return CTL_START_FAILED;
+        LOG_RETURN_SCALAR((CTL_START_FAILED));
     }
     if (step)
         step(0, 1, ctx);
+    log_send(LOG_DEBUG, "daemon=%s spawned; waiting for readiness",
+             ctl_daemon_name(d));
 
     for (int waited = 0; waited < CONFIRM_TIMEOUT_MS; waited += CONFIRM_POLL_MS)
     {
@@ -284,7 +302,7 @@ int ctl_start(Daemon d, const char *sock, CtlStepFn step, void *ctx, char *err,
         {
             if (step)
                 step(1, 1, ctx);
-            return CTL_START_OK;
+            LOG_RETURN_SCALAR((CTL_START_OK));
         }
     }
 
@@ -302,13 +320,15 @@ int ctl_start(Daemon d, const char *sock, CtlStepFn step, void *ctx, char *err,
                  "var/log/%s.err",
                  ctl_daemon_name(d), CONFIRM_TIMEOUT_MS / 1000,
                  ctl_daemon_name(d));
-    return CTL_START_FAILED;
+    LOG_RETURN_SCALAR((CTL_START_FAILED));
 }
 
 /* ---- stop ---------------------------------------------------------------- */
 
 int ctl_stop_logd(CtlStepFn step, void *ctx, char *err, size_t err_cap)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO, "stopping daemon=tetrislogd signal=SIGTERM");
     if (err_cap > 0)
         err[0] = '\0';
 
@@ -326,7 +346,7 @@ int ctl_stop_logd(CtlStepFn step, void *ctx, char *err, size_t err_cap)
                      (long)claimed);
         else
             snprintf(err, err_cap, "tetrislogd does not appear to be running");
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
     if (step)
         step(0, 1, ctx);
@@ -337,10 +357,12 @@ int ctl_stop_logd(CtlStepFn step, void *ctx, char *err, size_t err_cap)
             step(1, 0, ctx);
         snprintf(err, err_cap, "SIGTERM to pid %ld: %s", (long)pid,
                  strerror(errno));
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
     if (step)
         step(1, 1, ctx);
+    log_send(LOG_DEBUG, "daemon=tetrislogd pid=%ld signalled; waiting for exit",
+             (long)pid);
 
     /* tetrislogd unlinks its socket on the way out, so the file disappearing
      * is positive proof it got there - better than the pid going away, which
@@ -359,7 +381,7 @@ int ctl_stop_logd(CtlStepFn step, void *ctx, char *err, size_t err_cap)
             char pid_path[PATH_MAX];
             if (pidfile_path(DAEMON_TETRISLOGD, pid_path, sizeof pid_path) == 0)
                 unlink(pid_path); /* nobody else cleans it */
-            return 0;
+            LOG_RETURN_SCALAR((0));
         }
     }
 
@@ -368,5 +390,5 @@ int ctl_stop_logd(CtlStepFn step, void *ctx, char *err, size_t err_cap)
     snprintf(err, err_cap,
              "signalled pid %ld but %s is still there after %ds", (long)pid,
              LOGD_SOCK_REL, CONFIRM_TIMEOUT_MS / 1000);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 }

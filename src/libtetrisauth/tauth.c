@@ -88,6 +88,7 @@ static auth_budget_t g_budget;
  * same class of residue #59 removed from session_recv(). It costs a memset of
  * one kilobyte per response. */
 static void reply(int status, const char *body) {
+    LOG_SCOPE(LOG_DEBUG);
   htttp_response_t res;
   uint8_t out[REPLY_MAX];
   uint32_t out_len = sizeof out;
@@ -121,13 +122,15 @@ static void reply(int status, const char *body) {
  * libcommon/authbudget.h and reports the number to the user.
  */
 static int counted(int status) {
+    LOG_SCOPE(LOG_DEBUG);
   (void)auth_budget_reply(&g_budget, status);
-  return status;
+  LOG_RETURN_SCALAR((status));
 }
 
 /** Has this connection spent its auth_max_attempts. */
 static bool attempts_exhausted(void) {
-  return auth_budget_exhausted(&g_budget, auth_conf()->max_attempts);
+    LOG_SCOPE(LOG_DEBUG);
+  LOG_RETURN_SCALAR((auth_budget_exhausted(&g_budget, auth_conf()->max_attempts)));
 }
 
 /** Runs a LOGIN or REGISTER to completion and returns the status sent. Called
@@ -143,6 +146,9 @@ static bool attempts_exhausted(void) {
  * account and then fail to mint - which would answer 500 and then 409 on the
  * retry, corrupting the meaning 409 was given. */
 static int credential_flow(const htttp_request_t *req, bool is_register) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO, "authentication request method=%s body_len=%u",
+           is_register ? "REGISTER" : "LOGIN", req->body_len);
   unsigned char secret[SECRET_MAX];
   char token[JWT_MAX_LEN];
   char name[MAX_PLAYER_NAME];
@@ -164,6 +170,8 @@ static int credential_flow(const htttp_request_t *req, bool is_register) {
     status = 400;
     goto done;
   }
+  log_send(LOG_DEBUG, "authentication credentials parsed method=%s user=%s",
+           is_register ? "REGISTER" : "LOGIN", name);
   /* The password bounds are REGISTER's only. Enforcing a minimum at LOGIN
    * would make every existing account permanently unloggable the day the
    * minimum is raised (#47 decision 8). */
@@ -216,12 +224,16 @@ static int credential_flow(const htttp_request_t *req, bool is_register) {
   status = 200;
 
 done:
+  LOG_SCOPE_OUTCOME(status >= 500 ? LOG_ERROR
+                    : status >= 400 ? LOG_WARN
+                                    : LOG_INFO,
+                    status);
   OPENSSL_cleanse(secret, sizeof secret);
   /* The token goes out in the 200's body and the client discards it (#46
    * decision 5). Nothing in tetriSH ever verifies one. */
   reply(status, status == 200 ? token : NULL);
   OPENSSL_cleanse(token, sizeof token);
-  return status;
+  LOG_RETURN_SCALAR((status));
 }
 
 /* GUEST. Touches no database, no socket under db_ipc and no file under db_dir,
@@ -230,6 +242,8 @@ done:
  * read .tetrishrc. A future change that consults anything here breaks it, and
  * the test that guards it runs with the runner provably absent. */
 static void accept_guest(void) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO, "accepting guest authentication without database access");
   g_name[0] = '\0';
   reply(200, NULL);
 }
@@ -257,34 +271,40 @@ typedef enum {
 } auth_method_t;
 
 static auth_method_t auth_method_of(const htttp_request_t *req) {
+    LOG_SCOPE(LOG_DEBUG);
   if (strcmp(req->method, "GUEST") == 0)
-    return AUTH_GUEST;
+    LOG_RETURN_SCALAR((AUTH_GUEST));
   if (strcmp(req->method, "LOGIN") == 0)
-    return AUTH_LOGIN;
+    LOG_RETURN_SCALAR((AUTH_LOGIN));
   if (strcmp(req->method, "REGISTER") == 0)
-    return AUTH_REGISTER;
-  return AUTH_NONE;
+    LOG_RETURN_SCALAR((AUTH_REGISTER));
+  LOG_RETURN_SCALAR((AUTH_NONE));
 }
 
 /* One frame during the pre-auth exchange. True once the client is an account
  * or an accepted guest. */
 static bool pre_auth_frame(const htttp_request_t *req) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO, "processing pre-authentication method=%s body_len=%u",
+           req->method, req->body_len);
   switch (auth_method_of(req)) {
   case AUTH_GUEST:
     accept_guest();
-    return true;
+    LOG_RETURN_SCALAR((true));
   case AUTH_LOGIN:
-    return counted(credential_flow(req, false)) == 200;
+    LOG_RETURN_SCALAR((counted(credential_flow(req, false)) == 200));
   case AUTH_REGISTER:
-    return counted(credential_flow(req, true)) == 200;
+    LOG_RETURN_SCALAR((counted(credential_flow(req, true)) == 200));
   case AUTH_NONE:
   default:
     reply(401, NULL);
-    return false;
+    LOG_RETURN_SCALAR((false));
   }
 }
 
 int tauth_login(session_t *sh) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO, "authentication gate opened fd=%d", sh->fd);
   uint8_t buf[SESSION_MAX_FRAME];
   int verdict;
 
@@ -325,27 +345,29 @@ int tauth_login(session_t *sh) {
   }
 
   OPENSSL_cleanse(buf, sizeof buf);
-  return verdict;
+  LOG_RETURN_SCALAR((verdict));
 }
 
 bool tauth_offer(const htttp_request_t *req, const SessionState *st) {
+    LOG_SCOPE(LOG_INFO);
   (void)st;
 
   if (auth_method_of(req) == AUTH_NONE)
-    return false;
+    LOG_RETURN_SCALAR((false));
 
   if (g_sh == NULL)
-    return false;
+    LOG_RETURN_SCALAR((false));
 
   reply(409, NULL);
 
   if (req->body != NULL && req->body_len > 0)
     OPENSSL_cleanse((void *)(uintptr_t)req->body, req->body_len);
 
-  return true;
+  LOG_RETURN_SCALAR((true));
 }
 
 void tauth_name(char *dst, size_t cap) {
+    LOG_SCOPE(LOG_DEBUG);
   if (dst == NULL || cap == 0)
     return;
 

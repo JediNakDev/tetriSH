@@ -31,6 +31,8 @@
 #include <errno.h>
 #include <unistd.h>
 
+#include "libcommon/logmsg.h"
+
 #include "libcommon/sessionstate.h"
 #include "libcommon/gamestate.h"   /* PlayerStanding / MAX_STANDINGS */
 
@@ -126,6 +128,7 @@ typedef struct
  */
 static inline int adminmsg_write(int fd, const AdminMsg *m)
 {
+    LOG_SCOPE(LOG_INFO);
     const unsigned char *p = (const unsigned char *)m;
     size_t left = sizeof *m;
 
@@ -141,10 +144,12 @@ static inline int adminmsg_write(int fd, const AdminMsg *m)
         if (n < 0 && errno == EINTR)
             continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-            return ADMINMSG_WOULDBLOCK;
-        return -1; /* peer closed, or an error we cannot resume from */
+        {
+            LOG_RETURN_SCALAR((ADMINMSG_WOULDBLOCK));
+        }
+        LOG_RETURN_SCALAR((-1)); /* peer closed, or an error we cannot resume from */
     }
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 /*
@@ -156,6 +161,7 @@ static inline int adminmsg_write(int fd, const AdminMsg *m)
  */
 static inline int adminmsg_read(int fd, AdminMsg *m)
 {
+    LOG_SCOPE(LOG_INFO);
     unsigned char *p = (unsigned char *)m;
     size_t left = sizeof *m;
 
@@ -169,12 +175,12 @@ static inline int adminmsg_read(int fd, AdminMsg *m)
             continue;
         }
         if (n == 0)
-            return left == sizeof *m ? 0 : -1; /* clean EOF vs torn message */
+            LOG_RETURN_SCALAR((left == sizeof *m ? 0 : -1)); /* clean EOF vs torn message */
         if (errno == EINTR)
             continue;
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
-    return 1;
+    LOG_RETURN_SCALAR((1));
 }
 
 #endif /* TETRISD_ADMINMSG_H */

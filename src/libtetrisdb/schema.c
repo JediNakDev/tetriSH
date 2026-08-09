@@ -9,6 +9,7 @@
  */
 
 #include "libtetrisdb/schema.h"
+#include "libcommon/logmsg.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -174,17 +175,18 @@ int tdb_ensure_table(const char *dir, const char *name, const char *schema) {
 }
 
 char *tdb_quote(char *dst, size_t cap, const char *src) {
+    LOG_SCOPE(LOG_INFO);
   size_t w = 0;
 
   if (cap == 0)
-    return dst;
+    LOG_RETURN_POINTER((dst));
 
   /* Reserve room for the closing quote and NUL up front, so truncation can
    * never leave an unterminated literal - which would swallow the rest of
    * the statement rather than merely losing characters. */
   if (cap < 3) {
     snprintf(dst, cap, "%s", "");
-    return dst;
+    LOG_RETURN_POINTER((dst));
   }
 
   dst[w++] = '\'';
@@ -201,5 +203,5 @@ char *tdb_quote(char *dst, size_t cap, const char *src) {
   }
   dst[w++] = '\'';
   dst[w] = '\0';
-  return dst;
+  LOG_RETURN_POINTER((dst));
 }

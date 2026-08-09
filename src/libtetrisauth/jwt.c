@@ -32,6 +32,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#include "libcommon/logmsg.h"
 
 #include <openssl/crypto.h>
 #include <openssl/hmac.h>
@@ -434,23 +435,25 @@ static int hmac_sha256(unsigned char mac[JWT_SIG_LEN],
  * reaching into the token layer for it.
  */
 static int name_ok(const char *s, size_t len) {
+    LOG_SCOPE(LOG_DEBUG);
   if (len == 0 || len > JWT_NAME_MAX)
-    return 0;
+    LOG_RETURN_SCALAR((0));
   for (size_t i = 0; i < len; i++) {
     char c = s[i];
     if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
         (c >= '0' && c <= '9') || c == '_' || c == '-')
       continue;
-    return 0;
+    LOG_RETURN_SCALAR((0));
   }
-  return 1;
+  LOG_RETURN_SCALAR((1));
 }
 
 /* A secret this file will use: non-NULL, at least JWT_SECRET_MIN_LEN bytes,
  * and small enough for OpenSSL's int length parameter. */
 static int secret_ok(const unsigned char *secret, size_t secret_len) {
-  return secret != NULL && secret_len >= JWT_SECRET_MIN_LEN &&
-         secret_len <= (size_t)INT_MAX;
+    LOG_SCOPE(LOG_DEBUG);
+  LOG_RETURN_SCALAR((secret != NULL && secret_len >= JWT_SECRET_MIN_LEN &&
+         secret_len <= (size_t)INT_MAX));
 }
 
 /* ====================================================================== *
@@ -467,15 +470,16 @@ static int secret_ok(const unsigned char *secret, size_t secret_len) {
  * later would otherwise silently produce malformed JSON in this function.
  */
 static int write_payload(char *pay, size_t cap, const jwt_claims_t *claims) {
+    LOG_SCOPE(LOG_INFO);
   if (memchr(claims->name, '\0', sizeof claims->name) == NULL)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   if (!name_ok(claims->name, strlen(claims->name)))
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   int n = snprintf(pay, cap,
                    "{\"sub\":%lld,\"name\":\"%s\",\"iat\":%lld,\"exp\":%lld}",
                    claims->sub, claims->name, claims->iat, claims->exp);
-  return (n < 0 || (size_t)n >= cap) ? -1 : n;
+  LOG_RETURN_SCALAR(((n < 0 || (size_t)n >= cap) ? -1 : n));
 }
 
 /*
@@ -489,59 +493,64 @@ static int write_payload(char *pay, size_t cap, const jwt_claims_t *claims) {
  */
 static int write_token(char *tok, size_t cap, const char *pay, size_t pay_len,
                        const unsigned char *secret, size_t secret_len) {
+    LOG_SCOPE(LOG_INFO);
   int k = b64url_encode(tok, cap, (const unsigned char *)JWT_HDR_JSON,
                         sizeof JWT_HDR_JSON - 1);
   if (k < 0)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   size_t n = (size_t)k;
 
   if (n + 1 >= cap)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   tok[n++] = '.';
 
   k = b64url_encode(tok + n, cap - n, (const unsigned char *)pay, pay_len);
   if (k < 0)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   n += (size_t)k;
 
   unsigned char mac[JWT_SIG_LEN];
   if (hmac_sha256(mac, secret, secret_len, tok, n) != 0)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   if (n + 1 >= cap)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   tok[n++] = '.';
 
   k = b64url_encode(tok + n, cap - n, mac, sizeof mac);
   if (k < 0)
-    return -1;
-  return (int)(n + (size_t)k);
+    LOG_RETURN_SCALAR((-1));
+  LOG_RETURN_SCALAR(((int)(n + (size_t)k)));
 }
 
 /* Build the payload, build the token, hand it over. Returns -1 rather than
  * truncating if anything does not fit. Contract in jwt.h. */
 int jwt_mint(char *out, size_t out_len, const jwt_claims_t *claims,
              const unsigned char *secret, size_t secret_len) {
+    LOG_SCOPE(LOG_INFO);
+  if (claims != NULL)
+    log_send(LOG_INFO, "minting authentication token subject=%lld user=%s",
+             claims->sub, claims->name);
   if (out != NULL && out_len > 0)
     out[0] = '\0';
   if (out == NULL || claims == NULL || !secret_ok(secret, secret_len))
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   char pay[JWT_PAYLOAD_MAX];
   int pay_len = write_payload(pay, sizeof pay, claims);
   if (pay_len < 0)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   char tok[JWT_MAX_LEN];
   int tok_len =
       write_token(tok, sizeof tok, pay, (size_t)pay_len, secret, secret_len);
   if (tok_len < 0)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
 
   if ((size_t)tok_len + 1 > out_len)
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   memcpy(out, tok, (size_t)tok_len + 1);
-  return 0;
+  LOG_RETURN_SCALAR((0));
 }
 
 /* ====================================================================== *

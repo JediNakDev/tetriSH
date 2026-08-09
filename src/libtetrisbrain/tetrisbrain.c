@@ -11,11 +11,14 @@
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libtetrisbrain/action.h"    /* action_*, spawn_next */
 #include "libtetrisbrain/rng.h"       /* rng_piece            */
+#include "libcommon/logmsg.h"
 
 /* Ticks between auto-falls. Constant for now (constant speed). */
 #define GRAVITY_TICKS 20
 
 void tetrisbrain_init(GameState *g, unsigned seed) {
+    log_send(LOG_INFO, "operation=tetrisbrain_init phase=start seed=%u", seed);
+    log_send(LOG_INFO, "initializing game round seed=%u", seed);
     /* Empty the board. */
     for (int r = 0; r < BOARD_HEIGHT; r++)
         for (int c = 0; c < BOARD_WIDTH; c++)
@@ -54,18 +57,37 @@ void tetrisbrain_init(GameState *g, unsigned seed) {
      */
 
     spawn_next(g);   /* pop the first piece as active; refills the queue tail */
+    log_send(LOG_INFO,
+             "operation=tetrisbrain_init phase=complete seed=%u status=0",
+             seed);
 }
 
 void tetrisbrain_tick(GameState *g) {
-    if (g->game_over) return;
+    log_send(LOG_DEBUG, "operation=tetrisbrain_tick phase=start");
+    log_send(LOG_DEBUG, "advancing gravity tick=%d game_over=%d",
+             g->tick_count, g->game_over);
+    if (g->game_over) {
+        log_send(LOG_DEBUG,
+                 "operation=tetrisbrain_tick phase=complete status=game_over");
+        return;
+    }
 
     /* softdrop resets tick_count and runs the full lock cycle on landing. */
     if (++g->tick_count >= g->tick_trigger)
         action_softdrop(g);
+    log_send(LOG_DEBUG, "operation=tetrisbrain_tick phase=complete status=0");
 }
 
 void tetrisbrain_input(GameState *g, Move m) {
-    if (g->game_over) return;
+    log_send(LOG_DEBUG, "operation=tetrisbrain_input phase=start move=%d", m);
+    log_send(LOG_DEBUG, "applying player move=%d piece=%d x=%d y=%d", m,
+             g->active.kind, g->active.x, g->active.y);
+    if (g->game_over) {
+        log_send(LOG_DEBUG,
+                 "operation=tetrisbrain_input phase=complete move=%d status=game_over",
+                 m);
+        return;
+    }
 
     switch (m) {
         case MOVE_LEFT:      action_lmove(g);    break;
@@ -77,14 +99,18 @@ void tetrisbrain_input(GameState *g, Move m) {
         case HOLD:           action_hold(g);     break;
         default: break;
     }
+    log_send(LOG_DEBUG,
+             "operation=tetrisbrain_input phase=complete move=%d status=0", m);
 }
 
 bool tetrisbrain_game_over(const GameState *g) {
-    return g->game_over;
+    LOG_SCOPE(LOG_DEBUG);
+    LOG_RETURN_SCALAR((g->game_over));
 }
 
 /* Forwarded rather than reimplemented: the landing rule lives beside
  * action_harddrop so the two cannot drift apart. See action_ghost. */
 Piece tetrisbrain_ghost(const GameState *g) {
-    return action_ghost(g);
+    LOG_SCOPE(LOG_DEBUG);
+    LOG_RETURN_VALUE((action_ghost(g)));
 }

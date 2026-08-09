@@ -15,6 +15,7 @@
  */
 
 #include "wire.h"
+#include "libcommon/logmsg.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -29,13 +30,14 @@
 #define TDB_MARK_RETRY "<<END retry>>"
 
 long long tdb_now_ms(void) {
+    LOG_SCOPE(LOG_DEBUG);
   struct timespec ts;
 
   /* CLOCK_MONOTONIC cannot be stepped by an operator setting the clock or by
    * NTP, which a deadline covering a login must survive. */
   if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
-    return 0;
-  return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    LOG_RETURN_SCALAR((0));
+  LOG_RETURN_SCALAR(((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
 }
 
 /*
@@ -46,13 +48,14 @@ long long tdb_now_ms(void) {
  * a signal cannot extend it.
  */
 static int wait_ready(int fd, short events, long long deadline) {
+    LOG_SCOPE(LOG_DEBUG);
   for (;;) {
     int timeout = -1;
 
     if (deadline != TDB_NO_DEADLINE) {
       long long left = deadline - tdb_now_ms();
       if (left <= 0)
-        return TDB_WIRE_LATE;
+        LOG_RETURN_SCALAR((TDB_WIRE_LATE));
       timeout = (int)left;
     }
 
@@ -63,23 +66,24 @@ static int wait_ready(int fd, short events, long long deadline) {
 
     int r = poll(&p, 1, timeout);
     if (r > 0)
-      return 0;
+      LOG_RETURN_SCALAR((0));
     if (r == 0)
-      return TDB_WIRE_LATE;
+      LOG_RETURN_SCALAR((TDB_WIRE_LATE));
     if (errno == EINTR)
       continue;
-    return TDB_WIRE_IO;
+    LOG_RETURN_SCALAR((TDB_WIRE_IO));
   }
 }
 
 int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline) {
+    LOG_SCOPE(LOG_INFO);
   size_t n = 0;
 
   for (;;) {
     if (w->pos == w->len) {
       int ready = wait_ready(w->fd, POLLIN, deadline);
       if (ready != 0)
-        return ready;
+        LOG_RETURN_SCALAR((ready));
 
       ssize_t r = read(w->fd, w->buf, sizeof(w->buf));
       if (r < 0) {
@@ -88,15 +92,15 @@ int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline) {
          * one there is nothing to do but wait again. */
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
           continue;
-        return TDB_WIRE_IO;
+        LOG_RETURN_SCALAR((TDB_WIRE_IO));
       }
       if (r == 0) {
         /* EOF: hand back a partial trailing line if we have one. */
         if (n > 0) {
           out[n] = '\0';
-          return TDB_WIRE_LINE;
+          LOG_RETURN_SCALAR((TDB_WIRE_LINE));
         }
-        return TDB_WIRE_EOF;
+        LOG_RETURN_SCALAR((TDB_WIRE_EOF));
       }
       w->len = (size_t)r;
       w->pos = 0;
@@ -106,7 +110,7 @@ int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline) {
       char c = w->buf[w->pos++];
       if (c == '\n') {
         out[n] = '\0';
-        return TDB_WIRE_LINE;
+        LOG_RETURN_SCALAR((TDB_WIRE_LINE));
       }
       if (n + 1 < cap)
         out[n++] = c;
@@ -115,6 +119,7 @@ int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline) {
 }
 
 int tdb_wire_write(int fd, const char *data, size_t len, long long deadline) {
+    LOG_SCOPE(LOG_INFO);
   while (len > 0) {
     ssize_t w = write(fd, data, len);
     if (w < 0) {
@@ -123,15 +128,15 @@ int tdb_wire_write(int fd, const char *data, size_t len, long long deadline) {
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
         int ready = wait_ready(fd, POLLOUT, deadline);
         if (ready != 0)
-          return ready;
+          LOG_RETURN_SCALAR((ready));
         continue;
       }
-      return TDB_WIRE_IO;
+      LOG_RETURN_SCALAR((TDB_WIRE_IO));
     }
     data += (size_t)w;
     len -= (size_t)w;
   }
-  return 0;
+  LOG_RETURN_SCALAR((0));
 }
 
 /* Which marker is this line? Called only on a line already known to start with
@@ -146,6 +151,7 @@ static tdb_status_t classify(const char *line) {
 
 tdb_status_t tdb_wire_response(tdb_wire_t *w, char *body, size_t cap,
                                long long deadline) {
+    LOG_SCOPE(LOG_INFO);
   char line[TDB_BODY_MAX];
   size_t used = 0;
 
@@ -155,12 +161,12 @@ tdb_status_t tdb_wire_response(tdb_wire_t *w, char *body, size_t cap,
   for (;;) {
     int r = tdb_wire_line(w, line, sizeof(line), deadline);
     if (r == TDB_WIRE_LATE)
-      return TDB_TIMEOUT;
+      LOG_RETURN_SCALAR((TDB_TIMEOUT));
     if (r != TDB_WIRE_LINE)
-      return TDB_IO; /* the runner died mid-statement */
+      LOG_RETURN_SCALAR((TDB_IO)); /* the runner died mid-statement */
 
     if (strncmp(line, TDB_MARK_END, sizeof(TDB_MARK_END) - 1) == 0)
-      return classify(line);
+      LOG_RETURN_SCALAR((classify(line)));
 
     /* Lines are kept as lines: a select reply's row structure is what
      * tdb_row_fields() reads, and flattening would destroy it. */

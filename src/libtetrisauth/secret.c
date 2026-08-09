@@ -49,8 +49,9 @@
 #define TAUTH_SECRET_CREATE 32
 
 static int build_path(const char *root, char *buf, size_t buflen) {
+    LOG_SCOPE(LOG_DEBUG);
   int n = snprintf(buf, buflen, "%s/" TAUTH_SECRET_REL, root);
-  return (n > 0 && (size_t)n < buflen) ? 0 : -1;
+  LOG_RETURN_SCALAR(((n > 0 && (size_t)n < buflen) ? 0 : -1));
 }
 
 /* Provisioning reports its reason to an operator through a caller-supplied
@@ -74,34 +75,35 @@ static void set_err(char *err, size_t errlen, const char *fmt, ...) {
  * to *out_len; on failure writes a short human-readable reason into defect.
  */
 static int validate_fd(int fd, long *out_len, char *defect, size_t defectlen) {
+    LOG_SCOPE(LOG_INFO);
   struct stat st;
 
   if (fstat(fd, &st) != 0) {
     snprintf(defect, defectlen, "fstat failed: %s", strerror(errno));
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
   if (!S_ISREG(st.st_mode)) {
     snprintf(defect, defectlen, "not a regular file");
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
   if (st.st_mode & 077) {
     snprintf(defect, defectlen, "group- or other-accessible (mode 0%o)",
              (unsigned)(st.st_mode & 0777));
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
   if (st.st_uid != geteuid()) {
     snprintf(defect, defectlen, "not owned by this process (uid %u)",
              (unsigned)st.st_uid);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
   if (st.st_size < TAUTH_SECRET_MIN || st.st_size > TAUTH_SECRET_MAX) {
     snprintf(defect, defectlen, "wrong size (%lld bytes, want %d..%d)",
              (long long)st.st_size, TAUTH_SECRET_MIN, TAUTH_SECRET_MAX);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   *out_len = (long)st.st_size;
-  return 0;
+  LOG_RETURN_SCALAR((0));
 }
 
 /** Open path read-only and validate it. Returns the fd, which the caller
@@ -116,6 +118,7 @@ static int validate_fd(int fd, long *out_len, char *defect, size_t defectlen) {
  * nothing either way. */
 static int open_validated(const char *path, long *len, char *defect,
                           size_t defectlen, int *absent) {
+    LOG_SCOPE(LOG_INFO);
   if (absent != NULL)
     *absent = 0;
 
@@ -124,35 +127,36 @@ static int open_validated(const char *path, long *len, char *defect,
     if (absent != NULL && errno == ENOENT)
       *absent = 1;
     snprintf(defect, defectlen, "%s", strerror(errno));
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   if (validate_fd(fd, len, defect, defectlen) != 0) {
     close(fd);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   int fl = fcntl(fd, F_GETFL);
   if (fl != -1)
     (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
 
-  return fd;
+  LOG_RETURN_SCALAR((fd));
 }
 
 int tauth_secret_load(const char *root, unsigned char *out, size_t outlen) {
+    LOG_SCOPE(LOG_INFO);
   char path[PATH_MAX];
   char defect[128];
 
   if (build_path(root, path, sizeof path) != 0) {
     log_send(LOG_ERROR, "auth/jwt_secret: path too long for root '%s'", root);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   long len;
   int fd = open_validated(path, &len, defect, sizeof defect, NULL);
   if (fd < 0) {
     log_send(LOG_ERROR, "%s: %s", path, defect);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   if ((size_t)len > outlen) {
@@ -160,7 +164,7 @@ int tauth_secret_load(const char *root, unsigned char *out, size_t outlen) {
              "%s: %ld bytes does not fit the caller's %zu-byte buffer",
              path, len, outlen);
     close(fd);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   size_t total = 0;
@@ -171,21 +175,23 @@ int tauth_secret_load(const char *root, unsigned char *out, size_t outlen) {
         continue;
       log_send(LOG_ERROR, "%s: read failed: %s", path, strerror(errno));
       close(fd);
-      return -1;
+      LOG_RETURN_SCALAR((-1));
     }
     if (n == 0) {
       log_send(LOG_ERROR, "%s: short read (%zu of %ld bytes)", path, total, len);
       close(fd);
-      return -1;
+      LOG_RETURN_SCALAR((-1));
     }
     total += (size_t)n;
   }
 
   close(fd);
-  return (int)total;
+  LOG_RETURN_SCALAR(((int)total));
 }
 
 int tauth_secret_provision(const char *root, char *err, size_t errlen) {
+    LOG_SCOPE(LOG_INFO);
+  log_send(LOG_INFO, "provisioning authentication secret root=%s", root);
   char path[PATH_MAX];
   char defect[128];
 
@@ -194,7 +200,7 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen) {
 
   if (build_path(root, path, sizeof path) != 0) {
     set_err(err, errlen, "path too long for root '%s'", root);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   /* Present: validate and stop. Idempotent by construction - a second call
@@ -206,11 +212,11 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen) {
   int fd = open_validated(path, &len, defect, sizeof defect, &absent);
   if (fd >= 0) {
     close(fd);
-    return 0;
+    LOG_RETURN_SCALAR((0));
   }
   if (!absent) {
     set_err(err, errlen, "%s: %s", path, defect);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   /* Absent: create. mkstemp + fchmod + write + fsync + link - never rename(),
@@ -219,13 +225,13 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen) {
   int n = snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
   if (n <= 0 || (size_t)n >= sizeof tmp) {
     set_err(err, errlen, "path too long for root '%s'", root);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   int tfd = mkstemp(tmp);
   if (tfd < 0) {
     set_err(err, errlen, "%s: mkstemp: %s", tmp, strerror(errno));
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
 
   /* One unwind from here down: the temp file must not survive any failure,
@@ -277,15 +283,15 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen) {
   fd = open_validated(path, &len, defect, sizeof defect, NULL);
   if (fd < 0) {
     set_err(err, errlen, "%s: %s", path, defect);
-    return -1;
+    LOG_RETURN_SCALAR((-1));
   }
   close(fd);
-  return 0;
+  LOG_RETURN_SCALAR((0));
 
 fail:
   OPENSSL_cleanse(key, sizeof key);
   if (tfd >= 0)
     close(tfd);
   unlink(tmp);
-  return -1;
+  LOG_RETURN_SCALAR((-1));
 }

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "libcommon/logmsg.h"
 
 #include "libhtttp/htttp.h"
 #include "libtetrisui/tetrisui.h"
@@ -71,22 +72,23 @@ typedef struct
  */
 static const char *disabled_reason(const Console *c, Action a)
 {
+    LOG_SCOPE(LOG_DEBUG);
     switch (a)
     {
     case ACT_START_D:
-        return c->tetrisd_up ? "already up" : NULL;
+        LOG_RETURN_POINTER((c->tetrisd_up ? "already up" : NULL));
     case ACT_STOP_D:
-        return c->tetrisd_up ? NULL : "not running";
+        LOG_RETURN_POINTER((c->tetrisd_up ? NULL : "not running"));
     case ACT_START_L:
-        return c->logd_up ? "already up" : NULL;
+        LOG_RETURN_POINTER((c->logd_up ? "already up" : NULL));
     case ACT_STOP_L:
-        return c->logd_up ? NULL : "not running";
+        LOG_RETURN_POINTER((c->logd_up ? NULL : "not running"));
     case ACT_KICK:
-        return c->tetrisd_up ? NULL : "tetrisd is down";
+        LOG_RETURN_POINTER((c->tetrisd_up ? NULL : "tetrisd is down"));
     case ACT_RELOAD:
-        return "not implemented (501)";
+        LOG_RETURN_POINTER(("not implemented (501)"));
     default:
-        return NULL;
+        LOG_RETURN_POINTER((NULL));
     }
 }
 
@@ -114,6 +116,7 @@ static void emit(Lines *l, const char *fmt, ...)
 
 static void build_dashboard(const Console *c, Lines *l)
 {
+    LOG_SCOPE(LOG_INFO);
     char up[32];
     l->n = 0;
 
@@ -182,6 +185,7 @@ static WINDOW *w_act;
 
 static void windows_free(void)
 {
+    LOG_SCOPE(LOG_DEBUG);
     if (w_dash)
         delwin(w_dash);
     if (w_act)
@@ -192,10 +196,11 @@ static void windows_free(void)
 /* Returns 0, or -1 if the terminal is currently too small to draw in. */
 static int windows_build(void)
 {
+    LOG_SCOPE(LOG_DEBUG);
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
     if (rows < MIN_ROWS || cols < MIN_COLS)
-        return -1;
+        LOG_RETURN_SCALAR((-1));
 
     windows_free();
     int act_h = ACT_COUNT + 3;         /* entries, two borders, one pad */
@@ -205,15 +210,16 @@ static int windows_build(void)
     if (!w_dash || !w_act)
     {
         windows_free();
-        return -1;
+        LOG_RETURN_SCALAR((-1));
     }
     keypad(w_act, TRUE);
     wtimeout(w_act, TICK_MS);
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
 
 static void draw(const Console *c, int sel)
 {
+    LOG_SCOPE(LOG_INFO);
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
     (void)rows;
@@ -295,6 +301,7 @@ static void draw(const Console *c, int sel)
 /* A libtetrisui page has just cleared and repainted the screen; take it back. */
 static void after_page(void)
 {
+    LOG_SCOPE(LOG_DEBUG);
     clear();
     refresh();
     if (w_dash)
@@ -305,6 +312,7 @@ static void after_page(void)
 
 static void say(const char *title, const char *line)
 {
+    LOG_SCOPE(LOG_DEBUG);
     const char *lines[] = {line};
     tetrisui_message(title, lines, 1);
     after_page();
@@ -315,12 +323,14 @@ static void say(const char *title, const char *line)
 /* CtlStepFn: the same sequence the CLI prints, drawn as a progress panel. */
 static void tui_step(int index, int ok, void *ctx)
 {
+    LOG_SCOPE(LOG_DEBUG);
     (void)ctx;
     tetrisui_progress_step(index, ok);
 }
 
 static void do_start(Console *c, Daemon d)
 {
+    LOG_SCOPE(LOG_DEBUG);
     char err[512];
     tetrisui_progress_begin("Starting", ctl_start_step_names,
                             CTL_START_STEPS);
@@ -338,6 +348,7 @@ static void do_start(Console *c, Daemon d)
 
 static void do_stop_tetrisd(Console *c)
 {
+    LOG_SCOPE(LOG_DEBUG);
     if (!tetrisui_confirm("Confirm", "Shut down tetrisd?"))
     {
         after_page();
@@ -354,6 +365,7 @@ static void do_stop_tetrisd(Console *c)
 
 static void do_stop_logd(Console *c)
 {
+    LOG_SCOPE(LOG_DEBUG);
     (void)c;
     if (!tetrisui_confirm("Confirm", "Stop tetrislogd?"))
     {
@@ -374,6 +386,7 @@ static void do_stop_logd(Console *c)
 
 static void do_kick(Console *c)
 {
+    LOG_SCOPE(LOG_DEBUG);
     const char *labels[] = {"Room", "Player"};
     char values[2][TETRISUI_FIELD_LEN] = {"", ""};
 
@@ -422,13 +435,16 @@ static void do_kick(Console *c)
 
 static long now_ms(void)
 {
+    LOG_SCOPE(LOG_DEBUG);
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+    LOG_RETURN_SCALAR((ts.tv_sec * 1000L + ts.tv_nsec / 1000000L));
 }
 
 static void refresh_all(Console *c)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO, "refreshing admin dashboard socket=%s", c->sock);
     int rc = ctl_refresh(c->sock, CTL_TIMEOUT_TUI_MS, &c->snap);
     c->last_err = rc == 0 ? 0 : rc;
 
@@ -446,6 +462,9 @@ static void refresh_all(Console *c)
     if (c->tetrisd_up)
         ctl_probe(DAEMON_TETRISD, c->sock, &c->tetrisd_pid);
     c->logd_up = ctl_probe(DAEMON_TETRISLOGD, c->sock, &c->logd_pid);
+    log_send(LOG_DEBUG,
+             "dashboard refresh status=%d tetrisd_up=%d logd_up=%d backoff_ms=%d",
+             rc, c->tetrisd_up, c->logd_up, c->backoff_ms);
 }
 
 /*
@@ -457,10 +476,11 @@ static void refresh_all(Console *c)
  */
 static int move_sel(const Console *c, int sel, int delta)
 {
+    LOG_SCOPE(LOG_DEBUG);
     if (delta == 0)
     {
         if (disabled_reason(c, (Action)sel) == NULL)
-            return sel;
+            LOG_RETURN_SCALAR((sel));
         delta = 1;
     }
     for (int i = 0; i < ACT_COUNT; i++)
@@ -469,11 +489,13 @@ static int move_sel(const Console *c, int sel, int delta)
         if (disabled_reason(c, (Action)sel) == NULL)
             break;
     }
-    return sel;
+    LOG_RETURN_SCALAR((sel));
 }
 
 int ctl_tui_run(const char *sock)
 {
+    LOG_SCOPE(LOG_INFO);
+    log_send(LOG_INFO, "opening admin console socket=%s", sock);
     Console c;
     memset(&c, 0, sizeof c);
     c.sock = sock;
@@ -486,7 +508,7 @@ int ctl_tui_run(const char *sock)
                 "tetrisctl: terminal is too small for the console "
                 "(need at least %dx%d)\n",
                 MIN_COLS, MIN_ROWS);
-        return 2;
+        LOG_RETURN_SCALAR((2));
     }
 
     refresh_all(&c);
@@ -573,5 +595,5 @@ int ctl_tui_run(const char *sock)
 done:
     windows_free();
     tetrisui_shutdown();
-    return 0;
+    LOG_RETURN_SCALAR((0));
 }
