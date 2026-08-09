@@ -124,7 +124,10 @@ static int run_case(int use_signal)
     if (use_signal)
         kill(pid, SIGINT);
     else
-        (void)write(master, "q", 1);
+    {
+        ssize_t _long = write(master, "q", 1);
+        (void)_long;
+    }
 
     int status = 0;
     int exited = wait_pid(pid, master, 3000, &status) == 0;

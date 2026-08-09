@@ -33,7 +33,8 @@ static void write_all(const char *path, const char *data)
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0)
         return;
-    (void)write(fd, data, strlen(data));
+    ssize_t _long = write(fd, data, strlen(data));
+    (void)_long;
     close(fd);
 }
 
@@ -42,7 +43,8 @@ static void append_all(const char *path, const char *data)
     int fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0600);
     if (fd < 0)
         return;
-    (void)write(fd, data, strlen(data));
+    ssize_t _long = write(fd, data, strlen(data));
+    (void)_long;
     close(fd);
 }
 
@@ -115,7 +117,8 @@ static void test_ring_evicts_oldest(void)
 
     char want_last[16];
     snprintf(want_last, sizeof want_last, "l%d", total - 1);
-    check("the newest line survives", n > 0 && strcmp(lines[n - 1], want_last) == 0);
+    check("the newest line survives",
+          n > 0 && strcmp(lines[n - 1], want_last) == 0);
 
     ctl_logtail_close(t);
 }
