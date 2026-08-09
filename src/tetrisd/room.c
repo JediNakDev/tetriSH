@@ -53,6 +53,9 @@ typedef struct
     int next_player_id;            /* ids handed out in join order  */
     int members[MAX_ROOM_MEMBERS]; /* member session fds            */
     int count;                     /* number of members             */
+    bool standings_dirty;          /* publish after the event batch */
+    bool have_standings;           /* last payload is initialized   */
+    AdminMsg last_standings;       /* suppress identical snapshots  */
 } Room;
 
 static Client g_clients[MAX_SESSIONS];
@@ -156,6 +159,8 @@ static Room *room_create(int id)
             r->seed = 0;
             r->next_player_id = 0;
             r->count = 0;
+            r->standings_dirty = false;
+            r->have_standings = false;
             return r;
         }
     }
@@ -378,7 +383,7 @@ static bool standing_ranks_before(const PlayerStanding *a,
  * over-large room still reports the genuine top eight rather than whoever
  * happened to join first.
  */
-static void room_push_standings(const Room *r)
+static void room_push_standings(Room *r)
 {
     if (!r || r->id == 0 || r->count == 0)
         return;
@@ -421,14 +426,40 @@ static void room_push_standings(const Room *r)
             m.standing_count++;
     }
 
+    if (r->have_standings &&
+        memcmp(&r->last_standings, &m, sizeof m) == 0)
+        return;
+
+    r->last_standings = m;
+    r->have_standings = true;
     room_broadcast(r, &m);
+}
+
+static void room_mark_standings_dirty(Room *r)
+{
+    if (r)
+        r->standings_dirty = true;
+}
+
+void room_flush_updates(void)
+{
+    ensure_init();
+    for (int i = 0; i < MAX_ROOMS; i++)
+    {
+        Room *r = &g_rooms[i];
+        if (!r->standings_dirty)
+            continue;
+        r->standings_dirty = false;
+        if (r->id != 0)
+            room_push_standings(r);
+    }
 }
 
 /* ---- operation handlers ------------------------------------------------- */
 
 /* Defined below with the game-over logic it belongs to; declared here because
  * the leave paths above the definition have to run it too. */
-static void room_check_round_end(Room *r);
+static bool room_check_round_end(Room *r);
 
 /* JOIN(room_id): 0 = create a new room, >0 = join that room (creating it if it
  * does not exist yet). First member of a room becomes its owner. */
@@ -501,8 +532,10 @@ static int handle_join(Client *c, const AdminMsg *msg)
      */
     room_push_sessions_ex(r, created ? c->fd : -1);
 
-    /* And the new arrival needs a row on everyone's scoreboard. */
-    room_push_standings(r);
+    /* The new arrival has never received this room's standings, even when
+     * joining below the visible top eight leaves the payload unchanged. */
+    r->have_standings = false;
+    room_mark_standings_dirty(r);
     return 0;
 }
 
@@ -566,13 +599,14 @@ static void handle_leave(Client *c)
             }
             /* Walking out mid-round can be what ends it: everyone left behind
              * may already have topped out. */
-            room_check_round_end(r);
+            bool round_ended = room_check_round_end(r);
 
             /* One fewer row on everyone's roster and board. Sent after the
-             * round-end check so that if that ended the round, these reflect
-             * the reset scores rather than the ones it just cleared. */
+             * round-end check. A completed round already published and cached
+             * its final board before the reset, so do not overwrite it. */
             room_push_sessions(r);
-            room_push_standings(r);
+            if (!round_ended)
+                room_mark_standings_dirty(r);
         }
     }
 }
@@ -622,7 +656,7 @@ static int handle_start(Client *c)
     /* Everyone is PLAYING again, so every row's game_over flag has just gone
      * false. Without this the previous round's finishers would still show as
      * greyed out for the whole of the new one. */
-    room_push_standings(r);
+    room_mark_standings_dirty(r);
     return 0;
 }
 
@@ -677,19 +711,19 @@ static void handle_garbage(Client *c, const AdminMsg *msg)
  * The room phase guard keeps it honest: a room in WAITING has no round to end,
  * so a departure from the lobby announces nothing.
  */
-static void room_check_round_end(Room *r)
+static bool room_check_round_end(Room *r)
 {
     if (!r || r->phase != SESSION_PLAYING)
-        return;
+        return false;
     if (r->count == 0)
-        return; /* nobody left to tell */
+        return false; /* nobody left to tell */
 
     /* still someone playing? then the room is not over yet. */
     for (int i = 0; i < r->count; i++)
     {
         Client *m = client_find(r->members[i]);
         if (m && m->state.phase != SESSION_GAME_OVER)
-            return;
+            return false;
     }
 
     /* everyone finished -> highest score wins */
@@ -713,7 +747,13 @@ static void room_check_round_end(Room *r)
      * explainable ("first to join wins a tie").
      */
 
-    AdminMsg res; /* announce the result */
+    /* Preserve the table that decided the winner before resetting internal
+     * figures for the next round. This is the one game-over update that must
+     * not wait for the end-of-batch flush. */
+    r->standings_dirty = false;
+    room_push_standings(r);
+
+    AdminMsg res; /* announce the result after its supporting standings */
     memset(&res, 0, sizeof res);
     res.type = ADMIN_RESULT;
     res.winner = winner;
@@ -742,11 +782,9 @@ static void room_check_round_end(Room *r)
                    "status=0",
                    r->id);
 
-    /* The ranked board every client has been watching all round is now the
-     * final table - and it agrees with res.winner above, because both use
-     * standing_ranks_before. Published after the reset so the next round opens
-     * on zeros rather than on the scores that just decided this one. */
-    room_push_standings(r);
+    /* Keep the published final table visible while the room waits. START
+     * marks standings dirty and publishes the reset figures for the rematch. */
+    return true;
 }
 
 /*
@@ -769,7 +807,7 @@ static void handle_score(Client *c, const AdminMsg *msg)
     c->score = msg->score;
     c->lines = msg->lines;
 
-    room_push_standings(room_find(c->state.room_id));
+    room_mark_standings_dirty(room_find(c->state.room_id));
 }
 
 /* GAMEOVER: a player topped out and reported its final score. The room is only
@@ -788,12 +826,8 @@ static void handle_gameover(Client *c, const AdminMsg *msg)
                    c->state.room_id, c->state.player_id, msg->score);
 
     Room *r = room_find(c->state.room_id);
-    room_check_round_end(r);
-
-    /* This player's row is now finished, and the others are still playing:
-     * publish so their boards grey it out and show the final figure. If the
-     * round just ended, this carries the post-reset state instead. */
-    room_push_standings(r);
+    room_mark_standings_dirty(r);
+    (void)room_check_round_end(r);
 }
 
 /* ---- public API --------------------------------------------------------- */
@@ -921,12 +955,14 @@ void client_close(int fd)
                 /* A player who drops mid-round is gone for good: it has just
                  * been taken out of r->members, so if everyone still in the
                  * room has topped out, this is what ends the round. */
-                room_check_round_end(r);
+                bool round_ended = room_check_round_end(r);
 
                 /* Their row goes with them - the survivors should not be left
-                 * watching a name and a score that can no longer change. */
+                 * watching a name and a score that can no longer change. A
+                 * completed round already published its final board. */
                 room_push_sessions(r);
-                room_push_standings(r);
+                if (!round_ended)
+                    room_mark_standings_dirty(r);
             }
         }
     }

@@ -623,11 +623,26 @@ static void *admin_thread(void *arg)
          * that one stuck client cannot stall routing for every room, and a
          * peer that has let its buffer fill is not slow, it is gone.
          */
-        for (int fd = client_take_wedged(); fd >= 0; fd = client_take_wedged())
+        for (;;)
         {
-            int i = session_index(fd);
-            if (i >= 0)
-                drop_session(i);
+            /* Score and game-over messages can arrive from every member of a
+             * room in one poll batch. Publish only the final standings state
+             * from that batch instead of filling every session socketpair
+             * with intermediate snapshots. */
+            room_flush_updates();
+
+            int fd = client_take_wedged();
+            if (fd < 0)
+                break;
+            do
+            {
+                int i = session_index(fd);
+                if (i >= 0)
+                    drop_session(i);
+                fd = client_take_wedged();
+            } while (fd >= 0);
+            /* Dropping a batch changes room standings. Loop once more to
+             * publish that state before poll() can sleep indefinitely. */
         }
     }
 

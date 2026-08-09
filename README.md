@@ -85,8 +85,12 @@ The admin-side session socketpairs are non-blocking, and a session that cannot d
 After the multithreaded daemon calls `fork()`, the child uses only async-signal-safe `close`, `exec`, `write`, and `_exit` calls.
 File-descriptor argument strings are prepared before `fork()`, and all parsing, logging, allocation, and session work begins only after `exec` installs a fresh process image.
 
-`tests/test_concurrency.c` is the end-to-end load check.
-It establishes 50 independently encrypted and guest-authenticated clients in one room, starts a round, drives thousands of moves while servicing every socket, and requires every client to receive game-state broadcasts before a graceful daemon shutdown.
+`tests/test_load.c` is the end-to-end load check.
+It exercises the full 254-session capacity as one room, as 254 one-player rooms, and as 20 rooms containing a fixed uneven distribution of players.
+Every independently encrypted and guest-authenticated client sends moves at 10 commands per second, and every client must receive game-state broadcasts before a graceful daemon shutdown.
+The timing and single-room identifier can be overridden at runtime, for example: `SETTLE_MS=8000 LOAD_MS=10000 COMMAND_INTERVAL_MS=100 ONE_ROOM_ID=42 ./bin/test_load`.
+Unset values retain their defaults, and invalid or out-of-range values fail before a daemon starts.
+Connection and daemon diagnostics are hidden by default; set `TETRISH_TEST_VERBOSE=1` to show them.
 
 ### Game rules
 

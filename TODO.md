@@ -134,7 +134,7 @@
 
 ## 12. Concurrency
 
-- [x] Multiple concurrent clients handled correctly - `tests/test_concurrency.c` runs 50 encrypted, authenticated clients in one room under sustained command and broadcast load
+- [x] Multiple concurrent clients handled correctly - `tests/test_load.c` exercises all 254 encrypted, authenticated sessions in one room, 254 one-player rooms, and 20 unevenly populated rooms under sustained command and broadcast load
 - [x] **Document the locking strategy in the README**: ownership of every shared structure, the singleton mutex, and the global lock acquisition order are in "Concurrency and locking"
 - [x] Audit that the code conforms to the documented order; the README identifies `request_stop()` as the reference site and explains the lifecycle reversal that would orphan a child and descriptor
 - [x] **Never hold a mutex across a blocking syscall** - `g_stop_lock` is the only mutex in `src/tetrisd`; it now protects only the flag assignment and is released before logging or pipe I/O. `room.c` and `session.c` contain no mutexes
