@@ -75,7 +75,7 @@ Both implementations consume `AUTH_STATUS_COUNTS()` from [`authstatus.h`](../inc
 | Moved by   | `tauth_login()` only. `tauth_offer()` refuses with `409`, which never counts | Every auth screen                              |
 | At the cap | `tauth_login()` returns `TAUTH_DROP` and the caller closes                   | Nothing. The client never predicts the drop.   |
 
-Both halves are asserted, in one file each, and the split is the same one the table draws: `tests/test_auth.c` for the server's counter and `tests/test_authcount.c` for the client's, the latter driven entirely through the mock backend so it needs no server, no socket and no terminal.
+Both halves are asserted, and the split is the same one the table draws: `tests/test_auth.c` for the server's enforcement, and `tests/test_authbudget.c` for the shared rule both columns call — `libcommon/authbudget.c`, which is pure, so it needs no server, no socket and no terminal.
 
 The server's counter has exactly one writer because identity is fixed by the pre-auth exchange, so no credential can be offered after it.
 That is what deleted the `shutdown()` on the session fd: with an upgrade path there had to be a way to drop a connection from inside a `void` dispatch function, and without one there is nothing to drop.

@@ -168,12 +168,11 @@ Both daemons resolve by bare name under `dspawn2`, since `execvp` inherits the
 
 ```
 tetrisu [server-ip] [port]         # default 127.0.0.1:listen_port
-tetrisu --mock [scenario]          # no server needed
 ```
 
-Mock scenarios — `normal`, `slow`, `notowner`, `drop` — drive the UI against a
-fake backend that runs the real rules engine on a real timer, so the client can
-be exercised with no server present.
+The client always talks to a real server. `bin/test_client` drives the same
+`client_*` API headlessly against a running `tetrisd`, which is how the push
+path is exercised without a terminal.
 
 Session workers locate `auth/` through `TETRISH_ROOT`, falling back to the
 working directory when it is unset. Under `dspawn2` the working directory is
@@ -500,7 +499,7 @@ include/            public headers, one directory per library
   libtetrissh/        tetrissh.h
   libtetrisui/        tetrisui.h
   tetrisd/            tetrisd.h, adminmsg.h, room.h, session.h
-  tetrisu/            client.h, screens.h, game_screen.h, render.h, mock.h
+  tetrisu/            client.h, screens.h, game_screen.h, render.h
 src/                implementations, mirroring include/
   libtetrissh/        common.h lives HERE, not include/ — the OpenSSL
                       surface stays private to the library
