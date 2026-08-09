@@ -3,9 +3,16 @@ CFLAGS  := -Wall -Wextra -Werror=unused-result -O2 -Iinclude
 LDFLAGS := -Llib
 LDLIBS  := -ltetrisauth -ltetrissh -lhtttp -ltetrisbrain -ltetrisdb -ltetrisutil -lssl -lcrypto -lpthread
 CLIENT_LDLIBS := -ltetrissh -lhtttp -ltetrisbrain -ltetrisui -ltetrisutil -lssl -lcrypto -lncurses
-OPENSSL := $(shell brew --prefix openssl)
+# Homebrew OpenSSL, when brew is on PATH (macOS). Elsewhere - Linux, where
+# apt's libssl-dev already puts headers and libs on the compiler's and
+# linker's default search paths - this stays empty rather than injecting
+# -I/include -L/lib, which name real but irrelevant directories on most Linux
+# systems and would shadow the actual OpenSSL install with nothing.
+OPENSSL := $(shell command -v brew >/dev/null 2>&1 && brew --prefix openssl)
+ifneq ($(OPENSSL),)
 CFLAGS  += -I$(OPENSSL)/include
 LDFLAGS += -L$(OPENSSL)/lib
+endif
 
 BIN_DIR := bin
 LIB_DIR := lib
