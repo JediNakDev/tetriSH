@@ -2,6 +2,7 @@ CC      := cc
 CFLAGS  := -Wall -Wextra -Werror=unused-result -O2 -Iinclude
 LDFLAGS := -Llib
 LDLIBS  := -ltetrisauth -ltetrissh -lhtttp -ltetrisbrain -ltetrisdb -lcommon -lssl -lcrypto -lpthread
+CLIENT_LDLIBS := -ltetrissh -lhtttp -ltetrisbrain -ltetrisui -lcommon -lssl -lcrypto -lncurses
 OPENSSL := $(shell brew --prefix openssl)
 CFLAGS  += -I$(OPENSSL)/include
 LDFLAGS += -L$(OPENSSL)/lib
@@ -16,6 +17,10 @@ LIBS := $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.
         $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libcommon.a \
         $(LIB_DIR)/libtetrisui.a
 
+CLIENT_LIBS := $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a \
+               $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libcommon.a \
+               $(LIB_DIR)/libtetrisui.a
+
 # tetrish system programs (sys, ...) compiled as standalone binaries, PA1-style.
 TETRISH_LIB_SRCS := $(wildcard src/tetrish/lib/*.c)
 SYSPROG_SRCS     := $(wildcard src/tetrish/system_programs/*.c)
@@ -23,11 +28,13 @@ SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 
 BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisdb $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
-.PHONY: all clean dirs rc start
+.PHONY: all client clean dirs rc start
 start: clean all
 	./tetrish
 
 all: dirs rc $(LIBS) $(BINS)
+
+client: dirs rc tetrish $(BIN_DIR)/tetrisu
 
 dirs:
 	@mkdir -p $(BIN_DIR) $(LIB_DIR) var/log var/run
@@ -101,8 +108,8 @@ $(LIB_DIR)/libtetrisui.a: $(LIBTETRISUI_OBJS)
 	ar rcs $@ $^
 
 # === Binaries ===
-tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
 $(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
@@ -128,9 +135,8 @@ $(BIN_DIR)/tetrisdb: $(wildcard src/tetrisdb/*.c) $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 
-$(BIN_DIR)/tetrisu: LDLIBS += -ltetrisui -lncurses
-$(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(CLIENT_LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(CLIENT_LDLIBS)
 
 clean:
 	rm -rf $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o src/*/*/*.o

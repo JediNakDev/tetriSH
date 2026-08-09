@@ -195,6 +195,7 @@ expects OpenSSL from Homebrew at `/opt/homebrew/opt/openssl@3`.
 
 ```sh
 make all      # libraries, daemons, clients, shell, system programs
+make client   # tetrish and tetrisu, with client-side libraries only
 make test     # 54 tests: htttp 22, board 10, session 7, logd 7, db 8
 make clean
 ```
