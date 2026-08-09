@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <poll.h>
 
+#include "libtetrisui/tetrisui.h"
 #include "tetrisu/game_screen.h"
 #include "tetrisu/render.h" /* render_game */
 
@@ -111,6 +112,11 @@ ScreenResult screen_game(Client *c)
 
     for (;;)
     {
+        if (tetrisui_shutdown_requested())
+        {
+            result = SCR_BACK;
+            goto done;
+        }
         struct pollfd pfds[2];
         pfds[0].fd = STDIN_FILENO;
         pfds[0].events = POLLIN;
@@ -122,8 +128,13 @@ ScreenResult screen_game(Client *c)
         int pr = poll(pfds, 2, GAME_POLL_MS);
         if (pr < 0)
         {
-            if (errno == EINTR)
+            if (errno == EINTR && !tetrisui_shutdown_requested())
                 continue;
+            if (tetrisui_shutdown_requested())
+            {
+                result = SCR_BACK;
+                goto done;
+            }
             result = SCR_DISCONNECTED;
             goto done;
         }

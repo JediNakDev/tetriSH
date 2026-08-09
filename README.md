@@ -77,6 +77,23 @@ A grounded piece locks after 10 ticks, or 500 ms.
 A successful move or rotation resets that delay, soft drop does not bypass it, and hard drop locks immediately.
 Locking clears rows, updates score, re-enables hold, and spawns the next deterministic piece.
 
+### Client rendering and keys
+
+`tetrisu` renders each server-pushed `GameState` with ncurses and never applies a move locally.
+Each frame erases and redraws two-column colored cells, dims the six-row spawn buffer, shows a pale landing ghost, frames the 10 by 20 playfield, and draws score, lines, level, hold, next pieces, identity, and room standings beside it.
+Keyboard input and network frames share one `poll()` loop, so neither blocks the other.
+
+| Screen | Keys |
+| ------ | ---- |
+| Game | `a` or Left: move left; `d` or Right: move right; `z`: rotate counter-clockwise; Up: rotate clockwise; `s` or Down: soft drop; Space: hard drop; `c`: hold; `q`: leave room |
+| Waiting room | `s`: start if owner; `q` or Escape: leave room |
+| Menus | Up/Down: select; Enter: confirm; `q` or Escape: back |
+| Forms | Tab/Down: next field; Up: previous field; Backspace: delete; Enter: submit; Escape: cancel |
+
+`q` exits through normal ncurses cleanup.
+`SIGINT` sets a signal-safe cancellation flag, unwinds the active screen, calls `endwin()`, and exits with status 130.
+`tests/test_tetrisu_terminal.c` verifies canonical input and echo are restored for both paths using a pseudo-terminal.
+
 ---
 
 ## Installation

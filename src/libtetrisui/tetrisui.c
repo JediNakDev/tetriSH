@@ -1,11 +1,23 @@
 #include "libtetrisui/tetrisui.h"
 
 #include <ncurses.h>
+#include <signal.h>
 #include <string.h>
 
 static char g_app[32] = "";
 static char g_actor[64] = "(not logged in)";
 static char g_state[32] = "";
+static volatile sig_atomic_t g_shutdown_requested;
+
+void tetrisui_request_shutdown(void)
+{
+    g_shutdown_requested = 1;
+}
+
+int tetrisui_shutdown_requested(void)
+{
+    return g_shutdown_requested != 0;
+}
 
 void tetrisui_init(void)
 {
@@ -123,6 +135,8 @@ int tetrisui_menu(const char *title, const char *items[], int count,
         wrefresh(win);
         refresh();
         ch = wgetch(win);
+        if (tetrisui_shutdown_requested())
+            break;
         if (ch == KEY_UP)
             sel = (sel - 1 + count) % count;
         else if (ch == KEY_DOWN)
@@ -130,7 +144,7 @@ int tetrisui_menu(const char *title, const char *items[], int count,
     } while (ch != '\n' && ch != 'q' && ch != 27);
 
     delwin(win);
-    if (ch == 'q' || ch == 27)
+    if (tetrisui_shutdown_requested() || ch == 'q' || ch == 27)
         return -1;
     return sel;
 }
@@ -162,6 +176,11 @@ int tetrisui_input(const char *title, const char *prompt, char *out, int out_len
         wmove(win, 3, 2 + (int)strlen(buf));
         wrefresh(win);
         int ch = wgetch(win);
+        if (tetrisui_shutdown_requested())
+        {
+            cancelled = 1;
+            break;
+        }
         if (ch == 27)
         {
             cancelled = 1;
@@ -273,6 +292,11 @@ int tetrisui_form_ex(const char *title, const char *labels[],
         wrefresh(win);
         refresh();
         int ch = wgetch(win);
+        if (tetrisui_shutdown_requested())
+        {
+            cancelled = 1;
+            break;
+        }
         if (ch == 27)
         {
             cancelled = 1;
@@ -345,6 +369,11 @@ int tetrisui_confirm(const char *title, const char *question)
         wrefresh(win);
         refresh();
         ch = wgetch(win);
+        if (tetrisui_shutdown_requested())
+        {
+            delwin(win);
+            return 0;
+        }
         if (ch == KEY_LEFT || ch == KEY_RIGHT)
             sel = 1 - sel;
         /* ESC and 'q' mean "no". Without this the loop only exits on Enter, so
@@ -416,7 +445,8 @@ void tetrisui_list_view(const char *title, const char *lines[], int line_count)
             top++;
         else if (ch == KEY_UP && top > 0)
             top--;
-    } while (ch != 'q' && ch != 27 && ch != '\n');
+    } while (!tetrisui_shutdown_requested() && ch != 'q' && ch != 27 &&
+             ch != '\n');
 
     delwin(win);
 }

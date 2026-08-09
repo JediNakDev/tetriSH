@@ -69,9 +69,9 @@
 - [x] Sends HTTTP requests for game actions
 - [x] Receives and renders server-pushed state frames
 - [x] Non-blocking keyboard input interleaved with network reads
-- [ ] Exits cleanly on `q` or `SIGINT` - verify terminal mode is always restored, including on `SIGINT` mid-render
+- [x] Exits cleanly on `q` or `SIGINT` - `tests/test_tetrisu_terminal.c` verifies canonical input and echo restoration through a pseudo-terminal
 - [x] Renders the board in the terminal (`src/tetrisu/render.c`)
-- [ ] Document the rendering technique and full key bindings in the README
+- [x] Document the rendering technique and full key bindings in the README ("Client rendering and keys")
 
 ## 7. `libtetrissh` (secure session)
 

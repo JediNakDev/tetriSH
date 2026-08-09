@@ -19,3 +19,9 @@
 - Added an end-to-end test with 64 flooded TCP connections.
 - Confirmed `tetrisctl shutdown` still works through local IPC.
 - Documented all extra commands and the control wire format.
+
+## tetrisu
+
+- Added clean `SIGINT` cancellation with terminal restoration.
+- Added pseudo-terminal tests for both `q` and `SIGINT` exits.
+- Documented rendering and all key bindings.

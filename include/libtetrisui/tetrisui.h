@@ -25,6 +25,10 @@
 void tetrisui_init(void);
 void tetrisui_shutdown(void);
 
+/* Signal-safe cancellation flag used to unwind modal ncurses widgets. */
+void tetrisui_request_shutdown(void);
+int tetrisui_shutdown_requested(void);
+
 /* status bar shown at the bottom of every screen */
 void tetrisui_set_status(const char *app, const char *actor, const char *state);
 void tetrisui_draw_status_bar(const char *hint);
