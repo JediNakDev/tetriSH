@@ -31,7 +31,7 @@
 
 #include <limits.h>
 
-#include "libcommon/limits.h"
+#include "libtetrisutil/limits.h"
 #include <stddef.h>
 #include <sys/types.h>
 

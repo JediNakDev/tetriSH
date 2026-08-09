@@ -29,7 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
 #include "libhtttp/htttp.h"
 #include "tetrisctl/control_plane.h"

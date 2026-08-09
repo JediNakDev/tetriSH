@@ -30,9 +30,9 @@
 #include <stdint.h>
 
 #include "libtetrissh/tetrissh.h"
-#include "libcommon/authbudget.h"
-#include "libcommon/gamestate.h"
-#include "libcommon/sessionstate.h"
+#include "libtetrisutil/authbudget.h"
+#include "libtetrisutil/gamestate.h"
+#include "libtetrisutil/sessionstate.h"
 
 /* Where this client believes it is. Distinct from SessionPhase, which is the
  * server's view: these are the states the UI actually branches on, and some of
@@ -129,7 +129,7 @@ typedef struct
 
     /** This connection's attempt budget: how many refusals counted, and
      * whether a hangup arriving now would be the cap being spent. The rule is
-     * libcommon/authbudget.h's, shared with the server, so the two cannot
+     * libtetrisutil/authbudget.h's, shared with the server, so the two cannot
      * drift. Survives leaving the auth screens and coming back, because the
      * server does not forget either. */
     auth_budget_t auth;

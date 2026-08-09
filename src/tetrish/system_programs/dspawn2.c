@@ -1,4 +1,4 @@
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 #include "../system_program.h"
 
 #define DEFAULT_PID_DIR "var/run"

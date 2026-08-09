@@ -1,5 +1,5 @@
-#ifndef LIBCOMMON_RC_H
-#define LIBCOMMON_RC_H
+#ifndef LIBTETRISUTIL_RC_H
+#define LIBTETRISUTIL_RC_H
 
 /**
  * @file rc.h
@@ -73,4 +73,4 @@ rc_get_status_t rc_get_bool(const char *key, int fallback, int *out)
  */
 void rc_reload(void);
 
-#endif /* LIBCOMMON_RC_H */
+#endif /* LIBTETRISUTIL_RC_H */

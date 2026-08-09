@@ -18,7 +18,7 @@
 
 #include "tetrisd/tetrisd.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_ROOM_MEMBERS */
 #include "tetrisd/room.h"
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
 /* Admin-side record of one connected session. */
 typedef struct

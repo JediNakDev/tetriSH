@@ -16,8 +16,8 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "libcommon/logmsg.h"
-#include "libcommon/rc.h"
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/rc.h"
 
 #include "tetrisctl/ctl_client.h"
 #include "tetrisctl/ctl_lifecycle.h"

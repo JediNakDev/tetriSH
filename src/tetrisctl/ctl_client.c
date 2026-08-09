@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 #include "libhtttp/htttp.h"
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 #include "tetrisctl/ctl_client.h"
 
 /* ---- tiny JSON reader ---------------------------------------------------- */

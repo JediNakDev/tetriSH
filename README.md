@@ -25,8 +25,8 @@ sent; they never simulate the board.
 
 | Library          | Contents                                                                                              | Links against |
 | ---------------- | ----------------------------------------------------------------------------------------------------- | ------------- |
-| `libcommon`      | `GameState` (the shared data model), the log wire format, the rc reader                               | libc          |
-| `libtetrisbrain` | Rules engine: collision, locking, line clears, scoring, deterministic piece stream. No I/O, no clock. | libcommon     |
+| `libtetrisutil`      | `GameState` (the shared data model), the log wire format, the rc reader                               | libc          |
+| `libtetrisbrain` | Rules engine: collision, locking, line clears, scoring, deterministic piece stream. No I/O, no clock. | libtetrisutil     |
 | `libhtttp`       | HTTTP grammar — parse and serialize, both directions                                                  | **libc only** |
 | `libtetrissh`    | Encrypted session: RSA-PSS + X.509 handshake, AES/HMAC framing                                        | OpenSSL       |
 | `libtetrisui`    | ncurses widgets — menus, forms, modals, progress                                                      | ncurses       |
@@ -179,10 +179,10 @@ make rc
 It never overwrites an existing `.tetrishrc`.
 The local file is meant to diverge from the sample - that is the point of it being gitignored - so edit it freely and delete it if you want a fresh copy.
 
-Spacing around the `=` is free, here and on every other directive: both the shell's classifier and `libcommon`'s `rc_get` trim it.
+Spacing around the `=` is free, here and on every other directive: both the shell's classifier and `libtetrisutil`'s `rc_get` trim it.
 
 Directives belong to whichever daemon reads them, and the shell passes over them without running them.
-Each reader asks `rc_get()`, `rc_get_int()` or `rc_get_bool()` (`libcommon/rc.h`) for the keys it owns, by name, and never sees another line of the file - not another reader's directives, not the shell's `PATH`, not a bare command.
+Each reader asks `rc_get()`, `rc_get_int()` or `rc_get_bool()` (`libtetrisutil/rc.h`) for the keys it owns, by name, and never sees another line of the file - not another reader's directives, not the shell's `PATH`, not a bare command.
 Each takes the caller's fallback, so "default unless the file says otherwise" is one call rather than a call and a branch.
 The file is read once per process and answered from that snapshot, so a process cannot end up half-configured from before an edit and half from after; `rc_reload()` takes a fresh one.
 
@@ -456,7 +456,7 @@ what keeps `tetrisd` and `tetrisctl` agreeing on one path even though `bin/dspaw
 
 Independent readers share this one file and never see keys they do not own:
 the shell's line classifier, `tetrislogd`'s config loader, `libtetrisdb`'s
-launcher, `libtetrisauth`'s login path, `libcommon`'s log settings, and the
+launcher, `libtetrisauth`'s login path, `libtetrisutil`'s log settings, and the
 endpoint below. Precedence is built-in defaults, then `.tetrishrc`, then CLI
 flags.
 
@@ -670,7 +670,7 @@ is wrong with what we write. The server answers `413`, then closes.
 
 ```
 include/            public headers, one directory per library
-  libcommon/          gamestate.h, logmsg.h, rc.h
+  libtetrisutil/          gamestate.h, logmsg.h, rc.h
   libtetrisbrain/     tetrisbrain.h, action.h, board.h, piece.h, rng.h
   libhtttp/           htttp.h
   libtetrissh/        tetrissh.h
@@ -687,7 +687,7 @@ var/log, var/run    log file and log socket
 bin/                every binary except ./tetrish
 ```
 
-`gamestate.h` lives in `libcommon`, not `libtetrisbrain`, because the server
+`gamestate.h` lives in `libtetrisutil`, not `libtetrisbrain`, because the server
 serializes the state and the client renders it — all three must agree on the
 layout, and none should have to inherit the rules engine.
 
@@ -884,7 +884,7 @@ The alternatives, and why not:
 
 ### Wire format
 
-The fixed-size C struct in `include/libcommon/logmsg.h`, sent raw. Both ends
+The fixed-size C struct in `include/libtetrisutil/logmsg.h`, sent raw. Both ends
 compile from that one header, so agreement is a build-time property rather than
 a parser.
 
@@ -1056,7 +1056,7 @@ thread can touch the pipe.
 ### Flow 2: one record, from datagram to row
 
 ```
-[any process] log_send(LOG_INFO, "...")         src/libcommon/logmsg.c
+[any process] log_send(LOG_INFO, "...")         src/libtetrisutil/logmsg.c
   m.dropped = g_unreported                      what this sender lost since it last got through
   send() one fixed-size datagram
     failed              -> drop_one(), return   NEVER BLOCKS: this is the drop decision

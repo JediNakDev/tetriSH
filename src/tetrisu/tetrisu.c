@@ -24,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 #include "libtetrisui/tetrisui.h"
 #include "tetrisu/client.h"
 #include "tetrisu/game_screen.h"

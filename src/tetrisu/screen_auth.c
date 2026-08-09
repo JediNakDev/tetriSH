@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "libcommon/playername.h"
+#include "libtetrisutil/playername.h"
 #include "libtetrisui/tetrisui.h"
 #include "tetrisu/screens.h"
 
@@ -34,7 +34,7 @@ static void say(const char *title, const char *line)
     tetrisui_message(title, lines, 1);
 }
 
-/* The rule is libcommon/playername.h's, shared with the server's credential
+/* The rule is libtetrisutil/playername.h's, shared with the server's credential
  * reader, so a name this accepts is a name that side accepts. It used to be
  * spelled here with isalnum(), which is locale-sensitive and could let through
  * a name the server then refused. */
@@ -243,7 +243,7 @@ static ScreenResult credential_flow(Client *c, bool registering)
         case 400:
             /* This client validated the allowlist above, so a 400 here is a
              * bug in this client, not a mistake the user can fix - nothing
-             * more specific to tell them (libcommon/authbudget.h). */
+             * more specific to tell them (libtetrisutil/authbudget.h). */
             snprintf(err_buf, sizeof err_buf,
                      "The server rejected that request. Try again.");
             error = err_buf;

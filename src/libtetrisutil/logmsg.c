@@ -1,6 +1,6 @@
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 
 #include <errno.h>
 #include <fcntl.h>

@@ -1,5 +1,5 @@
-#ifndef LIBCOMMON_LOGMSG_H
-#define LIBCOMMON_LOGMSG_H
+#ifndef LIBTETRISUTIL_LOGMSG_H
+#define LIBTETRISUTIL_LOGMSG_H
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -47,4 +47,4 @@ unsigned long get_log_dropped(void);
 
 void log_close(void);
 
-#endif /* LIBCOMMON_LOGMSG_H */
+#endif /* LIBTETRISUTIL_LOGMSG_H */

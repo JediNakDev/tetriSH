@@ -20,7 +20,7 @@
 
 #include "tetrisu/render.h"
 #include "libtetrisbrain/tetrisbrain.h"
-#include "libcommon/gamestate.h"
+#include "libtetrisutil/gamestate.h"
 
 static long now_ms(void)
 {

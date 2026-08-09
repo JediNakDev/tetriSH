@@ -6,7 +6,7 @@ Amends [ADR 0002](0002-starting-the-shared-socketrunner.md) in two places; super
 
 ## Decision
 
-Every path tetriSH opens is resolved against one root, worked out by one helper in libcommon:
+Every path tetriSH opens is resolved against one root, worked out by one helper in libtetrisutil:
 
 ```c
 const char *tetrish_root(void);                            /* absolute, validated, or NULL */
@@ -49,19 +49,19 @@ The README's own table already lists `.tetrishrc` as the first thing `dspawn` br
 
 This does not retire the trap, it relocates it.
 Under `dspawn2` the bare `RC_PATH` finds the right file *because the working directory happens to be the project root*, which is a property of how an operator started the process rather than of the code.
-`src/tetrislogd/main.c:107` and `src/libcommon/logmsg.c:148` both open bare `RC_PATH` today, and both are correct only for as long as that holds.
+`src/tetrislogd/main.c:107` and `src/libtetrisutil/logmsg.c:148` both open bare `RC_PATH` today, and both are correct only for as long as that holds.
 
 Correctness by inherited working directory is standing constraint 1's named failure mode: it is an invariant the reader has to hold in their head, and nothing in either file states it.
 
 ## Finding 3: a missing rc file and a file with nothing to say are the same answer
 
-`rc_load()` returns `void` and documents a missing file as "not an error - fn is simply never called" ([`include/libcommon/rc.h:32`](../../include/libcommon/rc.h)).
+`rc_load()` returns `void` and documents a missing file as "not an error - fn is simply never called" ([`include/libtetrisutil/rc.h:32`](../../include/libtetrisutil/rc.h)).
 
 That is a reasonable rule for a file shared by independent readers, where most directives belong to somebody else.
 It is the wrong rule for the file's *absence*, because the caller cannot distinguish it from a file that simply carried nothing in its namespace.
 The result is that a reader pointed at the wrong path applies zero directives, keeps every built-in default, reports nothing, and runs to completion looking healthy on a configuration nobody wrote.
 
-The fix is one `int` and a compiler flag rather than a mechanism, and it is deliberately not a hard failure inside libcommon: `bin/session` must degrade rather than die, since a guest reaching a playable game with the database absent is #52's invariant A and configuration absent is the same kind of outage.
+The fix is one `int` and a compiler flag rather than a mechanism, and it is deliberately not a hard failure inside libtetrisutil: `bin/session` must degrade rather than die, since a guest reaching a playable game with the database absent is #52's invariant A and configuration absent is the same kind of outage.
 The library reports; the reader decides; the compiler refuses to let the reader not look.
 
 ## Amendments to ADR 0002

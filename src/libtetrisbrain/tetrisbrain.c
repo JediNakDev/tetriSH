@@ -11,7 +11,7 @@
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libtetrisbrain/action.h" /* action_*, spawn_next */
 #include "libtetrisbrain/rng.h"    /* rng_piece            */
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
 /* Ticks between auto-falls. Constant for now (constant speed). */
 #define GRAVITY_TICKS 20

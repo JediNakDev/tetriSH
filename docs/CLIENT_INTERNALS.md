@@ -673,7 +673,7 @@ behind a pointer to it. That is not an accident and not laziness: the server
 `memcpy`s a `GameState` straight onto the wire and the client `memcpy`s it
 straight back off (`net.c:357`). A pointer anywhere in that chain would make
 the struct unsendable. The wire format *is* the memory layout, which is why
-`libcommon` owns `gamestate.h` rather than `libtetrisbrain` — server, client
+`libtetrisutil` owns `gamestate.h` rather than `libtetrisbrain` — server, client
 and renderer must all agree on the bytes, and none of them should have to
 inherit the rules engine to do it.
 
@@ -933,7 +933,7 @@ socket belongs to the admin loop that called it.
 flowchart BT
     subgraph libs[" "]
         direction BT
-        common[libcommon<br/>GameState · SessionState · rc · log]
+        common[libtetrisutil<br/>GameState · SessionState · rc · log]
         brain[libtetrisbrain<br/>rules, no I/O]
         htttp[libhtttp<br/>grammar, libc only]
         ssh[libtetrissh<br/>OpenSSL]

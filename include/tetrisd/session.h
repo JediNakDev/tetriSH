@@ -11,8 +11,8 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
-#include "libcommon/sessionstate.h"
-#include "libcommon/gamestate.h"
+#include "libtetrisutil/sessionstate.h"
+#include "libtetrisutil/gamestate.h"
 
 /* Everything one session owns. */
 typedef struct

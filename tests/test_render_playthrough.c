@@ -37,7 +37,7 @@
 #include <string.h>
 
 #include "tetrisu/render.h"
-#include "libcommon/gamestate.h"
+#include "libtetrisutil/gamestate.h"
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libtetrisbrain/piece.h"
 

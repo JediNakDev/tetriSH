@@ -62,10 +62,10 @@ Two consequences carry:
 
 ## Change 4: ADR 0003's decision is wrong, and is reversed
 
-ADR 0003 decided that "every path tetriSH opens is resolved against one root, worked out by one helper in libcommon", and named `tetrish_root()`, `tetrish_path()` and `rc_load_root()`.
+ADR 0003 decided that "every path tetriSH opens is resolved against one root, worked out by one helper in libtetrisutil", and named `tetrish_root()`, `tetrish_path()` and `rc_load_root()`.
 
 That decision is reversed.
-There is no `include/libcommon/root.h` and no `src/libcommon/root.c`, and no reader resolves a root.
+There is no `include/libtetrisutil/root.h` and no `src/libtetrisutil/root.c`, and no reader resolves a root.
 
 Its three findings are not what is being reversed.
 Findings 1 and 2 are facts about this tree and are still true; finding 3 is right and is kept below.
@@ -74,11 +74,11 @@ What does not follow from them is the remedy, for three reasons.
 ### It does not produce one root, it produces one more
 
 The premise is "one root, worked out by one helper".
-The helper was built, and the tree then held three: `resolve_root()` at [`tetrisd.c:511`](../../src/tetrisd/tetrisd.c), `ctl_socket_path()` at [`control_plane.h:117`](../../include/tetrisctl/control_plane.h), and libcommon's.
+The helper was built, and the tree then held three: `resolve_root()` at [`tetrisd.c:511`](../../src/tetrisd/tetrisd.c), `ctl_socket_path()` at [`control_plane.h:117`](../../include/tetrisctl/control_plane.h), and libtetrisutil's.
 
 `resolve_root()` is the function finding 1 is *about*: the one whose `readlink("/proc/self/exe")` at `:520` has never run on this project's platforms, and whose `setenv("TETRISD_ROOT", root, 1)` at `:533` caches the resulting `"."` into the environment.
 ADR 0003 diagnosed it and left it running.
-libcommon's resolver then took `$TETRISD_ROOT` as its first and highest-priority candidate, so under `dspawn tetrisd` the new resolver's answer was the old resolver's bug, arriving through the environment and relabelled "absolute, validated".
+libtetrisutil's resolver then took `$TETRISD_ROOT` as its first and highest-priority candidate, so under `dspawn tetrisd` the new resolver's answer was the old resolver's bug, arriving through the environment and relabelled "absolute, validated".
 
 A finding about a broken resolver is an argument for fixing or deleting that resolver.
 It was used as an argument for adding a second one beside it, and the first one is still there.
@@ -130,7 +130,7 @@ The split had exported `json_iter_t`, `json_member_t` and `json_kind_t` across t
 - `rc_load()` gains a typed layer, `rc_bind()`, because three readers - `src/tetrislogd/config.c`, `src/libtetrisdb/socket/runner.c` and `src/libtetrisauth/authconf.c` - had each rebuilt the same whole-string `strtol`, range check, fixed-size copy and first-bad-value report from the string callback.
   A reader declares an `rc_key_t` table instead of writing a callback.
   All three are converted.
-- The player-name rule has one owner, `include/libcommon/playername.h`.
+- The player-name rule has one owner, `include/libtetrisutil/playername.h`.
   It was written three times and the three disagreed: the client used `isalnum()`, which is locale-sensitive, so the client could accept a name the server then refused.
   `jwt.c` keeps a deliberate fourth copy, because it may include nothing outside OpenSSL.
 - The `db_` namespace's defaults and bounds are in `include/libtetrisdb/dbconf.h`, once.

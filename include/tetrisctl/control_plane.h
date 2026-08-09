@@ -43,7 +43,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 
 /*
  * Default socket path, used when .tetrishrc names no ctl_ipc.

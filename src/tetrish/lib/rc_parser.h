@@ -44,7 +44,7 @@ typedef enum
  * A line that starts with "PATH" but does NOT contain "=" immediately
  * after (for example "PATHETIC") is RC_LINE_COMMAND, not RC_LINE_PATH.
  *
- * .tetrishrc is shared with libcommon's rc_load() and tetrislogd's config
+ * .tetrishrc is shared with libtetrisutil's rc_load() and tetrislogd's config
  * loader, so a "key = value" line whose key is a single bare token is
  * classified RC_LINE_DIRECTIVE: it belongs to another reader and the shell
  * must not try to run it. A command containing '=' is unaffected, because its

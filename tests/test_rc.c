@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 #include "../src/tetrislogd/logger.h"
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 #include "libtetrisauth/config.h"
 #include "libtetrisdb/socket/runner.h"
 

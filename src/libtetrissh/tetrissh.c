@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include "libtetrissh/tetrissh.h"
 #include "common.h"
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
 _Static_assert(sizeof(((session_t *)0)->key) == SESSION_KEY_LEN,
                "session_t.key must match SESSION_KEY_LEN in common.h");

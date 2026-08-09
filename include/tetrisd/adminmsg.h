@@ -4,7 +4,7 @@
 /*
  * adminmsg.h - messages over the session <-> admin socketpair.
  *
- * Server-internal only (NOT libcommon - the client never sees these). Same
+ * Server-internal only (NOT libtetrisutil - the client never sees these). Same
  * host, same build, so a raw struct on the wire is fine.
  *
  * The socketpair is SOCK_STREAM, not SOCK_DGRAM. Datagram mode gave one
@@ -32,8 +32,8 @@
 #include <errno.h>
 #include <unistd.h>
 
-#include "libcommon/sessionstate.h"
-#include "libcommon/gamestate.h" /* PlayerStanding / MAX_STANDINGS */
+#include "libtetrisutil/sessionstate.h"
+#include "libtetrisutil/gamestate.h" /* PlayerStanding / MAX_STANDINGS */
 
 typedef enum
 {

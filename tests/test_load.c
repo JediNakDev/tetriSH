@@ -18,7 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "libcommon/limits.h"
+#include "libtetrisutil/limits.h"
 #include "test_output.h"
 #include "tetrisu/client.h"
 

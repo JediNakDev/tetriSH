@@ -11,7 +11,7 @@
 - [x] `libhtttp` - protocol parser/serialiser (`src/libhtttp/`)
 - [x] `libtetrisbrain` - game logic (`src/libtetrisbrain/`)
 - [x] All three libraries statically linked (`lib/*.a`)
-- [ ] Confirm the extra libraries (`libtetrisauth`, `libtetrisdb`, `libtetrisui`, `libcommon`) are justified in the README as CoreStack shared core, not scope creep
+- [ ] Confirm the extra libraries (`libtetrisauth`, `libtetrisdb`, `libtetrisui`, `libtetrisutil`) are justified in the README as CoreStack shared core, not scope creep
 
 ## 2. `tetrish` (shell)
 
@@ -35,7 +35,7 @@
 - [x] Ignores `SIGPIPE` (`tetrisd.c:541`, `session.c:513`)
 - [x] Confirm broken connections are detected via `write()` returning `EPIPE` and the session is torn down
 - [x] Forwards all log records to `tetrislogd` over IPC - `tetrisd` and `bin/session` are both senders now (`log_open_configured()` at the top of `main`, `atexit(log_close)`), each sending one `init` record, and the login path's `libtetrisauth` records now arrive. Still to come: the per-connection, per-request and per-room records. See the audit note in §11 and follow [INTEGRATION.md](INTEGRATION.md)
-- [x] **Verify the enqueue from game-critical paths is genuinely non-blocking** and drops rather than stalls - `log_send()` cannot block: non-blocking socket, drop-and-count on failure (`drop_one()`, `src/libcommon/logmsg.c`). The drops are not silent either - they ride the next delivered record and surface in `tetrislogd`'s periodic summary (§4)
+- [x] **Verify the enqueue from game-critical paths is genuinely non-blocking** and drops rather than stalls - `log_send()` cannot block: non-blocking socket, drop-and-count on failure (`drop_one()`, `src/libtetrisutil/logmsg.c`). The drops are not silent either - they ride the next delivered record and surface in `tetrislogd`'s periodic summary (§4)
 - [x] Control plane exposed to `tetrisctl` (`src/tetrisctl/control_plane.c`)
 - [x] Document the chosen process/thread model (listener thread + `fork()`-per-session + admin thread + ctl thread) against the three reference designs, with the tradeoff argued
 
@@ -127,7 +127,7 @@
 ## 11. Logging (cross-cutting)
 
 - [x] **All logging performed by** `tetrislogd`**; other binaries forward over IPC** - `tetrisd`, `bin/session` and `tetrisctl` all forward over the datagram channel; `tetrisu` is excluded by decision, not omission. Was ticked before anything checked it, and is now true
-- [x] **Game-critical threads must never block on the logger** - guaranteed by the library, not by call-site discipline: the socket is `O_NONBLOCK` from `sender_connect()` and the drop decision is `drop_one()` in `src/libcommon/logmsg.c`, reached the moment a non-blocking `send()` fails. There is no code path from `log_send()` into a blocking call, so this holds for every future call site by construction. Proven end to end by `tests/test_logd.c`, "burst never blocks sender"
+- [x] **Game-critical threads must never block on the logger** - guaranteed by the library, not by call-site discipline: the socket is `O_NONBLOCK` from `sender_connect()` and the drop decision is `drop_one()` in `src/libtetrisutil/logmsg.c`, reached the moment a non-blocking `send()` fails. There is no code path from `log_send()` into a blocking call, so this holds for every future call site by construction. Proven end to end by `tests/test_logd.c`, "burst never blocks sender"
 - [x] Drop count observable - locally via `log_dropped()`, and centrally: every record carries the sender's outstanding drop count, which `tetrislogd` totals and reports on a timer (§4)
 - [x] **Log with timestamp: every connection event, secure-session establishment, HTTTP request and response, room state change, and admin action.** None of the five yet - the only record any server binary sends today is `tetrisd`'s one-line `"tetrisd init"`, which proves the wiring, not a category. The daemon timestamps whatever it receives, so this is entirely about adding the sends; per-category sites and levels are tabulated in [INTEGRATION.md](INTEGRATION.md), "What `tetrisd` must log"
 - [x] Decide and document whether `tetrisctl` and `tetrisu` also log to `tetrislogd` - `tetrisctl` **yes,** `tetrisu` **no.** Admin actions are one of the five required categories and `tetrisctl` is where they enter the system, so it is wired as a sender (the records themselves are still to be written). `tetrisu` is the untrusted client: its records would be a player's claims about a player's machine, and the server already logs everything the client causes. Recorded in the audit note above and in the README
@@ -158,7 +158,7 @@ Required directives (the daemons cannot start without these):
 - [x] `key_path` - read by `bin/session` before the handshake
 - [x] `ca_path` - read by `tetrisu`, which no longer carries a compiled-in CA
 
-All four are read with `rc_get()` / `rc_get_int()` (`libcommon/rc.h`), which take a key and a fallback and no path; the server-side paths are joined against `TETRISH_ROOT` exactly as `ctl_ipc` is. Tests: `tests/test_rc.c`, "rc_get finds a key", "a missing file is not an absent key", "sample is usable"
+All four are read with `rc_get()` / `rc_get_int()` (`libtetrisutil/rc.h`), which take a key and a fallback and no path; the server-side paths are joined against `TETRISH_ROOT` exactly as `ctl_ipc` is. Tests: `tests/test_rc.c`, "rc_get finds a key", "a missing file is not an absent key", "sample is usable"
 
 - [x] `log_path`
 - [x] `log_ipc`

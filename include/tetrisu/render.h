@@ -13,7 +13,7 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
-#include "libcommon/gamestate.h"
+#include "libtetrisutil/gamestate.h"
 
 /*
  * Screen columns per board cell.

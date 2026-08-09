@@ -98,7 +98,7 @@ otherwise scatter pidfiles where nothing will look for them.
 ## Finding 3: ADR 0003 is accepted but unimplemented
 
 ADR 0003 specifies that every path in tetriSH resolves against one root via three
-helpers in libcommon:
+helpers in libtetrisutil:
 
 ```c
 const char *tetrish_root(void);

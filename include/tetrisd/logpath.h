@@ -5,8 +5,8 @@
  * @file logpath.h
  * @brief Opening the tetrislogd sender the way the rest of the server does.
  *
- * log_open() (libcommon/logmsg.h) takes a socket path and does not go looking
- * for one - deliberately, because libcommon owns no notion of a project root
+ * log_open() (libtetrisutil/logmsg.h) takes a socket path and does not go looking
+ * for one - deliberately, because libtetrisutil owns no notion of a project root
  * (ADR 0003). Every server-side binary therefore has to answer the same
  * question before it can log: where is the socket tetrislogd bound?
  *
@@ -26,8 +26,8 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include "libcommon/logmsg.h"
-#include "libcommon/rc.h"
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/rc.h"
 
 #define LOG_SOCK_DEFAULT "var/run/tetrislogd.sock"
 

@@ -15,7 +15,7 @@
 #include <stddef.h>
 #include <time.h>
 
-#include "libcommon/limits.h"
+#include "libtetrisutil/limits.h"
 #include "tetrisctl/control_plane.h"
 
 /* The CLI can afford to wait for a wedged daemon; the TUI redraws every second

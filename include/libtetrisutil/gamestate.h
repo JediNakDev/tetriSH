@@ -1,11 +1,11 @@
-#ifndef LIBCOMMON_GAMESTATE_H
-#define LIBCOMMON_GAMESTATE_H
+#ifndef LIBTETRISUTIL_GAMESTATE_H
+#define LIBTETRISUTIL_GAMESTATE_H
 
 /*
  * gamestate.h - the shared tetriSH data model.
  *
  * Plain-old-data only: no logic, no I/O, no link dependency. Lives in
- * libcommon because every component needs these types - libtetrisbrain owns
+ * libtetrisutil because every component needs these types - libtetrisbrain owns
  * the rules, but tetrisd serialises the state and tetrisu renders it, and all
  * of them must agree on the exact layout.
  *
@@ -14,7 +14,7 @@
 
 #include <stdbool.h>
 
-#include "libcommon/limits.h" /* MAX_STANDINGS, MAX_PLAYER_NAME */
+#include "libtetrisutil/limits.h" /* MAX_STANDINGS, MAX_PLAYER_NAME */
 
 /* Playfield dimensions. Classic Tetris guideline.
  * The array is taller than the visible field: the top BOARD_BUFFER_HEIGHT
@@ -166,4 +166,4 @@ typedef struct
     int my_player_id;
 } GameState;
 
-#endif /* LIBCOMMON_GAMESTATE_H */
+#endif /* LIBTETRISUTIL_GAMESTATE_H */

@@ -3,9 +3,9 @@
 
 #include <limits.h>
 
-#include "libcommon/limits.h"
+#include "libtetrisutil/limits.h"
 
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 #include "libtetrisdb/pipe/db.h"
 
 /* Socket receive buffer. */

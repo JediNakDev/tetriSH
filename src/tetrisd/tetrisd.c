@@ -20,9 +20,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 #include "tetrisctl/control_plane.h"
 #include "tetrisd/adminmsg.h"
 #include "tetrisd/logpath.h"

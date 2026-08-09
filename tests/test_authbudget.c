@@ -3,7 +3,7 @@
  *
  * Replaces test_authcount.c, which pinned the same rule but reached it through
  * tetrisu's mock backend. The mock is gone, and the rule did not live in it:
- * libcommon/authbudget.c is where "a response counts if and only if it means
+ * libtetrisutil/authbudget.c is where "a response counts if and only if it means
  * the credentials were wrong" is actually written, and it is pure - no socket,
  * no fd, no clock - so it can be driven directly.
  *
@@ -22,7 +22,7 @@
 #include <stdio.h>
 #include "test_output.h"
 
-#include "libcommon/authbudget.h"
+#include "libtetrisutil/authbudget.h"
 
 static int g_failed;
 static int g_cases_failed;

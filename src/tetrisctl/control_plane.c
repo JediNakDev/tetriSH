@@ -15,8 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "libcommon/limits.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_PLAYER_NAME */
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/limits.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_PLAYER_NAME */
+#include "libtetrisutil/logmsg.h"
 #include "libhtttp/htttp.h"
 #include "tetrisctl/control_plane.h"
 #include "tetrisd/room.h"

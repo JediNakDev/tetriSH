@@ -20,7 +20,7 @@
 
 #include "tetrisu/client.h"
 #include "libhtttp/htttp.h"
-#include "libcommon/authbudget.h"
+#include "libtetrisutil/authbudget.h"
 
 /* The server dispatches on METHOD alone and ignores the path (session.c
  * session_dispatch). htttp still requires a syntactically valid one, so send

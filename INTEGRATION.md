@@ -18,7 +18,7 @@ is one indivisible record and exactly one process does the writing.
 ## Minimum integration
 
 ```c
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
 int main(void) {
     log_open("var/run/tetrislogd.sock");     /* once, at startup */
@@ -32,7 +32,7 @@ int main(void) {
 }
 ```
 
-Link with `-lcommon`. There is nothing else to build: the wire format is a
+Link with `-ltetrisutil`. There is nothing else to build: the wire format is a
 fixed-size struct in the header, so both ends agree at compile time.
 
 ## Reading the socket path from `.tetrishrc`
@@ -43,7 +43,7 @@ If your daemon should honour the configured socket rather than a hardcoded
 path, read it yourself:
 
 ```c
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 
 char sock[PATH_MAX];
 /* .tetrishrc if it says, the fallback if it does not */
@@ -362,7 +362,7 @@ Follow `tetrislogd`'s pattern: prefix your keys and ask for each one by name
 with `rc_get`, `rc_get_int` or `rc_get_bool`. Anything with a
 shape of its own - a level, an enum - you parse yourself, next to the code that
 has to be right about it. Size an ipc buffer `MAX_IPC_PATH`
-(`libcommon/limits.h`) and "too long to bind" is caught for you.
+(`libtetrisutil/limits.h`) and "too long to bind" is caught for you.
 
 ```
 game_db       = on

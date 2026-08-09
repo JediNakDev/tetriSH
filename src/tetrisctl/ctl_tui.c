@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
 #include "libhtttp/htttp.h"
 #include "libtetrisui/tetrisui.h"

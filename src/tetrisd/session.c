@@ -22,11 +22,11 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "libcommon/logmsg.h"
+#include "libtetrisutil/logmsg.h"
 
 #include <openssl/pem.h>
 
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 #include "libhtttp/htttp.h"
 #include "libtetrisauth/tetrisauth.h"
 #include "libtetrisbrain/board.h" /* board_add_garbage */
@@ -596,7 +596,7 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m)
  * because the server initiates it.
  *
  * ASSUMPTION (unconfirmed): the body is the raw GameState bytes. Both ends
- * compile libcommon, so the layout matches on the same arch - confirm the
+ * compile libtetrisutil, so the layout matches on the same arch - confirm the
  * format with the client author before relying on it.
  */
 static void session_push_game(Session *s, session_t *sh)

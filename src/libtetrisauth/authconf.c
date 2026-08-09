@@ -33,8 +33,8 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
-#include "libcommon/logmsg.h"
-#include "libcommon/rc.h"
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/rc.h"
 #include "libtetrisauth/config.h"
 #include "libtetrisdb/socket/conf.h"
 

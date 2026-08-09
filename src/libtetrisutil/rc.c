@@ -1,4 +1,4 @@
-#include "libcommon/rc.h"
+#include "libtetrisutil/rc.h"
 
 #include <ctype.h>
 #include <limits.h>
