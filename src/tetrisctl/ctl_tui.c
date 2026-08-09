@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "libcommon/logmsg.h"
 
 #include "libhtttp/htttp.h"
 #include "libtetrisui/tetrisui.h"
@@ -429,6 +430,7 @@ static long now_ms(void)
 
 static void refresh_all(Console *c)
 {
+    log_send(LOG_DEBUG, "refreshing admin dashboard socket=%s", c->sock);
     int rc = ctl_refresh(c->sock, CTL_TIMEOUT_TUI_MS, &c->snap);
     c->last_err = rc == 0 ? 0 : rc;
 
@@ -446,6 +448,11 @@ static void refresh_all(Console *c)
     if (c->tetrisd_up)
         ctl_probe(DAEMON_TETRISD, c->sock, &c->tetrisd_pid);
     c->logd_up = ctl_probe(DAEMON_TETRISLOGD, c->sock, &c->logd_pid);
+    log_send(LOG_DEBUG,
+             "dashboard refresh status=%d tetrisd_up=%d logd_up=%d backoff_ms=%d",
+             rc, c->tetrisd_up, c->logd_up, c->backoff_ms);
+    (void)log_send(LOG_INFO,
+                   "operation=refresh_all phase=complete status=%d", rc);
 }
 
 /*
@@ -474,6 +481,7 @@ static int move_sel(const Console *c, int sel, int delta)
 
 int ctl_tui_run(const char *sock)
 {
+    log_send(LOG_DEBUG, "opening admin console socket=%s", sock);
     Console c;
     memset(&c, 0, sizeof c);
     c.sock = sock;
@@ -486,6 +494,8 @@ int ctl_tui_run(const char *sock)
                 "tetrisctl: terminal is too small for the console "
                 "(need at least %dx%d)\n",
                 MIN_COLS, MIN_ROWS);
+        (void)log_send(LOG_INFO,
+                       "operation=ctl_tui_run phase=complete status=2");
         return 2;
     }
 
@@ -573,5 +583,7 @@ int ctl_tui_run(const char *sock)
 done:
     windows_free();
     tetrisui_shutdown();
+    (void)log_send(LOG_INFO,
+                   "operation=ctl_tui_run phase=complete status=0");
     return 0;
 }

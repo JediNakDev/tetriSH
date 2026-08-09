@@ -18,6 +18,7 @@
 
 #include "tetrisd/tetrisd.h"   /* MAX_SESSIONS / MAX_ROOMS / MAX_ROOM_MEMBERS */
 #include "tetrisd/room.h"
+#include "libcommon/logmsg.h"
 
 /* Admin-side record of one connected session. */
 typedef struct {
@@ -74,7 +75,8 @@ static unsigned gen_seed(void) {
         g_seeded = true;
     }
     /* rand() yields only 15-31 bits; combine calls for a full 32-bit value. */
-    return ((unsigned)rand() << 17) ^ ((unsigned)rand() << 2) ^ (unsigned)rand();
+    return ((unsigned)rand() << 17) ^ ((unsigned)rand() << 2) ^
+           (unsigned)rand();
 }
 
 /* ---- lookups ------------------------------------------------------------ */
@@ -353,14 +355,15 @@ static void room_check_round_end(Room *r);
 
 /* JOIN(room_id): 0 = create a new room, >0 = join that room (creating it if it
  * does not exist yet). First member of a room becomes its owner. */
-static void handle_join(Client *c, const AdminMsg *msg) {
+static int handle_join(Client *c, const AdminMsg *msg) {
     if (c->state.room_id != ROOM_NONE) {         /* already in a room */
         send_reject(c, REJECT_CONFLICT);
-        return;
+        return REJECT_CONFLICT;
     }
 
     int want = msg->room_id;
     Room *r = (want == 0) ? NULL : room_find(want);
+    bool created = r == NULL;
 
     /*
      * Refuse to join a round already in progress.
@@ -372,17 +375,17 @@ static void handle_join(Client *c, const AdminMsg *msg) {
      */
     if (r && r->phase == SESSION_PLAYING) {
         send_reject(c, REJECT_CONFLICT);
-        return;
+        return REJECT_CONFLICT;
     }
 
     if (!r) r = room_create(want);
     if (!r) {                                    /* room table full */
         send_reject(c, REJECT_FULL);
-        return;
+        return REJECT_FULL;
     }
     if (!room_add_member(r, c->fd)) {             /* room full */
         send_reject(c, REJECT_FULL);
-        return;
+        return REJECT_FULL;
     }
 
     c->state.room_id   = r->id;
@@ -401,6 +404,12 @@ static void handle_join(Client *c, const AdminMsg *msg) {
     /* This client starts the round on zero regardless of what its slot held. */
     c->score = 0;
     c->lines = 0;
+    (void)log_send(
+        LOG_INFO,
+        "operation=handle_join phase=complete room=%d player=%d pid=%ld "
+        "owner=%d members=%d created=%d status=0",
+        r->id, c->state.player_id, (long)c->pid, c->state.is_owner, r->count,
+        created);
 
     /*
      * room_push_sessions covers this client's own ADMIN_SESSION as well as
@@ -411,10 +420,12 @@ static void handle_join(Client *c, const AdminMsg *msg) {
 
     /* And the new arrival needs a row on everyone's scoreboard. */
     room_push_standings(r);
+    return 0;
 }
 
 static void handle_leave(Client *c) {
     int  room_id   = c->state.room_id;
+    int  player_id = c->state.player_id;
     bool was_owner = c->state.is_owner;
     if (room_id == ROOM_NONE) { send_session(c); return; }
 
@@ -430,15 +441,30 @@ static void handle_leave(Client *c) {
      * lobby must not keep showing it. */
     c->state.roster_count = 0;
     send_session(c);                             /* now idle */
+    (void)log_send(LOG_INFO,
+                   "operation=handle_leave phase=complete room=%d player=%d "
+                   "pid=%ld owner=%d status=0",
+                   room_id, player_id, (long)c->pid, was_owner);
 
     if (r) {
         if (r->count == 0) {
             r->id = 0;                           /* free the empty room */
+            (void)log_send(LOG_INFO,
+                           "operation=handle_leave event=room_removed room=%d "
+                           "status=0",
+                           room_id);
         } else {
             if (was_owner)                       /* promote a new owner */
             {
                 Client *o = client_find(r->members[0]);
-                if (o) o->state.is_owner = true;
+                if (o) {
+                    o->state.is_owner = true;
+                    (void)log_send(
+                        LOG_INFO,
+                        "operation=handle_leave event=owner_changed room=%d "
+                        "player=%d status=0",
+                        r->id, o->state.player_id);
+                }
                 /* No send_session(o) here: room_push_sessions below tells the
                  * whole room, and the promotion has to reach everyone anyway -
                  * the owner marker moves on every player's roster, not just
@@ -459,24 +485,28 @@ static void handle_leave(Client *c) {
 
 /* START: owner only. Roll a fresh seed and hand the SAME seed to every member
  * so all boards generate the identical piece stream. */
-static void handle_start(Client *c) {
+static int handle_start(Client *c) {
     if (c->state.room_id == ROOM_NONE) {         /* not in a room */
         send_reject(c, REJECT_CONFLICT);
-        return;
+        return REJECT_CONFLICT;
     }
     if (!c->state.is_owner) {                    /* only the owner may start */
         send_reject(c, REJECT_NOT_OWNER);
-        return;
+        return REJECT_NOT_OWNER;
     }
 
     Room *r = room_find(c->state.room_id);
     if (!r || r->phase == SESSION_PLAYING) {     /* already running */
         send_reject(c, REJECT_CONFLICT);
-        return;
+        return REJECT_CONFLICT;
     }
 
     r->seed  = gen_seed();
     r->phase = SESSION_PLAYING;
+    (void)log_send(LOG_INFO,
+                   "operation=handle_start phase=complete room=%d members=%d "
+                   "seed=%u status=0",
+                   r->id, r->count, r->seed);
 
     for (int i = 0; i < r->count; i++) {         /* admin's own view */
         Client *m = client_find(r->members[i]);
@@ -493,6 +523,7 @@ static void handle_start(Client *c) {
      * false. Without this the previous round's finishers would still show as
      * greyed out for the whole of the new one. */
     room_push_standings(r);
+    return 0;
 }
 
 /* GARBAGE(lines): forward as RECV_GARBAGE to one random other member. */
@@ -573,6 +604,11 @@ static void room_check_round_end(Room *r) {
     res.type   = ADMIN_RESULT;
     res.winner = winner;
     room_broadcast(r, &res);
+    (void)log_send(
+        LOG_INFO,
+        "operation=room_check_round_end event=ended room=%d winner=%d "
+        "score=%d members=%d status=0",
+        r->id, winner, best, r->count);
     /* reset the room so the owner can START another round */
     r->phase = SESSION_WAITING;
     for (int i = 0; i < r->count; i++) {
@@ -585,6 +621,10 @@ static void room_check_round_end(Room *r) {
             m->lines = 0;
         }
     }
+    (void)log_send(LOG_INFO,
+                   "operation=room_check_round_end event=reset room=%d "
+                   "status=0",
+                   r->id);
 
     /* The ranked board every client has been watching all round is now the
      * final table - and it agrees with res.winner above, because both use
@@ -621,6 +661,10 @@ static void handle_gameover(Client *c, const AdminMsg *msg) {
 
     c->state.phase = SESSION_GAME_OVER;
     c->score       = msg->score;          /* remember the reported score */
+    (void)log_send(LOG_INFO,
+                   "operation=handle_gameover phase=complete room=%d "
+                   "player=%d score=%d status=0",
+                   c->state.room_id, c->state.player_id, msg->score);
 
     Room *r = room_find(c->state.room_id);
     room_check_round_end(r);
@@ -635,8 +679,12 @@ static void handle_gameover(Client *c, const AdminMsg *msg) {
 
 void client_add(int fd, pid_t pid) {
     ensure_init();
-    if (client_alloc(fd, pid) != NULL)   /* starts IDLE; the session knows */
+    if (client_alloc(fd, pid) != NULL) { /* starts IDLE; the session knows */
+        log_send(LOG_INFO,
+                 "operation=client_add phase=complete session_pid=%ld status=0",
+                 (long)pid);
         return;
+    }
 
     /*
      * Session table full.
@@ -654,26 +702,43 @@ void client_add(int fd, pid_t pid) {
     m.type   = ADMIN_REJECT;
     m.reason = REJECT_FULL;
     send_msg(fd, &m);
+    log_send(LOG_WARN,
+             "operation=client_add phase=complete session_pid=%ld status=%d",
+             (long)pid, REJECT_FULL);
 }
 
 void client_handle(int fd, const AdminMsg *msg) {
     Client *c = client_find(fd);
-    if (!c) return;
+    if (!c) {
+        (void)log_send(
+            LOG_WARN, "operation=client_handle phase=complete status=404");
+        return;
+    }
 
+    int status = 0;
     switch (msg->type) {
-        case ADMIN_JOIN:     handle_join(c, msg);    break;
+        case ADMIN_JOIN:     status = handle_join(c, msg); break;
         case ADMIN_LEAVE:    handle_leave(c);        break;
-        case ADMIN_START:    handle_start(c);        break;
+        case ADMIN_START:    status = handle_start(c); break;
         case ADMIN_GARBAGE:  handle_garbage(c, msg); break;
         case ADMIN_GAMEOVER: handle_gameover(c, msg); break;
         case ADMIN_SCORE:    handle_score(c, msg);   break;
-        default: break;   /* admin->session types shouldn't arrive here */
+        default: status = 400; break; /* admin->session types shouldn't arrive here */
+    }
+    if (status != 0) {
+        (void)log_send(
+            LOG_WARN, "operation=client_handle phase=complete status=%d",
+            status);
+        return;
     }
 }
 
 void client_close(int fd) {
     Client *c = client_find(fd);
-    if (!c) return;
+    if (!c) {
+        log_send(LOG_WARN, "operation=client_close phase=complete status=404");
+        return;
+    }
 
     int  room_id   = c->state.room_id;
     bool was_owner = c->state.is_owner;
@@ -684,10 +749,22 @@ void client_close(int fd) {
             room_del_member(r, fd);
             if (r->count == 0) {
                 r->id = 0;                       /* free the empty room */
+                (void)log_send(
+                    LOG_INFO,
+                    "operation=client_close event=room_removed room=%d "
+                    "status=0",
+                    room_id);
             } else {
                 if (was_owner) {                 /* promote a new owner */
                     Client *o = client_find(r->members[0]);
-                    if (o) o->state.is_owner = true;
+                    if (o) {
+                        o->state.is_owner = true;
+                        (void)log_send(
+                            LOG_INFO,
+                            "operation=client_close event=owner_changed "
+                            "room=%d player=%d status=0",
+                            r->id, o->state.player_id);
+                    }
                     /* Announced by room_push_sessions below: the owner marker
                      * moves on everyone's roster, not just the new owner's. */
                 }
@@ -705,6 +782,9 @@ void client_close(int fd) {
     }
 
     c->fd = -1;   /* free the slot (admin thread closes the fd) */
+    log_send(LOG_INFO,
+             "operation=client_close phase=complete room_id=%d status=0",
+             room_id);
 }
 
 /* ---- read-only views, for the control plane ----------------------------- */

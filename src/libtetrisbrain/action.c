@@ -59,10 +59,21 @@ bool action_try_rotate(GameState *g, int dir) {
         return false;
 }
 
-bool action_lmove(GameState *g)    { return action_try_move(g, -1, 0); }
-bool action_rmove(GameState *g)    { return action_try_move(g, +1, 0); }
-bool action_rrot(GameState *g)     { return action_try_rotate(g, +1); }
-bool action_lrot(GameState *g)     { return action_try_rotate(g, -1); }
+bool action_lmove(GameState *g) {
+    return action_try_move(g, -1, 0);
+}
+
+bool action_rmove(GameState *g) {
+    return action_try_move(g, +1, 0);
+}
+
+bool action_rrot(GameState *g) {
+    return action_try_rotate(g, +1);
+}
+
+bool action_lrot(GameState *g) {
+    return action_try_rotate(g, -1);
+}
 
 /*
  * Attack earned by clearing `n` rows in one move: a double sends 1 row, a

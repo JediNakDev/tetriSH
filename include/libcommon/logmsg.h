@@ -2,22 +2,24 @@
 #define LIBCOMMON_LOGMSG_H
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <sys/types.h>
 
 #define LOG_MSG_MAX 256
 
 typedef enum {
-    LOG_INFO  = 0,
-    LOG_WARN  = 1,
-    LOG_ERROR = 2,
-    LOG_DEBUG = 3
+  LOG_INFO = 0,
+  LOG_WARN = 1,
+  LOG_ERROR = 2,
+  LOG_DEBUG = 3
 } log_level_t;
 
 typedef struct {
-    pid_t       pid;    /* sender's getpid() */
-    log_level_t level;
-    unsigned long dropped; /* every drop this sender has counted but hasn't yet handed to tetrislogd, piggy backing log */
-    char        msg[LOG_MSG_MAX];
+  pid_t pid; /* sender's getpid() */
+  log_level_t level;
+  unsigned long dropped; /* every drop this sender has counted but hasn't yet
+                            handed to tetrislogd, piggy backing log */
+  char msg[LOG_MSG_MAX];
 } log_msg_t;
 
 /* === Level helpers (no I/O, safe anywhere) === */

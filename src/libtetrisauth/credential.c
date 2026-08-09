@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "libcommon/logmsg.h"
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -73,8 +74,8 @@ int cred_name(const cred_t *c, char *dst, size_t cap) {
 }
 
 int cred_password_ok_for_register(const cred_t *c) {
-  return (c->pass_len >= CRED_PASS_MIN && c->pass_len <= CRED_PASS_MAX) ? 0
-                                                                        : -1;
+  return c->pass_len >= CRED_PASS_MIN && c->pass_len <= CRED_PASS_MAX ? 0
+                                                                      : -1;
 }
 
 static const char HEX[] = "0123456789abcdef";
@@ -112,16 +113,24 @@ static int hex_decode(const char *in, size_t in_len, unsigned char *out,
 
 int cred_hash(const cred_t *c, const char *salt_hex, size_t salt_hex_len,
               int iters, char *out_hex, size_t cap) {
+  log_send(LOG_DEBUG, "deriving credential hash salt_len=%zu iterations=%d",
+           salt_hex_len, iters);
   unsigned char salt[CRED_SALT_BYTES];
   unsigned char digest[CRED_DIGEST_BYTES];
   int rc = -1;
 
-  if (out_hex == NULL || cap < CRED_DIGEST_BYTES * 2 + 1 || iters < 1)
+  if (out_hex == NULL || cap < CRED_DIGEST_BYTES * 2 + 1 || iters < 1) {
+    (void)log_send(LOG_INFO,
+                   "operation=cred_hash phase=complete status=-1");
     return -1;
+  }
 
   int salt_len = hex_decode(salt_hex, salt_hex_len, salt, sizeof salt);
-  if (salt_len <= 0)
+  if (salt_len <= 0) {
+    (void)log_send(LOG_INFO,
+                   "operation=cred_hash phase=complete status=-1");
     return -1;
+  }
 
   /* c->pass is not NUL-terminated and does not need to be: the length is
    * explicit, which is the whole reason the credential path can stay
@@ -139,6 +148,8 @@ done:
    * path. */
   OPENSSL_cleanse(digest, sizeof digest);
   OPENSSL_cleanse(salt, sizeof salt);
+  (void)log_send(LOG_INFO,
+                 "operation=cred_hash phase=complete status=%d", rc);
   return rc;
 }
 

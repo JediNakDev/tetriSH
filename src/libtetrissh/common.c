@@ -7,6 +7,7 @@
  */
 
 #include "common.h"
+#include "libcommon/logmsg.h"
 
 /* ======================================================================
  * Integer <-> byte conversion
@@ -162,6 +163,7 @@ X509 *load_cert_bytes(const unsigned char *data, int len)
 
 int verify_server_cert(X509 *server_cert, const char *ca_cert_path)
 {
+    log_send(LOG_DEBUG, "verifying server certificate ca=%s", ca_cert_path);
     /**
      * Verifies that server_cert was signed by the CA, and checks validity.
      *
@@ -174,7 +176,12 @@ int verify_server_cert(X509 *server_cert, const char *ca_cert_path)
     /* Load CA certificate */
     X509 *ca_cert = load_cert_file(ca_cert_path);
     if (!ca_cert)
+    {
+        (void)log_send(
+            LOG_INFO,
+            "operation=verify_server_cert phase=complete status=0");
         return 0;
+    }
 
     /* Print validity period  */
     BIO *bio_out = BIO_new_fp(stdout, BIO_NOCLOSE);
@@ -223,6 +230,9 @@ int verify_server_cert(X509 *server_cert, const char *ca_cert_path)
 
 cleanup:
     X509_free(ca_cert);
+    (void)log_send(LOG_INFO,
+                   "operation=verify_server_cert phase=complete status=%d",
+                   ret);
     return ret;
 }
 

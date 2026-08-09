@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "libcommon/limits.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_PLAYER_NAME */
+#include "libcommon/logmsg.h"
 #include "libhtttp/htttp.h"
 #include "tetrisctl/control_plane.h"
 #include "tetrisd/room.h"
@@ -150,6 +151,7 @@ static int json_escape(char *out, size_t cap, const char *src)
 static void ctl_reply(int fd, int status, const char *body)
 {
     static _Thread_local uint8_t out[CTL_MAX_FRAME];
+    int final_status = status;
 
     htttp_response_t res;
     memset(&res, 0, sizeof res);
@@ -165,6 +167,7 @@ static void ctl_reply(int fd, int status, const char *body)
 
     uint32_t len = sizeof out;
     int rc = htttp_serialize_response(&res, out, &len);
+    int serialize_status = rc;
 
     /*
      * A response libhtttp will not emit must not become silence.
@@ -179,12 +182,32 @@ static void ctl_reply(int fd, int status, const char *body)
     {
         memset(&res, 0, sizeof res);
         res.status = 500;
+        final_status = 500;
         len = sizeof out;
         rc = htttp_serialize_response(&res, out, &len);
     }
 
     if (rc == HTTTP_OK)
-        (void)ctl_frame_write(fd, out, len);
+    {
+        int write_rc = ctl_frame_write(fd, out, len);
+        if (serialize_status != HTTTP_OK)
+            (void)log_send(
+                LOG_ERROR,
+                "operation=ctl_reply phase=complete status=%d "
+                "serialize_status=%d write_status=%d",
+                final_status, serialize_status, write_rc);
+        else if (write_rc != 0)
+            (void)log_send(
+                LOG_ERROR,
+                "operation=ctl_reply phase=complete status=%d write_status=%d",
+                final_status, write_rc);
+    }
+    else
+    {
+        log_send(LOG_ERROR,
+                 "operation=ctl_reply phase=complete status=%d serialize_status=%d",
+                 final_status, rc);
+    }
 
     close(fd);
 }
@@ -193,6 +216,7 @@ static void ctl_reply(int fd, int status, const char *body)
 
 int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
 {
+    log_send(LOG_DEBUG, "opening control plane socket=%s", path);
     clock_gettime(CLOCK_MONOTONIC, &g_started);
     snprintf(g_sock_path, sizeof g_sock_path, "%s", path);
     g_quit_rd = quit_rd;
@@ -206,6 +230,8 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
     if (strlen(path) >= sizeof addr.sun_path)
     {
         fprintf(stderr, "tetrisd: control socket path too long: %s\n", path);
+        (void)log_send(LOG_ERROR,
+                       "operation=ctl_open phase=complete status=-1");
         return -1;
     }
     snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
@@ -226,6 +252,8 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
         {
             fprintf(stderr, "tetrisd: refusing to replace non-socket %s\n",
                     path);
+            (void)log_send(LOG_ERROR,
+                           "operation=ctl_open phase=complete status=-1");
             return -1;
         }
 
@@ -255,6 +283,8 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
                 fprintf(stderr,
                         "tetrisd: %s is already served by a running tetrisd\n",
                         path);
+                (void)log_send(LOG_ERROR,
+                               "operation=ctl_open phase=complete status=-1");
                 return -1;
             }
         }
@@ -265,6 +295,8 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
     if (fd < 0)
     {
         perror("tetrisd: ctl socket");
+        (void)log_send(LOG_ERROR,
+                       "operation=ctl_open phase=complete status=-1");
         return -1;
     }
 
@@ -283,6 +315,8 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
     {
         perror("tetrisd: ctl bind");
         close(fd);
+        (void)log_send(LOG_ERROR,
+                       "operation=ctl_open phase=complete status=-1");
         return -1;
     }
 
@@ -295,10 +329,14 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
         perror("tetrisd: ctl listen");
         close(fd);
         unlink(path);
+        (void)log_send(LOG_ERROR,
+                       "operation=ctl_open phase=complete status=-1");
         return -1;
     }
 
     g_lfd = fd;
+    (void)log_send(LOG_INFO,
+                   "operation=ctl_open phase=complete status=0");
     return 0;
 }
 
@@ -354,6 +392,8 @@ static void handle_conn(int cfd)
     uint32_t len = 0;
     if (ctl_frame_read(cfd, frame, sizeof frame, &len) != 0)
     {
+        log_send(LOG_WARN,
+                 "operation=handle_conn phase=complete status=400 reason=frame");
         close(cfd); /* truncated, oversized, or just hung up */
         return;
     }
@@ -361,6 +401,9 @@ static void handle_conn(int cfd)
     htttp_request_t req;
     if (htttp_parse_request(frame, len, &req) != HTTTP_OK)
     {
+        (void)log_send(LOG_WARN,
+                       "operation=handle_conn phase=complete status=400 "
+                       "reason=parse");
         ctl_reply(cfd, 400, "{\"error\":\"malformed request\"}");
         return;
     }
@@ -369,9 +412,14 @@ static void handle_conn(int cfd)
     memset(&cr, 0, sizeof cr);
     cr.fd = cfd;
     classify(&req, &cr);
+    log_send(LOG_DEBUG, "control request parsed method=%s path=%s verb=%d",
+             req.method, req.path, cr.verb);
 
     if (cr.verb == CTL_VERB_BAD)
     {
+        (void)log_send(LOG_WARN,
+                       "operation=handle_conn phase=complete status=400 "
+                       "reason=command");
         ctl_reply(cfd, 400, "{\"error\":\"unknown command\"}");
         return;
     }
@@ -383,12 +431,21 @@ static void handle_conn(int cfd)
     if (write(g_notify_wr, &cr, sizeof cr) != (ssize_t)sizeof cr)
     {
         perror("tetrisd: ctl notify");
+        (void)log_send(LOG_ERROR,
+                       "operation=handle_conn phase=complete method=%s "
+                       "status=500 reason=busy",
+                       req.method);
         ctl_reply(cfd, 500, "{\"error\":\"control plane busy\"}");
     }
+    else
+        log_send(LOG_INFO,
+                 "operation=handle_conn phase=complete method=%s status=0",
+                 req.method);
 }
 
 void *ctl_thread(void *arg)
 {
+    log_send(LOG_DEBUG, "control listener thread running socket=%s", g_sock_path);
     (void)arg;
 
     /*
@@ -468,6 +525,9 @@ void *ctl_thread(void *arg)
         ssize_t n = write(g_quit_wr, &b, 1);
         (void)n;
     }
+    (void)log_send(asked_to_stop ? LOG_INFO : LOG_ERROR,
+                   "operation=ctl_thread phase=complete status=%d",
+                   asked_to_stop ? 0 : -1);
     return NULL;
 }
 
@@ -543,6 +603,9 @@ static int build_players(void)
 
 CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
 {
+    log_send(LOG_DEBUG,
+             "dispatching control command verb=%d room=%d player=%d fd=%d",
+             req->verb, req->room, req->player, req->fd);
     /*
      * A control client that stops reading must not wedge the admin thread. The
      * ctl thread already set this on the fd, but the option travels with the
@@ -556,27 +619,51 @@ CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
     case CTL_VERB_STATUS:
         if (build_status() < 0)
         {
+            (void)log_send(
+                LOG_ERROR,
+                "operation=ctl_dispatch phase=complete verb=%d status=500",
+                req->verb);
             ctl_reply(req->fd, 500, NULL);
             break;
         }
+        (void)log_send(
+            LOG_INFO,
+            "operation=ctl_dispatch phase=complete verb=%d status=200",
+            req->verb);
         ctl_reply(req->fd, 200, g_body);
         break;
 
     case CTL_VERB_ROOMS:
         if (build_rooms() < 0)
         {
+            (void)log_send(
+                LOG_ERROR,
+                "operation=ctl_dispatch phase=complete verb=%d status=500",
+                req->verb);
             ctl_reply(req->fd, 500, NULL);
             break;
         }
+        (void)log_send(
+            LOG_INFO,
+            "operation=ctl_dispatch phase=complete verb=%d status=200",
+            req->verb);
         ctl_reply(req->fd, 200, g_body);
         break;
 
     case CTL_VERB_PLAYERS:
         if (build_players() < 0)
         {
+            (void)log_send(
+                LOG_ERROR,
+                "operation=ctl_dispatch phase=complete verb=%d status=500",
+                req->verb);
             ctl_reply(req->fd, 500, NULL);
             break;
         }
+        (void)log_send(
+            LOG_INFO,
+            "operation=ctl_dispatch phase=complete verb=%d status=200",
+            req->verb);
         ctl_reply(req->fd, 200, g_body);
         break;
 
@@ -585,6 +672,11 @@ CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
         int fd = client_fd_by_player(req->room, req->player);
         if (fd < 0)
         {
+            (void)log_send(
+                LOG_WARN,
+                "operation=ctl_dispatch phase=complete verb=%d room=%d "
+                "player=%d status=404",
+                req->verb, req->room, req->player);
             ctl_reply(req->fd, 404, "{\"error\":\"no such player\"}");
             break;
         }
@@ -620,20 +712,37 @@ CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
         (void)adminmsg_write(fd, &m);
 
         *kick_fd = fd;
+        (void)log_send(
+            LOG_INFO,
+            "operation=ctl_dispatch phase=complete verb=%d room=%d player=%d "
+            "status=200",
+            req->verb, req->room, req->player);
         return CTL_AFTER_KICK;
     }
 
     case CTL_VERB_SHUTDOWN:
         /* Reply before anything begins to come down: once teardown starts
          * the client would see an EOF it cannot distinguish from a crash. */
+        (void)log_send(
+            LOG_INFO,
+            "operation=ctl_dispatch phase=complete verb=%d status=200",
+            req->verb);
         ctl_reply(req->fd, 200, "{\"shutdown\":true}");
         return CTL_AFTER_SHUTDOWN;
 
     case CTL_VERB_RELOAD:
+        (void)log_send(
+            LOG_ERROR,
+            "operation=ctl_dispatch phase=complete verb=%d status=501",
+            req->verb);
         ctl_reply(req->fd, 501, "{\"error\":\"reload not implemented\"}");
         break;
 
     default:
+        (void)log_send(
+            LOG_WARN,
+            "operation=ctl_dispatch phase=complete verb=%d status=400",
+            req->verb);
         ctl_reply(req->fd, 400, "{\"error\":\"unknown command\"}");
         break;
     }

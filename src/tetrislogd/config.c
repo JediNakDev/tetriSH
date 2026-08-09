@@ -34,9 +34,9 @@ int config(logd_opts_t *opts) {
   opts->db.queue_cap = (size_t)queue_cap;
 
   char level[16];
-  rc_get("log_level", "debug", level, sizeof level);
+  rc_get("log_level", "info", level, sizeof level);
   if (log_level_parse(level, &opts->min_level) < 0)
-    log_level_parse("debug", &opts->min_level);
+    log_level_parse("info", &opts->min_level);
 
   return 0;
 }

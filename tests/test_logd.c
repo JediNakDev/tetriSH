@@ -25,6 +25,9 @@
 #include <unistd.h>
 
 #include "libcommon/logmsg.h"
+#include "libcommon/rc.h"
+#include "libtetrisbrain/tetrisbrain.h"
+#include "tetrisd/room.h"
 
 #define LOGD_BIN "bin/tetrislogd"
 #define SOCK_PATH "var/run/test_logd.sock"
@@ -96,6 +99,21 @@ static int slurp(const char *path, char *buf, size_t cap) {
   if (n < 0)
     return -1;
   buf[n] = '\0';
+  return 0;
+}
+
+static int record_has(const char *buf, const char *level, const char *message) {
+  const char *line = buf;
+  while (*line != '\0') {
+    const char *end = strchr(line, '\n');
+    size_t len = end ? (size_t)(end - line) : strlen(line);
+    const char *level_at = strstr(line, level);
+    const char *message_at = strstr(line, message);
+    if (level_at && message_at && level_at < line + len &&
+        message_at < line + len)
+      return 1;
+    line = end ? end + 1 : line + len;
+  }
   return 0;
 }
 
@@ -204,9 +222,140 @@ static int send_raw(const void *data, size_t len) {
   return n == (ssize_t)len ? 0 : -1;
 }
 
+static int run_tetrisctl(const char *command) {
+  pid_t pid = fork();
+  if (pid < 0)
+    return -1;
+  if (pid == 0) {
+    setenv("TETRISH_ROOT", g_rc_dir, 1);
+    char *const argv[] = {(char *)"bin/tetrisctl", (char *)"--mock",
+                          (char *)"normal", (char *)command, NULL};
+    execv(argv[0], argv);
+    _exit(127);
+  }
+
+  int status = 0;
+  if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+    return -1;
+  return WEXITSTATUS(status);
+}
+
+static int test_control_boundary_outcomes(void) {
+  pid_t pid = start_logd(NULL);
+  CHECK(pid > 0, "daemon did not start");
+
+  CHECK(run_tetrisctl("status") == 0, "mock status failed");
+  CHECK(run_tetrisctl("reload") == 1, "mock reload was not refused");
+  CHECK(wait_for_count("operation=ctl_request", 2) == 2,
+        "control boundary records not written");
+  CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
+
+  char buf[8192];
+  CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
+  CHECK(record_has(
+            buf, "[INFO ]",
+            "operation=ctl_request phase=complete method=STATUS status=200"),
+        "successful control outcome missing");
+  CHECK(record_has(
+            buf, "[ERROR]",
+            "operation=ctl_request phase=complete method=RELOAD status=501"),
+        "reload outcome missing");
+  CHECK(strstr(buf, "phase=start") == NULL,
+        "routine entry record was written");
+  return 0;
+}
+
+static int test_room_refusal_outcome(void) {
+  pid_t pid = start_logd(NULL);
+  CHECK(pid > 0, "daemon did not start");
+  CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
+
+  int peer[2];
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, peer) == 0,
+        "room socketpair failed");
+  client_add(peer[0], 4242);
+  AdminMsg join = {.type = ADMIN_JOIN, .room_id = 1};
+  client_handle(peer[0], &join);
+  client_handle(peer[0], &join);
+
+  CHECK(wait_for_count("operation=client_handle phase=complete status=409",
+                       1) >= 1,
+        "room refusal record not written");
+  client_close(peer[0]);
+  close(peer[0]);
+  close(peer[1]);
+  log_close();
+  CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
+
+  char buf[8192];
+  CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
+  CHECK(record_has(buf, "[WARN ]",
+                   "operation=client_handle phase=complete status=409"),
+        "room conflict was not WARN");
+  return 0;
+}
+
+static int test_gameplay_debug_filter(void) {
+  pid_t pid = start_logd("log_level = debug\n");
+  CHECK(pid > 0, "daemon did not start");
+  CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
+
+  GameState game;
+  memset(&game, 0, sizeof game);
+  tetrisbrain_init(&game, 7);
+  tetrisbrain_input(&game, MOVE_LEFT);
+  tetrisbrain_input(&game, MOVE_HARD_DROP);
+  tetrisbrain_input(&game, HOLD);
+  tetrisbrain_tick(&game);
+  CHECK(wait_for_count("operation=tetrisbrain_init phase=complete", 1) >= 1,
+        "game initialization record not written");
+  log_close();
+  CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
+
+  char buf[8192];
+  CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
+  CHECK(strstr(buf, "operation=tetrisbrain_init phase=complete") != NULL,
+        "game lifecycle INFO missing");
+  CHECK(strstr(buf, "operation=tetrisbrain_input") == NULL,
+        "game input escaped INFO filter");
+  CHECK(strstr(buf, "operation=tetrisbrain_tick") == NULL,
+        "game tick escaped INFO filter");
+  CHECK(strstr(buf, "hard drop") == NULL,
+        "hard drop wrote an internal game record");
+  CHECK(strstr(buf, "hold requested") == NULL,
+        "hold wrote an internal game record");
+  return 0;
+}
+
+static int test_rc_accessors_are_silent(void) {
+  pid_t pid = start_logd("log_level = debug\n");
+  CHECK(pid > 0, "daemon did not start");
+  CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
+
+  int number;
+  int boolean;
+  CHECK(rc_get_int("missing_test_number", 7, 0, 10, &number) == RC_VALUE_ABSENT,
+        "rc_get_int fallback failed");
+  CHECK(rc_get_bool("missing_test_boolean", 1, &boolean) == RC_VALUE_ABSENT,
+        "rc_get_bool fallback failed");
+  CHECK(log_send(LOG_INFO, "rc accessor sentinel") == 0, "send sentinel");
+  CHECK(wait_for_count("rc accessor sentinel", 1) == 1,
+        "sentinel record not written");
+  log_close();
+  CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
+
+  char buf[8192];
+  CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
+  CHECK(strstr(buf, "operation=rc_get_int") == NULL,
+        "minor rc_get_int wrote a routine record");
+  CHECK(strstr(buf, "operation=rc_get_bool") == NULL,
+        "minor rc_get_bool wrote a routine record");
+  return 0;
+}
+
 /* Records of every level arrive, in order, formatted with the sender's pid. */
 static int test_basic_delivery(void) {
-  pid_t pid = start_logd(NULL);
+  pid_t pid = start_logd("log_level = debug\n");
   CHECK(pid > 0, "daemon did not start");
 
   CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
@@ -379,7 +528,7 @@ static int test_sender_survives_restart(void) {
 /* A burst larger than any plausible receive queue must not block the sender:
  * records may be dropped, but the call always returns. */
 static int test_burst_never_blocks(void) {
-  pid_t pid = start_logd(NULL);
+  pid_t pid = start_logd("log_level = debug\n");
   CHECK(pid > 0, "daemon did not start");
 
   CHECK(log_open(SOCK_PATH) == 0, "log_open failed");
@@ -588,6 +737,10 @@ int main(void) {
 
   printf("tetrislogd end-to-end tests\n");
   run("basic delivery", test_basic_delivery);
+  run("control boundary outcomes", test_control_boundary_outcomes);
+  run("room refusal outcome", test_room_refusal_outcome);
+  run("gameplay debug filter", test_gameplay_debug_filter);
+  run("rc accessors are silent", test_rc_accessors_are_silent);
   run("level filter", test_level_filter);
   run("malformed + log injection", test_malformed_and_injection);
   run("SIGHUP rotation", test_rotation);

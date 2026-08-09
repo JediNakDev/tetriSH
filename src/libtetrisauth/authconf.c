@@ -81,17 +81,25 @@ static const char *take_auth_keys(auth_conf_t *dst) {
 }
 
 int tauth_rc_validate(void) {
+  log_send(LOG_DEBUG, "validating authentication configuration file=%s",
+           RC_PATH);
   auth_conf_t scratch = g_conf;
 
   const char *bad = take_auth_keys(&scratch);
   if (bad != NULL) {
     fprintf(stderr, "tetrisdb: %s: invalid directive '%s'\n", RC_PATH, bad);
+    (void)log_send(LOG_INFO,
+                   "operation=tauth_rc_validate phase=complete status=-1");
     return -1;
   }
+  (void)log_send(LOG_INFO,
+                 "operation=tauth_rc_validate phase=complete status=0");
   return 0;
 }
 
-const auth_conf_t *auth_conf(void) { return &g_conf; }
+const auth_conf_t *auth_conf(void) {
+    return &g_conf;
+}
 
 int auth_conf_load(void) {
   if (g_frozen)
@@ -105,7 +113,7 @@ int auth_conf_load(void) {
    * GUEST is unaffected, which is what makes refusing acceptable (#60). */
   char probe[PATH_MAX];
   if (rc_get("db_ipc", NULL, probe, sizeof probe) == RC_NO_FILE) {
-    log_send(LOG_ERROR,
+    log_send(LOG_DEBUG,
              "auth: %s could not be read; LOGIN and REGISTER will answer 500 "
              "and the attempt counter runs on %d. GUEST is unaffected",
              RC_PATH, g_conf.max_attempts);
@@ -129,7 +137,7 @@ int auth_conf_load(void) {
     bad = "db_ipc";
 
   if (bad != NULL) {
-    log_send(LOG_ERROR,
+    log_send(LOG_DEBUG,
              "auth: %s: unusable value (%s); LOGIN and REGISTER answer "
              "500 until it is corrected. GUEST is unaffected",
              RC_PATH, bad);

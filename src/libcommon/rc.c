@@ -129,7 +129,9 @@ static int lookup(const char *key, char *out, size_t cap) {
 rc_get_status_t rc_get(const char *key, const char *fallback, char *out,
                        size_t cap) {
   if (out == NULL)
+  {
     return RC_OUT_NULL_POINTER;
+  }
 
   int found = lookup(key, out, cap);
 
@@ -140,8 +142,9 @@ rc_get_status_t rc_get(const char *key, const char *fallback, char *out,
 
 rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi,
                            int *out) {
-  if (out == NULL)
+  if (out == NULL) {
     return RC_OUT_NULL_POINTER;
+  }
 
   char value[64];
 
@@ -167,8 +170,9 @@ static const char *const yes[] = {"on", "yes", "true", "1"};
 static const char *const no[] = {"off", "no", "false", "0"};
 
 rc_get_status_t rc_get_bool(const char *key, int fallback, int *out) {
-  if (out == NULL)
+  if (out == NULL) {
     return RC_OUT_NULL_POINTER;
+  }
 
   char value[16];
 

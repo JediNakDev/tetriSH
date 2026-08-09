@@ -186,14 +186,18 @@ tdb_status_t tdb_socket_exec(tdb_socket_t *c, const char *sql, char *body,
     body[0] = '\0';
 
   if (c == NULL)
+  {
     return TDB_IO;
+  }
 
   /* Terminal statuses are sticky: after an abandoned exchange the socket
    * still holds an unread response, so the next statement's reply cannot be
    * told from this one's leftovers. This is also what stops a caller's retry
    * loop from outrunning the deadline. */
   if (c->failed != TDB_OK)
+  {
     return c->failed;
+  }
 
   if (strpbrk(sql, "\n\r") != NULL) {
     fprintf(stderr, "tetrisdb: refusing a statement containing a newline\n");
@@ -203,8 +207,10 @@ tdb_status_t tdb_socket_exec(tdb_socket_t *c, const char *sql, char *body,
   int w = tdb_wire_write(c->wire.fd, sql, strlen(sql), c->deadline);
   if (w == 0)
     w = tdb_wire_write(c->wire.fd, "\n", 1, c->deadline);
-  if (w != 0)
-    return c->failed = (w == TDB_WIRE_LATE) ? TDB_TIMEOUT : TDB_IO;
+  if (w != 0) {
+    c->failed = (w == TDB_WIRE_LATE) ? TDB_TIMEOUT : TDB_IO;
+    return c->failed;
+  }
 
   tdb_status_t st = tdb_wire_response(&c->wire, body, cap, c->deadline);
   if (st == TDB_TIMEOUT || st == TDB_IO)
