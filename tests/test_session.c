@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <openssl/pem.h>
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 #include "libtetrissh/tetrissh.h"
 
 #define CA_PATH "auth/cacsertificate.crt"
@@ -321,6 +322,114 @@ static int test_nospace_recoverable(void)
     return 0;
 }
 
+/*
+ * A byte-identical frame delivered twice must be refused the second time.
+ *
+ * Captured off the wire and re-delivered verbatim, so its HMAC is genuine -
+ * which is why the HMAC cannot catch it and the sequence number must.
+ *
+ * The two session_t are built by hand with a shared key: this exercises the
+ * traffic layer, and a real handshake puts the ends in separate processes.
+ */
+static int test_replay_rejected(void)
+{
+    unsigned char key[32];
+    CHECK(RAND_bytes(key, sizeof key) == 1, "key");
+
+    int cap[2], feed[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, cap) == 0, "capture pair");
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, feed) == 0, "feed pair");
+
+    session_t tx, rx;
+    memset(&tx, 0, sizeof tx);
+    memset(&rx, 0, sizeof rx);
+    tx.established = rx.established = 1;
+    memcpy(tx.key, key, sizeof key);
+    memcpy(rx.key, key, sizeof key);
+    tx.fd = cap[0];  /* tx writes; we read the raw frame off cap[1] */
+    rx.fd = feed[0]; /* rx reads; we choose what lands on feed[1]   */
+
+    CHECK(session_send(&tx, (const uint8_t *)"MOVE LEFT", 9) == SESSION_OK,
+          "send");
+
+    /* Capture the whole wire frame: 4-byte BE length, then that many bytes. */
+    unsigned char hdr[4];
+    CHECK(read(cap[1], hdr, 4) == 4, "capture length prefix");
+    uint32_t n = ((uint32_t)hdr[0] << 24) | ((uint32_t)hdr[1] << 16) |
+                 ((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
+    CHECK(n > 0 && n < 4096, "sane frame length");
+    unsigned char body[4096];
+    CHECK(read(cap[1], body, n) == (ssize_t)n, "capture body");
+
+    uint8_t out[4096];
+    uint32_t out_len = sizeof out;
+
+    /* First delivery: ordinary traffic. */
+    CHECK(write(feed[1], hdr, 4) == 4 && write(feed[1], body, n) == (ssize_t)n,
+          "deliver once");
+    CHECK(session_recv(&rx, out, &out_len) == SESSION_OK, "first delivery ok");
+    CHECK(out_len == 9 && memcmp(out, "MOVE LEFT", 9) == 0, "payload intact");
+    CHECK(rx.recv_dead == 0, "session still alive");
+
+    /* Second delivery: the same bytes again. */
+    out_len = sizeof out;
+    CHECK(write(feed[1], hdr, 4) == 4 && write(feed[1], body, n) == (ssize_t)n,
+          "deliver again");
+    CHECK(session_recv(&rx, out, &out_len) == SESSION_ERR_PROTO,
+          "replay refused");
+    CHECK(rx.recv_dead == 1, "and the session is dead");
+
+    /* Dead means dead: no later frame is accepted either. */
+    out_len = sizeof out;
+    CHECK(session_recv(&rx, out, &out_len) == SESSION_ERR_PROTO,
+          "stays refused");
+
+    close(cap[0]);
+    close(cap[1]);
+    close(feed[0]);
+    close(feed[1]);
+    return 0;
+}
+
+/* Counters advance per direction, so a long exchange keeps working. */
+static int test_sequence_advances(void)
+{
+    unsigned char key[32];
+    CHECK(RAND_bytes(key, sizeof key) == 1, "key");
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+
+    session_t a, b;
+    memset(&a, 0, sizeof a);
+    memset(&b, 0, sizeof b);
+    a.established = b.established = 1;
+    memcpy(a.key, key, sizeof key);
+    memcpy(b.key, key, sizeof key);
+    a.fd = sv[0];
+    b.fd = sv[1];
+
+    for (int i = 0; i < 50; i++)
+    {
+        uint8_t msg[16];
+        snprintf((char *)msg, sizeof msg, "frame-%d", i);
+        CHECK(session_send(&a, msg, (uint32_t)strlen((char *)msg)) ==
+                  SESSION_OK,
+              "send");
+        uint8_t got[64];
+        uint32_t len = sizeof got;
+        CHECK(session_recv(&b, got, &len) == SESSION_OK, "recv");
+        CHECK(len == strlen((char *)msg) && memcmp(got, msg, len) == 0,
+              "payload");
+    }
+    CHECK(a.send_seq == 50 && b.recv_seq == 50, "counters advanced in step");
+    /* The reverse direction has its own counter, untouched by the above. */
+    CHECK(a.recv_seq == 0 && b.send_seq == 0, "directions are independent");
+
+    close(sv[0]);
+    close(sv[1]);
+    return 0;
+}
+
 #define RUN(fn)                                                                \
     do                                                                         \
     {                                                                          \
@@ -357,6 +466,8 @@ int main(void)
     RUN(test_forged_cert);
     RUN(test_oversized_frame);
     RUN(test_nospace_recoverable);
+    RUN(test_replay_rejected);
+    RUN(test_sequence_advances);
 
     test_output_summary(tests_run, tests_failed, 0);
     return tests_failed ? 1 : 0;
