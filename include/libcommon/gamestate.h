@@ -14,20 +14,21 @@
 
 #include <stdbool.h>
 
-#include "libcommon/limits.h"   /* MAX_STANDINGS, MAX_PLAYER_NAME */
+#include "libcommon/limits.h" /* MAX_STANDINGS, MAX_PLAYER_NAME */
 
 /* Playfield dimensions. Classic Tetris guideline.
  * The array is taller than the visible field: the top BOARD_BUFFER_HEIGHT
  * row are a spawn zone where pieces appear before falling into the main
  * field. Rendering of that zone (hidden, dimmed, marked) is the caller's
  * choice; the engine treats all BOARD_HEIGHT rows as playable. */
-#define BOARD_WIDTH          10
-#define BOARD_MAIN_HEIGHT    20   /* main playfield rows */
-#define BOARD_BUFFER_HEIGHT  6    /* spawn rows on top */
+#define BOARD_WIDTH 10
+#define BOARD_MAIN_HEIGHT 20  /* main playfield rows */
+#define BOARD_BUFFER_HEIGHT 6 /* spawn rows on top */
 #define BOARD_HEIGHT (BOARD_MAIN_HEIGHT + BOARD_BUFFER_HEIGHT)
 
 /* The seven one-sided tetrominoes, plus an empty sentinel and garbage. */
-typedef enum {
+typedef enum
+{
     PIECE_NONE = 0,
     PIECE_I,
     PIECE_O,
@@ -49,23 +50,25 @@ typedef enum {
      * collision and line clearing; only the colour differs. */
     PIECE_GARBAGE,
 
-    PIECE_COUNT      /* number of distinct cell values */
+    PIECE_COUNT /* number of distinct cell values */
 } PieceKind;
 
 /* One board cell: PIECE_NONE = empty, else the kind that locked here. */
 typedef int Cell;
 
 /* A live piece: kind, rotation index 0..3, and top-left origin (x,y). */
-typedef struct {
+typedef struct
+{
     PieceKind kind;
-    int   rot;   /* rotation state 0..3 */
-    int   x;     /* column of piece origin (may be negative) */
-    int   y;     /* row of piece origin (may be negative at spawn) */
-    //x and y are coordinate of the top left of the frame of the piece.
+    int rot; /* rotation state 0..3 */
+    int x;   /* column of piece origin (may be negative) */
+    int y;   /* row of piece origin (may be negative at spawn) */
+    // x and y are coordinate of the top left of the frame of the piece.
 } Piece;
 
 /* Player inputs the engine understands. */
-typedef enum {
+typedef enum
+{
     MOVE_NONE = 0,
     MOVE_LEFT,
     MOVE_RIGHT,
@@ -91,35 +94,38 @@ typedef enum {
  * row to a session (highlighting "you", ranking, tie-breaks) must key off the
  * id and never off the text.
  */
-typedef struct {
-    int  player_id;                 /* matches SessionState.player_id     */
-    char name[MAX_PLAYER_NAME];     /* NUL-terminated display name        */
-    int  score;
-    int  lines;                     /* total lines cleared                */
-    bool game_over;                 /* finished; the UI can grey the row  */
+typedef struct
+{
+    int player_id;              /* matches SessionState.player_id     */
+    char name[MAX_PLAYER_NAME]; /* NUL-terminated display name        */
+    int score;
+    int lines;      /* total lines cleared                */
+    bool game_over; /* finished; the UI can grey the row  */
 } PlayerStanding;
 
 /* Full authoritative game state. Passed by pointer to every engine call. */
-typedef struct {
-    Cell   board[BOARD_HEIGHT][BOARD_WIDTH];
-    Piece  active;        /* currently falling piece */
+typedef struct
+{
+    Cell board[BOARD_HEIGHT][BOARD_WIDTH];
+    Piece active; /* currently falling piece */
 
-    PieceKind next[5];       /* next piece to spawn */
+    PieceKind next[5]; /* next piece to spawn */
 
-    PieceKind hold;       /* piece in hold */
-    bool hold_used;   /* true for already used hold. reset when a piece is locked */
+    PieceKind hold; /* piece in hold */
+    bool hold_used; /* true for already used hold. reset when a piece is locked
+                     */
 
     int score;
-    int lines;       /* total lines cleared */
-    int level;       /* drives gravity speed */
+    int lines; /* total lines cleared */
+    int level; /* drives gravity speed */
 
-    int tick_count; /* accumulated ticks toward next gravity step */
-    int tick_trigger;    /* accumulated ticks the piece has rested */
+    int tick_count;   /* accumulated ticks toward next gravity step */
+    int tick_trigger; /* accumulated ticks the piece has rested */
 
     unsigned seed;
     unsigned piece_generated_counter;
 
-    bool   game_over;
+    bool game_over;
 
     /*
      * Garbage rows earned and not yet sent. The engine adds to this on every
@@ -145,7 +151,7 @@ typedef struct {
      * hold more players than fit, and the remaining entries are stale.
      */
     PlayerStanding standings[MAX_STANDINGS];
-    int            standing_count;   /* valid entries in standings[] */
+    int standing_count; /* valid entries in standings[] */
 
     /*
      * Which of those rows is us, by player_id; -1 when not in a room.

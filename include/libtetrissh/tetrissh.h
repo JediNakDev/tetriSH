@@ -11,32 +11,34 @@
 #define SESSION_MAX_FRAME (64 * 1024)
 
 /* Return codes — all functions return SESSION_OK (0) or a negative error */
-typedef enum {
-    SESSION_OK          = 0,
-    SESSION_ERR_IO      = -1,  /* socket read/write failed or peer closed   */
-    SESSION_ERR_AUTH    = -2,  /* cert verification or signature check fail */
-    SESSION_ERR_CRYPTO  = -3,  /* encrypt/decrypt failure (common.c layer)  */
-    SESSION_ERR_TOOBIG  = -4,  /* frame > SESSION_MAX_FRAME. On recv the
-                                  stream is out of sync: the session is
-                                  marked dead and the caller must close the
-                                  fd (app sends 413 first if it can). On
-                                  send nothing was written.                 */
-    SESSION_ERR_PROTO   = -5,  /* malformed handshake message, or traffic
-                                  call before a successful handshake        */
-    SESSION_ERR_NOSPACE = -6,  /* recv: caller buffer too small; that frame
-                                  is discarded, session stays usable        */
+typedef enum
+{
+    SESSION_OK = 0,
+    SESSION_ERR_IO = -1,      /* socket read/write failed or peer closed   */
+    SESSION_ERR_AUTH = -2,    /* cert verification or signature check fail */
+    SESSION_ERR_CRYPTO = -3,  /* encrypt/decrypt failure (common.c layer)  */
+    SESSION_ERR_TOOBIG = -4,  /* frame > SESSION_MAX_FRAME. On recv the
+                                 stream is out of sync: the session is
+                                 marked dead and the caller must close the
+                                 fd (app sends 413 first if it can). On
+                                 send nothing was written.                 */
+    SESSION_ERR_PROTO = -5,   /* malformed handshake message, or traffic
+                                 call before a successful handshake        */
+    SESSION_ERR_NOSPACE = -6, /* recv: caller buffer too small; that frame
+                                 is discarded, session stays usable        */
 } session_err_t;
 
-typedef struct {
-    int      fd;          /* connected TCP socket (owned by caller) */
-    uint8_t  key[32];     /* session key: HMAC-SHA256 key (16) || AES-128 key
-                             (16) — layout fixed by common.c; size checked by
-                             _Static_assert in tetrissh.c */
-    int      established; /* 1 after successful handshake */
-    int      recv_dead;   /* 1 once the RECEIVE stream is out of sync. Send
-                             still works: the desync is in what we are being
-                             fed, not in what we write. That is the window an
-                             app uses to answer 413 before closing. */
+typedef struct
+{
+    int fd;          /* connected TCP socket (owned by caller) */
+    uint8_t key[32]; /* session key: HMAC-SHA256 key (16) || AES-128 key
+                        (16) — layout fixed by common.c; size checked by
+                        _Static_assert in tetrissh.c */
+    int established; /* 1 after successful handshake */
+    int recv_dead;   /* 1 once the RECEIVE stream is out of sync. Send
+                        still works: the desync is in what we are being
+                        fed, not in what we write. That is the window an
+                        app uses to answer 413 before closing. */
 } session_t;
 
 /* The library is silent by default; compile with -DTSSH_DEBUG for handshake

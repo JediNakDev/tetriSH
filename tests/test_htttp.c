@@ -11,12 +11,16 @@
 
 static int tests_run = 0, tests_failed = 0;
 
-#define CHECK(cond, msg) do {                                              \
-    if (!(cond)) {                                                         \
-        fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__, __LINE__);\
-        return -1;                                                         \
-    }                                                                      \
-} while (0)
+#define CHECK(cond, msg)                                                       \
+    do                                                                         \
+    {                                                                          \
+        if (!(cond))                                                           \
+        {                                                                      \
+            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
+                    __LINE__);                                                 \
+            return -1;                                                         \
+        }                                                                      \
+    } while (0)
 
 #define CRLF "\r\n"
 
@@ -44,9 +48,9 @@ static int test_parse_request(void)
     htttp_request_t req;
     CHECK(htttp_parse_request(WIRE("MOVE /room/3/player/2 HTTTP/1.0" CRLF
                                    "Player-Id: 7" CRLF
-                                   "Content-Length: 1" CRLF
-                                   CRLF "1"),
-                              &req) == HTTTP_OK, "parse");
+                                   "Content-Length: 1" CRLF CRLF "1"),
+                              &req) == HTTTP_OK,
+          "parse");
     CHECK(strcmp(req.method, "MOVE") == 0, "method");
     CHECK(strcmp(req.path, "/room/3/player/2") == 0, "path");
     CHECK(req.n_headers == 2, "header count");
@@ -64,14 +68,15 @@ static int test_parse_response(void)
     htttp_response_t res;
     CHECK(htttp_parse_response(WIRE("HTTTP/1.0 200 OK" CRLF
                                     "Content-Type: text/plain" CRLF
-                                    "Content-Length: 2" CRLF
-                                    CRLF "OK"),
-                               &res) == HTTTP_OK, "parse");
+                                    "Content-Length: 2" CRLF CRLF "OK"),
+                               &res) == HTTTP_OK,
+          "parse");
     CHECK(res.status == 200, "status");
     CHECK(res.body_len == 2 && memcmp(res.body, "OK", 2) == 0, "body");
     /* A multi-word reason must not be tokenized. */
     CHECK(htttp_parse_response(WIRE("HTTTP/1.0 404 Not Found" CRLF CRLF),
-                               &res) == HTTTP_OK, "multi-word reason");
+                               &res) == HTTTP_OK,
+          "multi-word reason");
     CHECK(res.status == 404 && res.body_len == 0, "404 no body");
     return 0;
 }
@@ -80,9 +85,10 @@ static int test_parse_empty_value(void)
 {
     /* "Key: " with nothing after the space is a legal empty value. */
     htttp_request_t req;
-    CHECK(htttp_parse_request(WIRE("LEAVE /room HTTTP/1.0" CRLF
-                                   "Player-Id: " CRLF CRLF),
-                              &req) == HTTTP_OK, "parse");
+    CHECK(htttp_parse_request(
+              WIRE("LEAVE /room HTTTP/1.0" CRLF "Player-Id: " CRLF CRLF),
+              &req) == HTTTP_OK,
+          "parse");
     const char *v = htttp_header_get(req.headers, req.n_headers, "Player-Id");
     CHECK(v && v[0] == '\0', "empty value");
     return 0;
@@ -93,25 +99,30 @@ static int test_parse_empty_value(void)
 /* The method/path table from htttp.h. Serialize then parse each one back. */
 static int test_roundtrip_methods(void)
 {
-    static const struct { const char *method, *path; } table[] = {
-        {"JOIN",        "/room/0"},
-        {"LEAVE",       "/room/3"},
-        {"START",       "/room/3"},
-        {"MOVE",        "/room/3/player/2"},
-        {"ROTATE",      "/room/3/player/2"},
-        {"DROP",        "/room/3/player/2"},
-        {"HOLD",        "/room/3/player/2"},
-        {"STATE",       "/room/3"},
+    static const struct
+    {
+        const char *method, *path;
+    } table[] = {
+        {"JOIN", "/room/0"},
+        {"LEAVE", "/room/3"},
+        {"START", "/room/3"},
+        {"MOVE", "/room/3/player/2"},
+        {"ROTATE", "/room/3/player/2"},
+        {"DROP", "/room/3/player/2"},
+        {"HOLD", "/room/3/player/2"},
+        {"STATE", "/room/3"},
         {"UPD_SESSION", "/session/state"},
     };
 
-    for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
+    for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
+    {
         htttp_request_t req;
         memset(&req, 0, sizeof req);
         snprintf(req.method, sizeof req.method, "%s", table[i].method);
         snprintf(req.path, sizeof req.path, "%s", table[i].path);
         CHECK(htttp_header_set(req.headers, &req.n_headers, "Player-Id", "7") ==
-              HTTTP_OK, "header_set");
+                  HTTTP_OK,
+              "header_set");
         req.body = (const uint8_t *)"1";
         req.body_len = 1;
 
@@ -140,7 +151,8 @@ static int test_roundtrip_response(void)
     memset(&res, 0, sizeof res);
     res.status = 200;
     CHECK(htttp_header_set(res.headers, &res.n_headers, "Room-Id", "42") ==
-          HTTTP_OK, "header_set");
+              HTTTP_OK,
+          "header_set");
     res.body = (const uint8_t *)"{\"score\":100}";
     res.body_len = 13;
 
@@ -171,9 +183,11 @@ static int test_generated_headers_replace_stale(void)
     snprintf(req.method, sizeof req.method, "JOIN");
     snprintf(req.path, sizeof req.path, "/room/0");
     CHECK(htttp_header_set(req.headers, &req.n_headers, "Player-Id", "7") ==
-          HTTTP_OK, "set Player-Id");
+              HTTTP_OK,
+          "set Player-Id");
     CHECK(htttp_header_set(req.headers, &req.n_headers, "Content-Length",
-                           "999") == HTTTP_OK, "set stale Content-Length");
+                           "999") == HTTTP_OK,
+          "set stale Content-Length");
     req.body = (const uint8_t *)"0";
     req.body_len = 1;
 
@@ -190,7 +204,8 @@ static int test_generated_headers_replace_stale(void)
     memset(&res, 0, sizeof res);
     res.status = 200;
     CHECK(htttp_header_set(res.headers, &res.n_headers, "Date",
-                           "stale,-01-Jan-1970") == HTTTP_OK, "set stale Date");
+                           "stale,-01-Jan-1970") == HTTTP_OK,
+          "set stale Date");
     n = sizeof out;
     CHECK(htttp_serialize_response(&res, out, &n) == HTTTP_OK, "serialize res");
     CHECK(count_sub(out, n, "stale,-01-Jan-1970") == 0, "stale Date dropped");
@@ -205,9 +220,9 @@ static int test_duplicate_content_length(void)
     htttp_request_t req;
     CHECK(htttp_parse_request(WIRE("MOVE /room/3/player/2 HTTTP/1.0" CRLF
                                    "Content-Length: 1" CRLF
-                                   "Content-Length: 1" CRLF
-                                   CRLF "1"),
-                              &req) == HTTTP_OK, "parse");
+                                   "Content-Length: 1" CRLF CRLF "1"),
+                              &req) == HTTTP_OK,
+          "parse");
     CHECK(req.n_headers == 2, "both kept");
     uint8_t out[512];
     uint32_t n = sizeof out;
@@ -253,7 +268,8 @@ static int test_bodies(void)
     CHECK(htttp_serialize_response(&res, out, &n) == HTTTP_ERR_MALFORMED,
           "response NULL body with length rejected");
 
-    /* A body containing NULs must survive: length is carried, never strlen'd. */
+    /* A body containing NULs must survive: length is carried, never strlen'd.
+     */
     memset(&req, 0, sizeof req);
     snprintf(req.method, sizeof req.method, "STATE");
     snprintf(req.path, sizeof req.path, "/room/3");
@@ -318,7 +334,8 @@ static int test_boundary_header_count(void)
     size_t n = 0;
     char key[16];
 
-    for (size_t i = 0; i < HTTTP_MAX_HEADERS; i++) {
+    for (size_t i = 0; i < HTTTP_MAX_HEADERS; i++)
+    {
         snprintf(key, sizeof key, "K%zu", i);
         CHECK(htttp_header_set(headers, &n, key, "v") == HTTTP_OK,
               "fill to MAX_HEADERS");
@@ -338,13 +355,14 @@ static int test_boundary_parse_header_count(void)
     off += (size_t)snprintf(wire + off, sizeof wire - off,
                             "HOLD /room/3/player/2 HTTTP/1.0" CRLF);
     for (size_t i = 0; i < HTTTP_MAX_HEADERS + 1; i++)
-        off += (size_t)snprintf(wire + off, sizeof wire - off, "K%zu: v" CRLF,
-                                i);
+        off +=
+            (size_t)snprintf(wire + off, sizeof wire - off, "K%zu: v" CRLF, i);
     off += (size_t)snprintf(wire + off, sizeof wire - off, CRLF);
 
     htttp_request_t req;
     CHECK(htttp_parse_request((const uint8_t *)wire, (uint32_t)off, &req) ==
-          HTTTP_ERR_TOOLONG, "MAX_HEADERS+1 on the wire rejected");
+              HTTTP_ERR_TOOLONG,
+          "MAX_HEADERS+1 on the wire rejected");
     return 0;
 }
 
@@ -398,7 +416,12 @@ static int test_boundary_nospace(void)
 
 static int test_malformed_request(void)
 {
-    struct { const uint8_t *buf; uint32_t len; const char *what; } cases[] = {
+    struct
+    {
+        const uint8_t *buf;
+        uint32_t len;
+        const char *what;
+    } cases[] = {
         {WIRE("MOVE /room/3/player/2 HTTTP/1.0"), "no CRLF at all"},
         {WIRE("MOVE /room/3/player/2 HTTTP/1.0\n\n"), "bare LF, not CRLF"},
         {WIRE("MOVE /game/move" CRLF CRLF), "no version field"},
@@ -418,10 +441,12 @@ static int test_malformed_request(void)
          "headers never terminated"},
     };
 
-    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+    {
         htttp_request_t req;
         int rc = htttp_parse_request(cases[i].buf, cases[i].len, &req);
-        if (rc == HTTTP_OK) {
+        if (rc == HTTTP_OK)
+        {
             fprintf(stderr, "    FAIL: accepted malformed: %s (%s:%d)\n",
                     cases[i].what, __FILE__, __LINE__);
             return -1;
@@ -432,7 +457,12 @@ static int test_malformed_request(void)
 
 static int test_malformed_response(void)
 {
-    struct { const uint8_t *buf; uint32_t len; const char *what; } cases[] = {
+    struct
+    {
+        const uint8_t *buf;
+        uint32_t len;
+        const char *what;
+    } cases[] = {
         {WIRE("HTTTP/1.0 200 OK"), "no CRLF"},
         {WIRE("HTTTP/1.0 200 OK\n\n"), "bare LF"},
         {WIRE("HTTP/1.0 200 OK" CRLF CRLF), "wrong version"},
@@ -445,10 +475,12 @@ static int test_malformed_response(void)
         {WIRE("HTTTP/1.0_200 OK" CRLF CRLF), "no space after version"},
     };
 
-    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+    {
         htttp_response_t res;
         int rc = htttp_parse_response(cases[i].buf, cases[i].len, &res);
-        if (rc == HTTTP_OK) {
+        if (rc == HTTTP_OK)
+        {
             fprintf(stderr, "    FAIL: accepted malformed: %s (%s:%d)\n",
                     cases[i].what, __FILE__, __LINE__);
             return -1;
@@ -463,47 +495,57 @@ static int test_length(void)
 {
     htttp_request_t req;
 
-    /* Declared longer than what arrived: the over-read this check exists for. */
-    CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF
-                                   "Content-Length: 5" CRLF CRLF "ab"),
-                              &req) == HTTTP_ERR_LENGTH, "declared too long");
+    /* Declared longer than what arrived: the over-read this check exists for.
+     */
+    CHECK(htttp_parse_request(
+              WIRE("MOVE /x HTTTP/1.0" CRLF "Content-Length: 5" CRLF CRLF "ab"),
+              &req) == HTTTP_ERR_LENGTH,
+          "declared too long");
 
     /* Declared shorter: trailing bytes would be silently dropped. */
     CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF
                                    "Content-Length: 1" CRLF CRLF "abc"),
-                              &req) == HTTTP_ERR_LENGTH, "declared too short");
+                              &req) == HTTTP_ERR_LENGTH,
+          "declared too short");
 
-    /* Absent Content-Length means no body, so trailing bytes are unaccounted. */
+    /* Absent Content-Length means no body, so trailing bytes are unaccounted.
+     */
     CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF CRLF "extra"),
                               &req) == HTTTP_ERR_LENGTH,
           "trailing bytes with no Content-Length");
 
-    CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF
-                                   "Content-Length: abc" CRLF CRLF),
-                              &req) != HTTTP_OK, "non-numeric length");
+    CHECK(htttp_parse_request(
+              WIRE("MOVE /x HTTTP/1.0" CRLF "Content-Length: abc" CRLF CRLF),
+              &req) != HTTTP_OK,
+          "non-numeric length");
 
     /* Empty value must not read as zero. */
-    CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF
-                                   "Content-Length: " CRLF CRLF),
-                              &req) != HTTTP_OK, "empty length");
+    CHECK(htttp_parse_request(
+              WIRE("MOVE /x HTTTP/1.0" CRLF "Content-Length: " CRLF CRLF),
+              &req) != HTTTP_OK,
+          "empty length");
 
     /* Overflows uint32_t. Rejected, never wrapped. */
     CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF
                                    "Content-Length: 99999999999999" CRLF CRLF),
-                              &req) != HTTTP_OK, "overflowing length");
+                              &req) != HTTTP_OK,
+          "overflowing length");
 
     /* No sign, no whitespace, no hex — parse_uint takes digits only. */
-    CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF
-                                   "Content-Length: -1" CRLF CRLF),
-                              &req) != HTTTP_OK, "signed length");
-    CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF
-                                   "Content-Length: 0x10" CRLF CRLF),
-                              &req) != HTTTP_OK, "hex length");
+    CHECK(htttp_parse_request(
+              WIRE("MOVE /x HTTTP/1.0" CRLF "Content-Length: -1" CRLF CRLF),
+              &req) != HTTTP_OK,
+          "signed length");
+    CHECK(htttp_parse_request(
+              WIRE("MOVE /x HTTTP/1.0" CRLF "Content-Length: 0x10" CRLF CRLF),
+              &req) != HTTTP_OK,
+          "hex length");
 
     /* Content-Length: 0 with no body is consistent and must be accepted. */
-    CHECK(htttp_parse_request(WIRE("MOVE /x HTTTP/1.0" CRLF
-                                   "Content-Length: 0" CRLF CRLF),
-                              &req) == HTTTP_OK, "zero length accepted");
+    CHECK(htttp_parse_request(
+              WIRE("MOVE /x HTTTP/1.0" CRLF "Content-Length: 0" CRLF CRLF),
+              &req) == HTTTP_OK,
+          "zero length accepted");
     CHECK(req.body == NULL && req.body_len == 0, "zero length gives no body");
     return 0;
 }
@@ -578,9 +620,11 @@ static int test_injection_header_set(void)
     CHECK(htttp_header_set(headers, &n, "Bad Key", "v") == HTTTP_ERR_MALFORMED,
           "space in key");
     CHECK(htttp_header_set(headers, &n, "Bad\r\nKey", "v") ==
-          HTTTP_ERR_MALFORMED, "CRLF in key");
+              HTTTP_ERR_MALFORMED,
+          "CRLF in key");
     CHECK(htttp_header_set(headers, &n, "X", "a\r\nInjected: 1") ==
-          HTTTP_ERR_MALFORMED, "CRLF in value");
+              HTTTP_ERR_MALFORMED,
+          "CRLF in value");
     CHECK(htttp_header_set(headers, &n, "", "v") == HTTTP_ERR_MALFORMED,
           "empty key");
     CHECK(htttp_header_set(headers, &n, "X\x7f", "v") == HTTTP_ERR_MALFORMED,
@@ -590,8 +634,8 @@ static int test_injection_header_set(void)
     CHECK(n == 0, "nothing stored");
 
     /* A space in a value is legal — only keys are space-free. */
-    CHECK(htttp_header_set(headers, &n, "Reason-Note", "not found") ==
-          HTTTP_OK, "space in value allowed");
+    CHECK(htttp_header_set(headers, &n, "Reason-Note", "not found") == HTTTP_OK,
+          "space in value allowed");
     return 0;
 }
 
@@ -663,8 +707,8 @@ static int test_injection_serialize(void)
 
 static int test_reason_phrases(void)
 {
-    static const int known[] = {200, 201, 400, 401, 403, 404, 409, 413, 429,
-                                500};
+    static const int known[] = {200, 201, 400, 401, 403,
+                                404, 409, 413, 429, 500};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
         CHECK(htttp_reason(known[i]) != NULL, "known status has a phrase");
     /* NULL is load-bearing: serialize_response uses it as the guard, so a
@@ -682,7 +726,8 @@ static int test_status_asymmetry(void)
 {
     htttp_response_t res;
     CHECK(htttp_parse_response(WIRE("HTTTP/1.0 418 Teapot" CRLF CRLF), &res) ==
-          HTTTP_OK, "off-list status parses");
+              HTTTP_OK,
+          "off-list status parses");
     CHECK(res.status == 418, "status stored");
 
     uint8_t out[256];
@@ -706,7 +751,8 @@ static int test_header_get(void)
     /* D4: duplicates are kept, and lookup returns the first. */
     const char *v = htttp_header_get(headers, n, "Player-Id");
     CHECK(v && strcmp(v, "7") == 0, "first duplicate wins");
-    CHECK(htttp_header_get(headers, n, "PLAYER-ID") != NULL, "case-insensitive");
+    CHECK(htttp_header_get(headers, n, "PLAYER-ID") != NULL,
+          "case-insensitive");
     CHECK(htttp_header_get(headers, n, "Absent") == NULL, "absent key");
     /* Prefixes must not match either direction. */
     CHECK(htttp_header_get(headers, n, "Player") == NULL, "prefix no match");
@@ -718,13 +764,20 @@ static int test_header_get(void)
     return 0;
 }
 
-#define RUN(fn) do {                                     \
-    tests_run++;                                         \
-    printf("%-38s ", #fn);                               \
-    fflush(stdout);                                      \
-    if (fn() == 0) printf("PASS\n");                     \
-    else { printf("FAIL\n"); tests_failed++; }           \
-} while (0)
+#define RUN(fn)                                                                \
+    do                                                                         \
+    {                                                                          \
+        tests_run++;                                                           \
+        printf("%-38s ", #fn);                                                 \
+        fflush(stdout);                                                        \
+        if (fn() == 0)                                                         \
+            printf("PASS\n");                                                  \
+        else                                                                   \
+        {                                                                      \
+            printf("FAIL\n");                                                  \
+            tests_failed++;                                                    \
+        }                                                                      \
+    } while (0)
 
 int main(void)
 {

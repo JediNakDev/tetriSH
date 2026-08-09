@@ -227,13 +227,16 @@ static int test_garbage_lifts_the_stack(void)
 {
     GameState g;
     blank(&g, 1);
-    g.board[BOARD_HEIGHT - 1][0] = PIECE_S;      /* marker on the floor */
+    g.board[BOARD_HEIGHT - 1][0] = PIECE_S; /* marker on the floor */
 
-    CHECK(board_add_garbage(&g, 2) == true, "two rows must fit on an empty board");
-    CHECK(g.board[BOARD_HEIGHT - 3][0] == PIECE_S, "the stack must rise by two");
+    CHECK(board_add_garbage(&g, 2) == true,
+          "two rows must fit on an empty board");
+    CHECK(g.board[BOARD_HEIGHT - 3][0] == PIECE_S,
+          "the stack must rise by two");
 
     for (int r = BOARD_HEIGHT - 2; r < BOARD_HEIGHT; r++)
-        for (int c = 0; c < BOARD_WIDTH; c++) {
+        for (int c = 0; c < BOARD_WIDTH; c++)
+        {
             Cell want = (c == GARBAGE_HOLE_COL) ? PIECE_NONE : PIECE_GARBAGE;
             CHECK(g.board[r][c] == want, "garbage row has the wrong shape");
         }
@@ -252,7 +255,8 @@ static int test_garbage_shares_one_hole(void)
 
     for (int r = BOARD_HEIGHT - 3; r < BOARD_HEIGHT; r++)
         g.board[r][GARBAGE_HOLE_COL] = PIECE_T;
-    CHECK(board_clear_lines(&g) == 3, "filling one column must clear the batch");
+    CHECK(board_clear_lines(&g) == 3,
+          "filling one column must clear the batch");
     return 0;
 }
 
@@ -260,7 +264,7 @@ static int test_garbage_can_top_out(void)
 {
     GameState g;
     blank(&g, 1);
-    g.board[0][4] = PIECE_Z;                     /* a cell in the very top row */
+    g.board[0][4] = PIECE_Z; /* a cell in the very top row */
 
     CHECK(board_add_garbage(&g, 1) == false,
           "pushing a locked cell past row 0 must report a top out");
@@ -302,7 +306,8 @@ static int test_garbage_zero_is_a_noop(void)
     CHECK(board_add_garbage(&g, 0) == true, "zero rows must succeed");
     CHECK(memcmp(&g, &before, sizeof g) == 0, "zero rows must change nothing");
     CHECK(board_add_garbage(&g, -2) == true, "negative rows must succeed");
-    CHECK(memcmp(&g, &before, sizeof g) == 0, "negative rows must change nothing");
+    CHECK(memcmp(&g, &before, sizeof g) == 0,
+          "negative rows must change nothing");
     return 0;
 }
 
@@ -320,8 +325,10 @@ static int test_garbage_lifts_the_falling_piece(void)
     int landed = g.active.y;
 
     CHECK(board_add_garbage(&g, 2) == true, "two rows must fit");
-    CHECK(g.active.y == landed - 2, "the falling piece must ride up with the stack");
-    CHECK(!board_collides(&g, g.active), "the falling piece must not be buried");
+    CHECK(g.active.y == landed - 2,
+          "the falling piece must ride up with the stack");
+    CHECK(!board_collides(&g, g.active),
+          "the falling piece must not be buried");
     return 0;
 }
 
@@ -398,9 +405,11 @@ int main(void)
     run("garbage lifts the stack", test_garbage_lifts_the_stack);
     run("garbage shares one hole", test_garbage_shares_one_hole);
     run("garbage can top the board out", test_garbage_can_top_out);
-    run("garbage kills by blocking spawn", test_garbage_kills_by_blocking_spawn);
+    run("garbage kills by blocking spawn",
+        test_garbage_kills_by_blocking_spawn);
     run("zero or negative garbage is a no-op", test_garbage_zero_is_a_noop);
-    run("garbage lifts the falling piece", test_garbage_lifts_the_falling_piece);
+    run("garbage lifts the falling piece",
+        test_garbage_lifts_the_falling_piece);
     run("a single earns no garbage", test_single_earns_no_garbage);
     run("a double earns one garbage row", test_double_earns_one_garbage_row);
 

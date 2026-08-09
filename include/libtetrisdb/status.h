@@ -22,7 +22,8 @@
  * returns the same value without touching the socket, and the only thing left
  * to do is tdb_socket_close().
  */
-typedef enum {
+typedef enum
+{
     TDB_OK = 0,  /**< <<END ok>>: the statement succeeded. */
     TDB_RETRY,   /**< <<END retry>>: deadlock victim, resubmit it. */
     TDB_ERROR,   /**< <<END error>>: the statement is wrong; do not retry. */

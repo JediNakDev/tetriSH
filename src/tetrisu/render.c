@@ -47,7 +47,7 @@ enum
     CP_PALE_Z,
     CP_PALE_J,
     CP_PALE_L,
-    CP_GARBAGE   /* must stay after the pale block: see CP_PALE_OFFSET */
+    CP_GARBAGE /* must stay after the pale block: see CP_PALE_OFFSET */
 };
 
 /* Distance from a solid pair to its pale twin, so one lookup serves both. */
@@ -74,8 +74,8 @@ enum
 /*
  * Set up the colour pairs once (start_color must run after initscr).
  *
- * tetrisui_init() already does this for the real client; it is repeated here so the
- * standalone harnesses (tests/test_render_*.c, test_gameui.c), which call
+ * tetrisui_init() already does this for the real client; it is repeated here so
+ * the standalone harnesses (tests/test_render_*.c, test_gameui.c), which call
  * initscr() themselves and never touch libtetrisui, still get a palette.
  *
  * use_default_colors() has to be re-asserted after start_color(), because
@@ -383,14 +383,18 @@ void render_game(const GameState *g)
 
         /* Your own row stands out; a finished player is dimmed rather than
          * dropped, because their final score is what the rest are chasing. */
-        if (mine)          attron(A_BOLD);
-        if (st->game_over) attron(A_DIM);
+        if (mine)
+            attron(A_BOLD);
+        if (st->game_over)
+            attron(A_DIM);
 
-        mvprintw(oy + 4 + i, sx, "%-2d %-8.8s %5d %3d",
-                 st->player_id, st->name, st->score, st->lines);
+        mvprintw(oy + 4 + i, sx, "%-2d %-8.8s %5d %3d", st->player_id, st->name,
+                 st->score, st->lines);
 
-        if (st->game_over) attroff(A_DIM);
-        if (mine)          attroff(A_BOLD);
+        if (st->game_over)
+            attroff(A_DIM);
+        if (mine)
+            attroff(A_BOLD);
     }
 
     if (g->game_over)

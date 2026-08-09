@@ -10,10 +10,11 @@
  * (ADR 0003). Every server-side binary therefore has to answer the same
  * question before it can log: where is the socket tetrislogd bound?
  *
- * Answering it three times in three mains is how two of them end up disagreeing,
- * so it is answered once, here, exactly as tetrisctl/control_plane.h answers it
- * for ctl_ipc. Include this and call log_open_configured() - one call, at the
- * top of main, and the process is a sender.
+ * Answering it three times in three mains is how two of them end up
+ * disagreeing, so it is answered once, here, exactly as
+ * tetrisctl/control_plane.h answers it for ctl_ipc. Include this and call
+ * log_open_configured() - one call, at the top of main, and the process is a
+ * sender.
  *
  * Used by tetrisd and tetrisctl. bin/session wants it too: it is exec'd, so it
  * inherits no sender and its libtetrisauth records go nowhere until it makes
@@ -30,14 +31,16 @@
 
 #define LOG_SOCK_DEFAULT "var/run/tetrislogd.sock"
 
-static inline void log_socket_path(char *out, size_t out_len) {
-  (void)rc_get("log_ipc", LOG_SOCK_DEFAULT, out, out_len);
+static inline void log_socket_path(char *out, size_t out_len)
+{
+    (void)rc_get("log_ipc", LOG_SOCK_DEFAULT, out, out_len);
 }
 
-static inline int log_open_configured(void) {
-  char sock[PATH_MAX];
-  log_socket_path(sock, sizeof sock);
-  return log_open(sock);
+static inline int log_open_configured(void)
+{
+    char sock[PATH_MAX];
+    log_socket_path(sock, sizeof sock);
+    return log_open(sock);
 }
 
 #endif /* TETRISD_LOGPATH_H */

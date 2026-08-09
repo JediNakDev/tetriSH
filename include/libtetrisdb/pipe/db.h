@@ -41,11 +41,12 @@ typedef struct tdb tdb_t;
 
 /** How to reach SimpleDB. Fixed buffers so an rc overlay can rewrite a field
  * in place, matching logd_opts_t. */
-typedef struct {
-    char   dir[PATH_MAX];  /**< Directory holding catalog.txt and *.dat. */
-    char   jar[PATH_MAX];  /**< simpledb.jar for the classpath. */
-    char   java[PATH_MAX]; /**< java binary, resolved through PATH. */
-    size_t queue_cap;      /**< Pending statements before dropping; 0 = default. */
+typedef struct
+{
+    char dir[PATH_MAX];  /**< Directory holding catalog.txt and *.dat. */
+    char jar[PATH_MAX];  /**< simpledb.jar for the classpath. */
+    char java[PATH_MAX]; /**< java binary, resolved through PATH. */
+    size_t queue_cap; /**< Pending statements before dropping; 0 = default. */
 } tdb_opts_t;
 
 /**

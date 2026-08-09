@@ -22,41 +22,65 @@
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libcommon/gamestate.h"
 
-static long now_ms(void) {
+static long now_ms(void)
+{
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 
-int main(void) {
+int main(void)
+{
     initscr();
     noecho();
     cbreak();
     keypad(stdscr, TRUE);
     curs_set(0);
-    timeout(10);                 /* getch() waits up to 10ms, then returns ERR */
+    timeout(10); /* getch() waits up to 10ms, then returns ERR */
 
     GameState g;
     tetrisbrain_init(&g, (unsigned)time(NULL));
 
     long last_tick = now_ms();
-    for (;;) {
+    for (;;)
+    {
         int c = getch();
-        if (c == 'q') break;
-        switch (c) {
-            case 'a': case KEY_LEFT:  tetrisbrain_input(&g, MOVE_LEFT);      break;
-            case 'd': case KEY_RIGHT: tetrisbrain_input(&g, MOVE_RIGHT);     break;
-            case 'z':                 tetrisbrain_input(&g, MOVE_ROT_LEFT);  break;
-            case KEY_UP:              tetrisbrain_input(&g, MOVE_ROT_RIGHT); break;
-            case 's': case KEY_DOWN:  tetrisbrain_input(&g, MOVE_SOFT_DROP); break;
-            case ' ':                 tetrisbrain_input(&g, MOVE_HARD_DROP); break;
-            case 'c':                 tetrisbrain_input(&g, HOLD);           break;
-            default: break;
+        if (c == 'q')
+            break;
+        switch (c)
+        {
+        case 'a':
+        case KEY_LEFT:
+            tetrisbrain_input(&g, MOVE_LEFT);
+            break;
+        case 'd':
+        case KEY_RIGHT:
+            tetrisbrain_input(&g, MOVE_RIGHT);
+            break;
+        case 'z':
+            tetrisbrain_input(&g, MOVE_ROT_LEFT);
+            break;
+        case KEY_UP:
+            tetrisbrain_input(&g, MOVE_ROT_RIGHT);
+            break;
+        case 's':
+        case KEY_DOWN:
+            tetrisbrain_input(&g, MOVE_SOFT_DROP);
+            break;
+        case ' ':
+            tetrisbrain_input(&g, MOVE_HARD_DROP);
+            break;
+        case 'c':
+            tetrisbrain_input(&g, HOLD);
+            break;
+        default:
+            break;
         }
 
         /* gravity: one brain tick per ~50ms (20 ticks/sec) */
         long t = now_ms();
-        if (t - last_tick >= 50) {
+        if (t - last_tick >= 50)
+        {
             tetrisbrain_tick(&g);
             last_tick = t;
         }

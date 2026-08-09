@@ -17,11 +17,12 @@
 #define SHELL_DELIMS " \t\r\n"
 
 /** What the shell should do next with the line it just read or ran. */
-typedef enum {
-  SHELL_EOF = -2,         /**< stdin is exhausted; stop reading. */
-  SHELL_INVALID_CMD = -1, /**< Not a builtin; hand the line to execvp(). */
-  SHELL_EXIT = 0,         /**< The `exit` builtin ran; leave the REPL. */
-  SHELL_SUCCESS = 1       /**< Handled; carry on with the next line. */
+typedef enum
+{
+    SHELL_EOF = -2,         /**< stdin is exhausted; stop reading. */
+    SHELL_INVALID_CMD = -1, /**< Not a builtin; hand the line to execvp(). */
+    SHELL_EXIT = 0,         /**< The `exit` builtin ran; leave the REPL. */
+    SHELL_SUCCESS = 1       /**< Handled; carry on with the next line. */
 } shell_status_t;
 
 void type_prompt();

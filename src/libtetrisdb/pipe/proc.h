@@ -21,10 +21,11 @@
 #include <sys/types.h>
 
 /** One PipeRunner child and the two pipes to it. */
-typedef struct {
-    pid_t      pid;   /**< Child, or -1 when not running. */
-    int        in_fd; /**< Statements are written here, to the child's stdin. */
-    tdb_wire_t out;   /**< Responses are read here, from the child's stdout. */
+typedef struct
+{
+    pid_t pid;      /**< Child, or -1 when not running. */
+    int in_fd;      /**< Statements are written here, to the child's stdin. */
+    tdb_wire_t out; /**< Responses are read here, from the child's stdout. */
 } tdb_proc_t;
 
 /*

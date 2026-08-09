@@ -11,7 +11,7 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
-#include <sys/types.h>            /* pid_t */
+#include <sys/types.h> /* pid_t */
 #include "tetrisd/adminmsg.h"
 
 /* A newly forked session, announced by the listener. */
@@ -48,22 +48,24 @@ int client_take_wedged(void);
  */
 
 /* One room, as an administrator sees it. */
-typedef struct {
+typedef struct
+{
     int id;
-    int phase;         /* SessionPhase: WAITING or PLAYING */
+    int phase; /* SessionPhase: WAITING or PLAYING */
     int members;
-    int owner_player;  /* player_id of the owner, -1 if none */
+    int owner_player; /* player_id of the owner, -1 if none */
 } RoomInfo;
 
 /* One connected session, as an administrator sees it. */
-typedef struct {
-    int   room;        /* ROOM_NONE when not in a room */
-    int   player;      /* player_id, unique only within the room */
+typedef struct
+{
+    int room;   /* ROOM_NONE when not in a room */
+    int player; /* player_id, unique only within the room */
     pid_t pid;
-    int   is_owner;
-    int   score;
-    int   lines;
-    char  name[MAX_PLAYER_NAME];
+    int is_owner;
+    int score;
+    int lines;
+    char name[MAX_PLAYER_NAME];
 } PlayerInfo;
 
 /* How many session slots / rooms are currently in use. */

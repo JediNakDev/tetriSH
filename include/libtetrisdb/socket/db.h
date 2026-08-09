@@ -53,9 +53,10 @@ typedef struct tdb_socket tdb_socket_t;
 
 /** How to reach the runner. Fixed buffer so an rc overlay can rewrite the path
  * in place, matching tdb_opts_t. */
-typedef struct {
+typedef struct
+{
     char sock[PATH_MAX]; /**< SocketRunner's unix socket; the db_ipc rc key. */
-    int  timeout_ms;     /**< Whole-exchange deadline; 0 means the default. */
+    int timeout_ms;      /**< Whole-exchange deadline; 0 means the default. */
 } tdb_socket_opts_t;
 
 /**

@@ -41,8 +41,8 @@ typedef enum
 /*
  * Connect + handshake, with a real progress panel. host/port are seeded from
  * the command line and editable. On SESSION_ERR_AUTH the message distinguishes
- * a rejected certificate from an unreachable server - the reason libtetrisui gained
- * tetrisui_progress_step().
+ * a rejected certificate from an unreachable server - the reason libtetrisui
+ * gained tetrisui_progress_step().
  */
 ScreenResult screen_connect(Client *c, const char *host, int port,
                             const char *ca_path);

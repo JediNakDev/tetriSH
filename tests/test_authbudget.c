@@ -13,10 +13,10 @@
  * what both columns now call.
  *
  * Not covered here, and deliberately: the client's *reaction* to a hangup
- * arriving behind a counted 401 (net.c:418-429 turning auth_budget_hangup_is_cap
- * into c->reconnect_ok). That spans the poll path, so it needs a live server -
- * tests/test_client.c is where it belongs. The bit this file checks is the one
- * that decision reads.
+ * arriving behind a counted 401 (net.c:418-429 turning
+ * auth_budget_hangup_is_cap into c->reconnect_ok). That spans the poll path, so
+ * it needs a live server - tests/test_client.c is where it belongs. The bit
+ * this file checks is the one that decision reads.
  */
 
 #include <stdio.h>
@@ -27,7 +27,8 @@ static int g_failed;
 
 static void check(int cond, const char *what)
 {
-    if (!cond) {
+    if (!cond)
+    {
         printf("    FAIL %s\n", what);
         g_failed++;
     }
@@ -45,7 +46,8 @@ static void check(int cond, const char *what)
  */
 static void test_which_statuses_count(void)
 {
-    static const struct {
+    static const struct
+    {
         int status;
         auth_verdict_t verdict;
         int counted;
@@ -56,11 +58,12 @@ static void test_which_statuses_count(void)
         {409, AUTH_VERDICT_REFUSED, 0, "409 duplicate does not count"},
         {400, AUTH_VERDICT_REFUSED, 0, "400 bad request does not count"},
         {500, AUTH_VERDICT_REFUSED, 0, "500 unreachable does not count"},
-        {200, AUTH_VERDICT_OK,      0, "200 success does not count"},
+        {200, AUTH_VERDICT_OK, 0, "200 success does not count"},
     };
 
     printf("  which statuses count\n");
-    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+    {
         auth_budget_t b;
         auth_budget_reset(&b);
 
@@ -76,7 +79,8 @@ static void test_the_whole_2xx_range_is_success(void)
     printf("  any 2xx is success\n");
 
     static const int ok[] = {200, 201, 204, 299};
-    for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++) {
+    for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++)
+    {
         auth_budget_t b;
         auth_budget_reset(&b);
         check(auth_budget_reply(&b, ok[i]) == AUTH_VERDICT_OK, "2xx is OK");
@@ -143,7 +147,8 @@ static void test_the_reconnect_bit_is_one_shot(void)
     auth_budget_reset(&b);
     auth_budget_reply(&b, 401);
     auth_budget_reply(&b, 404);
-    check(!auth_budget_hangup_is_cap(&b), "a later reply clears a stale arming");
+    check(!auth_budget_hangup_is_cap(&b),
+          "a later reply clears a stale arming");
 
     auth_budget_reset(&b);
     auth_budget_reply(&b, 401);
@@ -185,7 +190,8 @@ static void test_the_count_is_cumulative(void)
     check(auth_budget_failures(&b) == 3, "an uncounted one does not");
 
     auth_budget_reset(&b);
-    check(auth_budget_failures(&b) == 0, "reset clears it (the connection edge)");
+    check(auth_budget_failures(&b) == 0,
+          "reset clears it (the connection edge)");
     check(!b.armed, "and disarms it");
 }
 
