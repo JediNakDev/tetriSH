@@ -457,6 +457,8 @@ static void session_push_session(Session *s, session_t *sh)
  * returned silently, which is why a refused JOIN looked exactly like a
  * successful one.
  */
+/* Send one bare response. Named for its usual job, but 201 goes out here too:
+ * it is the one status that answers rather than refuses. */
 static void session_push_reject(session_t *sh, int status)
 {
     htttp_response_t res;
@@ -465,8 +467,17 @@ static void session_push_reject(session_t *sh, int status)
 
     uint8_t out[SESSION_MAX_FRAME];
     uint32_t out_len = sizeof out;
-    if (htttp_serialize_response(&res, out, &out_len) == HTTTP_OK)
-        session_send(sh, out, out_len);
+    int rc = htttp_serialize_response(&res, out, &out_len);
+    if (rc == HTTTP_OK)
+        rc = session_send(sh, out, out_len);
+
+    /* Responses are one of the five categories the brief requires logged, and
+     * this is the only place one is sent. */
+    (void)log_send(rc != 0        ? LOG_ERROR
+                   : status >= 400 ? LOG_WARN
+                                   : LOG_INFO,
+                   "operation=push_response phase=complete status=%d rc=%d",
+                   status, rc);
 }
 
 /* Defined below; the standings handler needs it to refresh a client whose own
@@ -479,6 +490,12 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m)
     switch (m->type)
     {
     case ADMIN_SESSION:
+        /* The one success the server answers. A JOIN that CREATED a room is
+         * reported as 201; a JOIN that joined an existing one needs no reply,
+         * because the session push below already says where we landed. Sent
+         * before that push so the answer precedes the state it describes. */
+        if (m->created)
+            session_push_reject(sh, 201);
         s->session = m->session; /* new phase / room / owner */
         /* Keep the board's copy in step: this is the only place our
          * player_id is ever assigned or cleared, and the renderer reads it

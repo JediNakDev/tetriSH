@@ -341,6 +341,20 @@ static ClientEvent net_service(Client *c)
     htttp_response_t res;
     if (htttp_parse_response(c->rxbuf, len, &res) == HTTTP_OK)
     {
+        /*
+         * A 2xx answers a command rather than refusing it.
+         *
+         * Every other response here is a refusal, and the auth path folds one
+         * into the attempt budget - so a success arriving as a response has to
+         * be separated out, or a 201 would read as a rejection and, mid-auth,
+         * would be counted as a failed login. The only 2xx the server sends
+         * unsolicited is the 201 for a room-creating JOIN, whose real payload
+         * is the UPD_SESSION right behind it; there is nothing to do but not
+         * mistake it for a refusal.
+         */
+        if (res.status >= 200 && res.status < 300 && c->auth_pending == AUTH_NONE)
+            return CLI_EV_NONE;
+
         c->last_reject = res.status;
         /* An auth reply is folded by client_service(), not here (#62) - this
          * function's job stops at "here is the status that arrived". */

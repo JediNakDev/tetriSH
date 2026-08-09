@@ -94,6 +94,34 @@ static int test_parse_empty_value(void)
     return 0;
 }
 
+/* A colon inside a header VALUE is data, not a separator: the split is at the
+ * FIRST colon, so everything after ": " survives verbatim. Named Q&A case, and
+ * the one that a naive strchr-and-split-every-colon parser gets wrong. */
+static int test_colon_in_header_value(void)
+{
+    htttp_request_t req;
+    CHECK(htttp_parse_request(WIRE("JOIN /room/0 HTTTP/1.0" CRLF
+                                   "Host: tetrish.local:5555" CRLF
+                                   "Player-Id: a:b:c" CRLF CRLF),
+                              &req) == HTTTP_OK,
+          "parse");
+    const char *host = htttp_header_get(req.headers, req.n_headers, "Host");
+    CHECK(host && strcmp(host, "tetrish.local:5555") == 0, "host value intact");
+    const char *v = htttp_header_get(req.headers, req.n_headers, "Player-Id");
+    CHECK(v && strcmp(v, "a:b:c") == 0, "every later colon kept");
+    CHECK(req.n_headers == 2, "two headers, not four");
+
+    /* And it survives a round trip, so serialize does not re-split it. */
+    uint8_t out[512];
+    uint32_t n = sizeof out;
+    CHECK(htttp_serialize_request(&req, out, &n) == HTTTP_OK, "serialize");
+    htttp_request_t back;
+    CHECK(htttp_parse_request(out, n, &back) == HTTTP_OK, "reparse");
+    const char *v2 = htttp_header_get(back.headers, back.n_headers, "Player-Id");
+    CHECK(v2 && strcmp(v2, "a:b:c") == 0, "value survives round trip");
+    return 0;
+}
+
 /* --- Round-trip ----------------------------------------------------------- */
 
 /* The method/path table from htttp.h. Serialize then parse each one back. */
@@ -785,6 +813,7 @@ int main(void)
     RUN(test_parse_request);
     RUN(test_parse_response);
     RUN(test_parse_empty_value);
+    RUN(test_colon_in_header_value);
     RUN(test_roundtrip_methods);
     RUN(test_roundtrip_response);
     RUN(test_generated_headers_replace_stale);

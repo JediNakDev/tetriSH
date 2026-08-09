@@ -28,6 +28,7 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
+#include <stdbool.h>
 #include <errno.h>
 #include <unistd.h>
 
@@ -88,6 +89,12 @@ typedef struct
     int winner;           /* ADMIN_RESULT: winning player_id     */
     int reason;           /* ADMIN_REJECT: one of REJECT_* above  */
     SessionState session; /* ADMIN_SESSION                       */
+    /* ADMIN_SESSION: this message is the answer to a JOIN that CREATED the
+     * room, rather than joining an existing one. Only the admin thread can
+     * tell the two apart - the session forwards a JOIN and is done with it -
+     * so the distinction has to travel back, and it is what makes 201
+     * reachable instead of 200. False on every other ADMIN_SESSION. */
+    bool created;
 
     /*
      * ADMIN_STANDINGS payload. This is what makes an AdminMsg large - the

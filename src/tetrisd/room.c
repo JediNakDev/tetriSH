@@ -227,12 +227,23 @@ static void send_msg(int fd, const AdminMsg *m)
 }
 
 /* Push a session its current SessionState (phase / room / owner). */
+static void send_session_ex(const Client *c, bool created);
+
 static void send_session(const Client *c)
+{
+    send_session_ex(c, false);
+}
+
+/* As send_session, but marks the message as answering a room-creating JOIN.
+ * Only the creator's own copy carries the flag; the other members' pushes
+ * describe the same room but answer nothing. */
+static void send_session_ex(const Client *c, bool created)
 {
     AdminMsg m;
     memset(&m, 0, sizeof m);
     m.type = ADMIN_SESSION;
     m.session = c->state;
+    m.created = created;
     send_msg(c->fd, &m);
 }
 
@@ -278,7 +289,10 @@ static void room_broadcast(const Room *r, const AdminMsg *m)
  * id from the same fields, so the lobby and the scoreboard cannot disagree
  * about who is present or what they are called.
  */
-static void room_push_sessions(Room *r)
+/* creator_fd is the member whose JOIN created this room, or -1. Its own push
+ * is the answer to that JOIN and carries created=true; everyone else's is an
+ * unsolicited roster update. */
+static void room_push_sessions_ex(Room *r, int creator_fd)
 {
     if (!r || r->id == 0 || r->count == 0)
         return;
@@ -323,8 +337,13 @@ static void room_push_sessions(Room *r)
             continue;
         memcpy(c->state.roster, roster, (size_t)n * sizeof roster[0]);
         c->state.roster_count = n;
-        send_session(c);
+        send_session_ex(c, c->fd == creator_fd);
     }
+}
+
+static void room_push_sessions(Room *r)
+{
+    room_push_sessions_ex(r, -1);
 }
 
 /*
@@ -480,7 +499,7 @@ static int handle_join(Client *c, const AdminMsg *msg)
      * everyone else's, so there is no separate send_session(c) here - it would
      * just send the same client a second, roster-less copy first.
      */
-    room_push_sessions(r);
+    room_push_sessions_ex(r, created ? c->fd : -1);
 
     /* And the new arrival needs a row on everyone's scoreboard. */
     room_push_standings(r);
