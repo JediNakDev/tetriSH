@@ -1,7 +1,8 @@
+#include "libcommon/rc.h"
 #include "../system_program.h"
 
-#define PID_DIR "var/run"
-#define ERR_DIR "var/log"
+#define DEFAULT_PID_DIR "var/run"
+#define DEFAULT_ERR_DIR "var/log"
 
 static int already_running(const char *pidfile)
 {
@@ -113,12 +114,14 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    /* Name the pidfile and error log after the program: "bin/tetrislogd"
-       becomes var/run/tetrislogd.pid and var/log/tetrislogd.err. */
+    char pid_dir[PATH_MAX], err_dir[PATH_MAX];
+    (void)rc_get("dspawn_pid_dir", DEFAULT_PID_DIR, pid_dir, sizeof pid_dir);
+    (void)rc_get("dspawn_err_dir", DEFAULT_ERR_DIR, err_dir, sizeof err_dir);
+
     slash = strrchr(argv[1], '/');
     name = slash != NULL ? slash + 1 : argv[1];
-    snprintf(pidfile, sizeof(pidfile), "%s/%s.pid", PID_DIR, name);
-    snprintf(errfile, sizeof(errfile), "%s/%s.err", ERR_DIR, name);
+    snprintf(pidfile, sizeof(pidfile), "%s/%s.pid", pid_dir, name);
+    snprintf(errfile, sizeof(errfile), "%s/%s.err", err_dir, name);
 
     if (already_running(pidfile))
     {

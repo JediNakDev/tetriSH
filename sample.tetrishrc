@@ -1,28 +1,28 @@
 PATH = PATH_TO_THIS_PROGRAM/bin:/usr/bin:/bin
 
-# the game endpoint (read by bin/tetrisd, bin/session and bin/tetrisu).
-# Paths are relative to the project root; an absolute one is honoured as
-# written. tetrisu's optional [port] argument overrides listen_port, nothing
-# overrides the key material.
 listen_port = 5555
 
 cert_path   = auth/server_signed.crt
 key_path    = auth/private_key.pem
 ca_path     = auth/cacsertificate.crt
 
-# log configuration (read by bin/tetrislogd, log_send/log_open)
+dspawn_pid_dir = var/run
+dspawn_err_dir = var/log
+
+ctl_ipc = var/run/tetrisd.ctl
+
 log_path  = var/log/tetrisd.log
 log_ipc   = var/run/tetrislogd.sock
 log_level = info
 log_send_attempts = 2
 log_summary_secs = 30
 
-# control plane (read by bin/tetrisd and bin/tetrisctl)
-# Relative paths use the working directory preserved by dspawn2.
-ctl_ipc = var/run/tetrisd.ctl
+log_db       = on
+log_db_dir   = var/db_log
+log_db_jar   = db/dist/simpledb.jar
+log_db_java  = java
+log_db_queue = 256
 
-# the shared SimpleDB runner (validated by tetrisdb start; db_ipc and
-# db_timeout are also read by bin/session on the login path)
 db_dir      = var/db
 db_ipc      = var/run/tetrisdb.sock
 db_sessions = 16
@@ -30,19 +30,8 @@ db_jar      = db/dist/simpledb.jar
 db_java     = java
 db_timeout  = 2000
 
-# authentication (read by bin/session inside tauth_login)
-# auth_pbkdf2_iters points DOWNWARD: it exists so the count can be raised
-# without invalidating rows written at the old one, and lowering it weakens
-# every account registered afterwards.
 auth_max_attempts = 5
 auth_token_ttl    = 604800
 auth_pbkdf2_iters = 600000
-
-# SimpleDB mirroring (read by bin/tetrislogd)
-log_db       = on
-log_db_dir   = var/db_log
-log_db_jar   = db/dist/simpledb.jar
-log_db_java  = java
-log_db_queue = 256
 
 clear
