@@ -272,7 +272,8 @@ static const struct
 /* Ids out of a path of the given shape; false if it is not that shape (404).
  * %n is checked against the full length because sscanf stops happily at the
  * end of its format - otherwise /room/1/player/2/../../etc routes as room 1. */
-static bool path_ids(const char *path, RouteShape shape, int *room, int *player)
+static bool path_ids(const char *path, RouteShape shape, int *room,
+                     int *player_id)
 {
     int n = 0;
     size_t len = strlen(path);
@@ -281,10 +282,10 @@ static bool path_ids(const char *path, RouteShape shape, int *room, int *player)
     {
         if (sscanf(path, "/room/%d%n", room, &n) != 1 || (size_t)n != len)
             return false;
-        *player = -1;
+        *player_id = -1;
         return true;
     }
-    if (sscanf(path, "/room/%d/player/%d%n", room, player, &n) != 2 ||
+    if (sscanf(path, "/room/%d/player/%d%n", room, player_id, &n) != 2 ||
         (size_t)n != len)
         return false;
     return true;
@@ -318,8 +319,30 @@ static void session_dispatch(Session *s, session_t *sh,
             break;
         }
 
-        int room = 0, player = -1;
-        if (!path_ids(req->path, ROUTES[i].shape, &room, &player))
+        /* Player-Id is required on every authenticated request, and every row
+         * here is one: the auth methods are answered by tauth_offer above.
+         * Absent means the request cannot say who it is - 401.
+         *
+         * Only presence is checked before a room exists, because the server
+         * has not named this client yet; room.c hands ids out in join order.
+         * Once it has, the value must match, for the same reason the path
+         * must - it is a claim about identity. */
+        const char *player_id =
+            htttp_header_get(req->headers, req->n_headers, "Player-Id");
+        if (player_id == NULL)
+        {
+            status = 401;
+            break;
+        }
+        if (s->session.room_id != ROOM_NONE &&
+            atoi(player_id) != s->session.player_id)
+        {
+            status = 403;
+            break;
+        }
+
+        int room = 0, player_id_in_path = -1;
+        if (!path_ids(req->path, ROUTES[i].shape, &room, &player_id_in_path))
         {
             status = 404; /* right method, path is not the shape it must be */
             break;
@@ -328,9 +351,10 @@ static void session_dispatch(Session *s, session_t *sh,
         /* The path is an identity claim, so it is checked, not trusted: MOVE
          * /room/5/player/9 on player 3's socket would otherwise move someone
          * else's piece. JOIN is exempt - see route_join. */
-        if (ROUTES[i].owns_room && (room != s->session.room_id ||
-                                    (ROUTES[i].shape == PATH_ROOM_PLAYER &&
-                                     player != s->session.player_id)))
+        if (ROUTES[i].owns_room &&
+            (room != s->session.room_id ||
+             (ROUTES[i].shape == PATH_ROOM_PLAYER &&
+              player_id_in_path != s->session.player_id)))
         {
             status = 403;
             break;
@@ -433,6 +457,8 @@ static void session_push_session(Session *s, session_t *sh)
  * returned silently, which is why a refused JOIN looked exactly like a
  * successful one.
  */
+/* Send one bare response. Named for its usual job, but 201 goes out here too:
+ * it is the one status that answers rather than refuses. */
 static void session_push_reject(session_t *sh, int status)
 {
     htttp_response_t res;
@@ -441,8 +467,17 @@ static void session_push_reject(session_t *sh, int status)
 
     uint8_t out[SESSION_MAX_FRAME];
     uint32_t out_len = sizeof out;
-    if (htttp_serialize_response(&res, out, &out_len) == HTTTP_OK)
-        session_send(sh, out, out_len);
+    int rc = htttp_serialize_response(&res, out, &out_len);
+    if (rc == HTTTP_OK)
+        rc = session_send(sh, out, out_len);
+
+    /* Responses are one of the five categories the brief requires logged, and
+     * this is the only place one is sent. */
+    (void)log_send(rc != 0        ? LOG_ERROR
+                   : status >= 400 ? LOG_WARN
+                                   : LOG_INFO,
+                   "operation=push_response phase=complete status=%d rc=%d",
+                   status, rc);
 }
 
 /* Defined below; the standings handler needs it to refresh a client whose own
@@ -455,6 +490,12 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m)
     switch (m->type)
     {
     case ADMIN_SESSION:
+        /* The one success the server answers. A JOIN that CREATED a room is
+         * reported as 201; a JOIN that joined an existing one needs no reply,
+         * because the session push below already says where we landed. Sent
+         * before that push so the answer precedes the state it describes. */
+        if (m->created)
+            session_push_reject(sh, 201);
         s->session = m->session; /* new phase / room / owner */
         /* Keep the board's copy in step: this is the only place our
          * player_id is ever assigned or cleared, and the renderer reads it
