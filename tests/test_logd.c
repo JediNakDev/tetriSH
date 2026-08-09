@@ -26,6 +26,8 @@
 
 #include "libcommon/logmsg.h"
 #include "libcommon/rc.h"
+#include "libhtttp/htttp.h"
+#include "tetrisctl/control_plane.h"
 #include "libtetrisbrain/tetrisbrain.h"
 #include "tetrisd/room.h"
 
@@ -222,17 +224,103 @@ static int send_raw(const void *data, size_t len) {
   return n == (ssize_t)len ? 0 : -1;
 }
 
-static int run_tetrisctl(const char *command) {
+#define CTL_SOCK_PATH "var/run/test_logd_ctl.sock"
+
+/*
+ * A control plane just real enough for tetrisctl to talk to.
+ *
+ * The point of the test below is the LOGGING boundary - that a control
+ * request's outcome reaches tetrislogd, once, with the right level - not the
+ * daemon behind it. So the daemon is a socket in this file rather than a
+ * scenario switch inside bin/tetrisctl: the fake stays in the test, and the
+ * shipped binary has exactly one code path.
+ *
+ * Serves one connection and exits. STATUS answers 200 with a body shaped like
+ * control_plane.c's, RELOAD answers 501, so the test still gets one INFO
+ * outcome and one ERROR outcome out of a real parse/serialise round trip.
+ */
+static int serve_one_ctl_request(int lfd) {
+  int cfd = accept(lfd, NULL, NULL);
+  if (cfd < 0)
+    return -1;
+
+  static uint8_t frame[CTL_MAX_FRAME];
+  uint32_t len = 0;
+  if (ctl_frame_read(cfd, frame, sizeof(frame), &len) != 0) {
+    close(cfd);
+    return -1;
+  }
+
+  htttp_request_t req;
+  if (htttp_parse_request(frame, len, &req) != HTTTP_OK) {
+    close(cfd);
+    return -1;
+  }
+
+  htttp_response_t res;
+  memset(&res, 0, sizeof(res));
+  const char *body = NULL;
+  if (strcmp(req.method, "RELOAD") == 0) {
+    res.status = 501;
+  } else {
+    res.status = 200;
+    body = "{\"uptime\":252,\"sessions\":3,\"rooms\":1}";
+  }
+  if (body != NULL) {
+    res.body = (const uint8_t *)body;
+    res.body_len = (uint32_t)strlen(body);
+  }
+
+  uint32_t out_len = sizeof(frame);
+  int rc = -1;
+  if (htttp_serialize_response(&res, frame, &out_len) == HTTTP_OK)
+    rc = ctl_frame_write(cfd, frame, out_len);
+  close(cfd);
+  return rc;
+}
+
+/* Bind the stub's socket before forking tetrisctl, so the connect below cannot
+ * race the listener into existence. Returns the listening fd, or -1. */
+static int ctl_stub_listen(void) {
+  unlink(CTL_SOCK_PATH);
+
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0)
+    return -1;
+
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", CTL_SOCK_PATH);
+
+  if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+      listen(fd, 1) != 0) {
+    close(fd);
+    unlink(CTL_SOCK_PATH);
+    return -1;
+  }
+  return fd;
+}
+
+/*
+ * Run one tetrisctl command against the stub and return its exit code.
+ *
+ * The stub is served from this process while the child runs, rather than from
+ * a second fork: one connection, one reply, and the waitpid below is then the
+ * only synchronisation the test needs.
+ */
+static int run_tetrisctl(int lfd, const char *command) {
   pid_t pid = fork();
   if (pid < 0)
     return -1;
   if (pid == 0) {
     setenv("TETRISH_ROOT", g_rc_dir, 1);
-    char *const argv[] = {(char *)"bin/tetrisctl", (char *)"--mock",
-                          (char *)"normal", (char *)command, NULL};
+    char *const argv[] = {(char *)"bin/tetrisctl", (char *)command, NULL};
     execv(argv[0], argv);
     _exit(127);
   }
+
+  serve_one_ctl_request(lfd);
 
   int status = 0;
   if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
@@ -241,11 +329,19 @@ static int run_tetrisctl(const char *command) {
 }
 
 static int test_control_boundary_outcomes(void) {
-  pid_t pid = start_logd(NULL);
+  /* tetrisctl resolves ctl_ipc from the same rc as the daemon, so pointing it
+   * at the stub is one extra directive rather than a command-line flag. */
+  pid_t pid = start_logd("ctl_ipc = " CTL_SOCK_PATH "\n");
   CHECK(pid > 0, "daemon did not start");
 
-  CHECK(run_tetrisctl("status") == 0, "mock status failed");
-  CHECK(run_tetrisctl("reload") == 1, "mock reload was not refused");
+  int lfd = ctl_stub_listen();
+  CHECK(lfd >= 0, "control stub did not bind");
+
+  CHECK(run_tetrisctl(lfd, "status") == 0, "status failed");
+  CHECK(run_tetrisctl(lfd, "reload") == 1, "reload was not refused");
+  close(lfd);
+  unlink(CTL_SOCK_PATH);
+
   CHECK(wait_for_count("operation=ctl_request", 2) == 2,
         "control boundary records not written");
   CHECK(stop_logd(pid) == 0, "daemon exited non-zero");

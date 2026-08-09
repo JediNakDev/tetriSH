@@ -6,8 +6,8 @@
  * @brief Everything tetrisu knows, and the only way it talks to a server.
  *
  * The screens render from a Client and call the functions below; they never
- * touch a socket, a frame buffer or libhtttp. That split is what lets the same
- * screens run against the real server or against the mock backend in mock.c.
+ * touch a socket, a frame buffer or libhtttp. That split is what keeps the
+ * wire format in net.c and out of every screen.
  *
  * WHAT THE SERVER TELLS US:
  *   UPD_GAME     - the board, every 50 ms while the room is PLAYING
@@ -71,22 +71,20 @@ typedef enum
     CLI_EV_REJECT,     /* the server refused a command; see last_reject     */
     CLI_EV_DISCONNECT, /* transport is dead; the caller must stop           */
     CLI_EV_AUTH_OK,    /* LOGIN/REGISTER/GUEST succeeded (2xx); see auth_reply */
-    /* A backend answered an in-flight auth request, but has not yet decided
-     * success/failure or counted it. Both net_service() and mock_service()
-     * may return this; client_service() folds it into CLI_EV_AUTH_OK or
-     * CLI_EV_REJECT via fold_auth_reply() before returning, so it NEVER
-     * escapes client_service() and no caller of client_service() ever sees
-     * it (#62) - it exists so the counting/2xx-split logic runs once, shared
-     * by both backends, rather than once per backend. */
+    /* net_service() answered an in-flight auth request but has not yet
+     * decided success/failure or counted it. client_service() folds this into
+     * CLI_EV_AUTH_OK or CLI_EV_REJECT via fold_auth_reply() before returning,
+     * so it NEVER escapes client_service() and no caller ever sees it. It
+     * exists to keep the counting/2xx-split logic in one place, off the
+     * receive path. */
     CLI_EV_AUTH_REPLY,
 } ClientEvent;
 
 typedef struct
 {
     /* --- transport --- */
-    int fd;       /* connected socket, or -1 in mock mode          */
-    session_t sh; /* libtetrissh session (valid when !mock)        */
-    bool mock;    /* selects the backend; see mock.c               */
+    int fd;       /* connected socket, or -1 when disconnected     */
+    session_t sh; /* libtetrissh session (valid while fd >= 0)     */
 
     /* --- what we believe --- */
     ClientPhase phase;
@@ -176,13 +174,10 @@ typedef struct
  * certificate from a peer that hung up. */
 int client_connect(Client *c, const char *ip, int port, const char *ca_path);
 
-/* The mock backend is declared in mock.h, not here: client.h is the interface
- * the screens code against, and it has no business naming a test double. */
-
 void client_disconnect(Client *c);
 
-/* The fd to hand to poll(). -1 in mock mode, which poll() ignores - so one
- * event loop drives both backends with no branch on c->mock. */
+/* The fd to hand to poll(). -1 when there is no connection, which poll()
+ * ignores. */
 int client_fd(const Client *c);
 
 /* --- commands (client -> server) ---------------------------------------- */
@@ -201,10 +196,10 @@ int client_hold(Client *c);
 /*
  * The three libtetrisauth methods (#55, #50). Body is "username\npassword"
  * for LOGIN/REGISTER, empty for GUEST. Sets auth_pending so client_service()
- * can fold the reply; returns 0 if the frame was sent (or, in mock mode,
- * accepted), -1 if it could not be. The reply itself arrives later as
- * CLI_EV_AUTH_OK or CLI_EV_REJECT from client_service() - poll for it, never
- * block on it (#62): in mock mode there is no fd to block on at all.
+ * can fold the reply; returns 0 if the frame was sent, -1 if it could not be.
+ * The reply itself arrives later as CLI_EV_AUTH_OK or CLI_EV_REJECT from
+ * client_service() - poll for it, never block on it, or a server that never
+ * answers hangs the screen.
  */
 int client_login(Client *c, const char *username, const char *password);
 int client_register(Client *c, const char *username, const char *password);
@@ -214,8 +209,7 @@ int client_guest(Client *c);
 
 /*
  * Read and fold in exactly one frame. Call only when poll() reports the fd
- * readable (in mock mode, call on the tick - it synthesises frames).
- * Never blocks longer than one frame.
+ * readable. Never blocks longer than one frame.
  */
 ClientEvent client_service(Client *c);
 

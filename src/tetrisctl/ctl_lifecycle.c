@@ -132,22 +132,6 @@ bool ctl_probe(Daemon d, const char *sock, pid_t *pid_out)
 {
     log_send(LOG_DEBUG, "probing daemon=%s socket=%s", ctl_daemon_name(d),
              sock != NULL ? sock : "configured");
-    if (ctl_mock_get() != CTL_MOCK_OFF)
-    {
-        if (ctl_mock_get() != CTL_MOCK_NORMAL) {
-            (void)log_send(LOG_INFO,
-                           "operation=ctl_probe phase=complete daemon=%s "
-                           "status=0",
-                           ctl_daemon_name(d));
-            return false;
-        }
-        if (pid_out != NULL)
-            *pid_out = d == DAEMON_TETRISD ? 8800 : 8801;
-        (void)log_send(LOG_INFO,
-                       "operation=ctl_probe phase=complete daemon=%s status=1",
-                       ctl_daemon_name(d));
-        return true;
-    }
 
     if (d == DAEMON_TETRISD)
     {
@@ -281,28 +265,6 @@ int ctl_start(Daemon d, const char *sock, CtlStepFn step, void *ctx, char *err,
                        "operation=ctl_start phase=complete daemon=%s status=%d",
                        ctl_daemon_name(d), CTL_START_ALREADY);
         return CTL_START_ALREADY;
-    }
-
-    /* Never fork a real daemon from a mock run. */
-    if (ctl_mock_get() != CTL_MOCK_OFF)
-    {
-        if (step)
-            step(0, 1, ctx);
-        nap_ms(300);
-        int ok = ctl_mock_get() != CTL_MOCK_SPAWNFAIL;
-        if (step)
-            step(1, ok, ctx);
-        if (!ok)
-            snprintf(err, err_cap,
-                     "%s did not become reachable within %ds. See "
-                     "var/log/%s.err",
-                     ctl_daemon_name(d), CONFIRM_TIMEOUT_MS / 1000,
-                     ctl_daemon_name(d));
-        int status = ok ? CTL_START_OK : CTL_START_FAILED;
-        (void)log_send(LOG_INFO,
-                       "operation=ctl_start phase=complete daemon=%s status=%d",
-                       ctl_daemon_name(d), status);
-        return status;
     }
 
     if (spawn_dspawn2(d, msg, sizeof msg) != 0)

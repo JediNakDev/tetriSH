@@ -5,7 +5,7 @@
  * Shape follows BallotBox's src/ballotu/screens.c (tetrisui_input ->
  * tetrisui_progress -> tetrisui_message, menus built from an array of
  * snprintf'd labels). The difference is that these screens talk to a Client
- * rather than to a mock directly, so they work against a real server too.
+ * rather than to the transport directly, so the wire format stays in net.c.
  */
 
 #include <errno.h>
@@ -18,7 +18,6 @@
 
 #include "libtetrisui/tetrisui.h"
 #include "tetrisd/adminmsg.h" /* REJECT_* status codes, shared with the server */
-#include "tetrisu/mock.h"
 #include "tetrisu/screens.h"
 
 /* Redraw cadence of the wait screen. Not a deadline - poll() also returns as
@@ -283,16 +282,7 @@ ScreenResult screen_wait_start(Client *c) {
     pfds[1].events = POLLIN;
     pfds[1].revents = 0;
 
-    /* In mock mode client_fd() is -1 (poll ignores it) and the backend
-     * asks to be woken on its own schedule instead. */
-    int timeout = WAIT_POLL_MS;
-    if (c->mock) {
-      int m = mock_next_timeout_ms(c);
-      if (m >= 0 && m < timeout)
-        timeout = m;
-    }
-
-    int pr = poll(pfds, 2, timeout);
+    int pr = poll(pfds, 2, WAIT_POLL_MS);
     if (pr < 0) {
       if (errno == EINTR)
         continue;
@@ -315,7 +305,7 @@ ScreenResult screen_wait_start(Client *c) {
       }
     }
 
-    if (c->mock || (pfds[1].revents & POLLIN)) {
+    if (pfds[1].revents & POLLIN) {
       ClientEvent ev = client_service(c);
       if (ev == CLI_EV_DISCONNECT) {
         result = SCR_DISCONNECTED;

@@ -116,69 +116,6 @@ static void json_each(const char *json,
     }
 }
 
-/* ---- mock ---------------------------------------------------------------- */
-
-static CtlMock g_mock = CTL_MOCK_OFF;
-
-int ctl_mock_parse(const char *name, CtlMock *out)
-{
-    if (strcmp(name, "normal") == 0)
-        *out = CTL_MOCK_NORMAL;
-    else if (strcmp(name, "down") == 0)
-        *out = CTL_MOCK_DOWN;
-    else if (strcmp(name, "slow") == 0)
-        *out = CTL_MOCK_SLOW;
-    else if (strcmp(name, "spawnfail") == 0)
-        *out = CTL_MOCK_SPAWNFAIL;
-    else
-        return -1;
-    return 0;
-}
-
-void ctl_mock_set(CtlMock m)
-{
-    g_mock = m;
-}
-
-CtlMock ctl_mock_get(void)
-{
-    return g_mock;
-}
-
-/* Canned bodies for CTL_MOCK_NORMAL. Shapes copied from control_plane.c's
- * build_* so the decoders are exercised, not bypassed. */
-static int mock_request(const char *method, int timeout_ms, char *body,
-                        size_t body_cap)
-{
-    if (g_mock == CTL_MOCK_DOWN || g_mock == CTL_MOCK_SPAWNFAIL)
-        return CTL_ERR_CONNECT;
-
-    if (g_mock == CTL_MOCK_SLOW)
-    {
-        usleep((useconds_t)(timeout_ms + 50) * 1000);
-        return CTL_ERR_TIMEOUT;
-    }
-
-    const char *out;
-    if (strcmp(method, "STATUS") == 0)
-        out = "{\"uptime\":252,\"sessions\":3,\"rooms\":1}";
-    else if (strcmp(method, "ROOMS") == 0)
-        out = "[{\"id\":1,\"phase\":\"PLAYING\",\"members\":3,\"owner\":2}]";
-    else if (strcmp(method, "PLAYERS") == 0)
-        out = "[{\"room\":1,\"player\":2,\"pid\":8814,\"owner\":true,"
-              "\"score\":1200,\"lines\":7,\"name\":\"Player 2\"},"
-              "{\"room\":1,\"player\":3,\"pid\":8815,\"owner\":false,"
-              "\"score\":400,\"lines\":2,\"name\":\"Player 3\"}]";
-    else if (strcmp(method, "RELOAD") == 0)
-        return 501;
-    else
-        out = "{\"ok\":true}";
-
-    if (body != NULL && body_cap > 0)
-        snprintf(body, body_cap, "%s", out);
-    return 200;
-}
-
 /* ---- transport ----------------------------------------------------------- */
 
 static int ctl_connect(const char *path, int timeout_ms)
@@ -210,18 +147,6 @@ int ctl_request(const char *sock, const char *method, const char *path,
 {
     if (body != NULL && body_cap > 0)
         body[0] = '\0';
-
-    if (g_mock != CTL_MOCK_OFF)
-    {
-        int rc = mock_request(method, timeout_ms, body, body_cap);
-        log_level_t level = rc >= 500 || rc < 0 ? LOG_ERROR
-                              : rc >= 400       ? LOG_WARN
-                                                : LOG_INFO;
-        log_send(level,
-                 "operation=ctl_request phase=complete method=%s status=%d",
-                 method, rc);
-        return rc;
-    }
 
     htttp_request_t req;
     memset(&req, 0, sizeof req);
