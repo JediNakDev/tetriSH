@@ -68,6 +68,7 @@
 #include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -110,25 +111,28 @@
  * nobody in production. */
 #define TEST_ITERS "1000"
 
-static int tests_run = 0, tests_failed = 0;
+static int tests_run = 0, tests_failed = 0, tests_skipped = 0;
 
 #define CHECK(cond, msg)                                                       \
     do                                                                         \
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
 
 static void run(const char *name, int (*fn)(void))
 {
-    printf("  %s\n", name);
     tests_run++;
     if (fn() != 0)
+    {
         tests_failed++;
+        test_output_fail(name);
+    }
+    else
+        test_output_pass(name);
 }
 
 static void reset_root(void)
@@ -540,8 +544,9 @@ static int drive(const wire_case_t *w)
         return -1;
     CHECK(WIFEXITED(status), "the session child died rather than returning");
     if (WEXITSTATUS(status) != 0)
-        fprintf(stderr, "    (the session child failed assertion %d)\n",
-                WEXITSTATUS(status));
+        test_output_failure_detailf(__FILE__, __LINE__,
+                                    "the session child failed assertion %d",
+                                    WEXITSTATUS(status));
     CHECK(WEXITSTATUS(status) == 0, "the session child reported a failure");
     return 0;
 }
@@ -1412,7 +1417,7 @@ static int test_registration_sweep(void)
 
 int main(void)
 {
-    printf("test_auth\n");
+    test_output_begin("test_auth");
 
     run("no socket: absent secret -> 500", test_absent_is_500);
     run("no socket: 0644 secret -> 500", test_loose_mode_is_500);
@@ -1432,9 +1437,10 @@ int main(void)
 
     if (wire_setup() != 0)
     {
-        fprintf(stderr,
-                "    FAIL: could not build the fixture root " WIRE_ROOT "\n");
-        printf("%d test(s), %d failed\n", tests_run, tests_failed + 1);
+        test_output_failure_detail("could not build the fixture root " WIRE_ROOT,
+                                   __FILE__, __LINE__);
+        test_output_fail("wire fixture setup");
+        test_output_summary(tests_run + 1, tests_failed + 1, 0);
         return 1;
     }
 
@@ -1460,7 +1466,9 @@ int main(void)
     {
         if (start_runner() != 0)
         {
+            tests_run++;
             tests_failed++;
+            test_output_fail("runner integration test setup");
         }
         else
         {
@@ -1490,21 +1498,29 @@ int main(void)
          * repository is the proof that a skip becomes permanent and nobody
          * notices.
          */
-        printf("  (skipping runner tests: %s)\n",
-               runner_disabled() ? "TETRISH_NO_RUNNER is set"
-               : !have_jar()     ? "no " TEST_JAR " - run `ant dist` in db/"
-                                 : "no java on PATH");
         if (!runner_disabled() && getenv("TETRISH_REQUIRE_RUNNER") != NULL)
         {
-            fprintf(stderr,
-                    "    FAIL: TETRISH_REQUIRE_RUNNER is set and the runner"
-                    " tests could not run\n");
+            test_output_failure_detail(
+                "TETRISH_REQUIRE_RUNNER is set and the runner tests could not "
+                "run",
+                __FILE__, __LINE__);
+            tests_run++;
             tests_failed++;
+            test_output_fail("runner integration tests are available");
+        }
+        else
+        {
+            test_output_skip("runner integration tests",
+                             runner_disabled() ? "TETRISH_NO_RUNNER is set"
+                             : !have_jar() ? "no " TEST_JAR
+                                           " - run `ant dist` in db/"
+                                           : "no java on PATH");
+            tests_skipped++;
         }
     }
 
     wire_reset();
 
-    printf("%d test(s), %d failed\n", tests_run, tests_failed);
+    test_output_summary(tests_run + tests_skipped, tests_failed, tests_skipped);
     return tests_failed == 0 ? 0 : 1;
 }

@@ -13,6 +13,7 @@
  */
 
 #include <stdio.h>
+#include "test_output.h"
 #include <string.h>
 
 #include "libcommon/gamestate.h"
@@ -26,8 +27,7 @@ static int tests_run = 0, tests_failed = 0;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
@@ -376,22 +376,20 @@ static int test_double_earns_one_garbage_row(void)
 static void run(const char *name, int (*fn)(void))
 {
     tests_run++;
-    printf("  %-40s", name);
-    fflush(stdout);
     if (fn() == 0)
     {
-        printf("ok\n");
+        test_output_pass(name);
     }
     else
     {
         tests_failed++;
-        printf("  -> FAILED\n");
+        test_output_fail(name);
     }
 }
 
 int main(void)
 {
-    printf("libtetrisbrain board tests\n");
+    test_output_begin("test_board");
     run("collides outside the playfield", test_collides_outside_the_playfield);
     run("collides with locked cells", test_collides_with_locked_cells);
     run("lock writes the piece", test_lock_writes_the_piece);
@@ -413,6 +411,6 @@ int main(void)
     run("a single earns no garbage", test_single_earns_no_garbage);
     run("a double earns one garbage row", test_double_earns_one_garbage_row);
 
-    printf("%d/%d passed\n", tests_run - tests_failed, tests_run);
+    test_output_summary(tests_run, tests_failed, 0);
     return tests_failed == 0 ? 0 : 1;
 }

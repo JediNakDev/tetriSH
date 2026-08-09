@@ -6,6 +6,7 @@
  * (decision D1: bare LF is malformed, so a typo'd terminator would look like
  * a parser bug instead of a test bug). */
 #include <stdio.h>
+#include "test_output.h"
 #include <string.h>
 #include "libhtttp/htttp.h"
 
@@ -16,8 +17,7 @@ static int tests_run = 0, tests_failed = 0;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
@@ -447,8 +447,9 @@ static int test_malformed_request(void)
         int rc = htttp_parse_request(cases[i].buf, cases[i].len, &req);
         if (rc == HTTTP_OK)
         {
-            fprintf(stderr, "    FAIL: accepted malformed: %s (%s:%d)\n",
-                    cases[i].what, __FILE__, __LINE__);
+            test_output_failure_detailf(__FILE__, __LINE__,
+                                        "accepted malformed: %s",
+                                        cases[i].what);
             return -1;
         }
     }
@@ -481,8 +482,9 @@ static int test_malformed_response(void)
         int rc = htttp_parse_response(cases[i].buf, cases[i].len, &res);
         if (rc == HTTTP_OK)
         {
-            fprintf(stderr, "    FAIL: accepted malformed: %s (%s:%d)\n",
-                    cases[i].what, __FILE__, __LINE__);
+            test_output_failure_detailf(__FILE__, __LINE__,
+                                        "accepted malformed: %s",
+                                        cases[i].what);
             return -1;
         }
     }
@@ -768,19 +770,18 @@ static int test_header_get(void)
     do                                                                         \
     {                                                                          \
         tests_run++;                                                           \
-        printf("%-38s ", #fn);                                                 \
-        fflush(stdout);                                                        \
         if (fn() == 0)                                                         \
-            printf("PASS\n");                                                  \
+            test_output_pass(#fn);                                             \
         else                                                                   \
         {                                                                      \
-            printf("FAIL\n");                                                  \
+            test_output_fail(#fn);                                             \
             tests_failed++;                                                    \
         }                                                                      \
     } while (0)
 
 int main(void)
 {
+    test_output_begin("test_htttp");
     RUN(test_parse_request);
     RUN(test_parse_response);
     RUN(test_parse_empty_value);
@@ -804,6 +805,6 @@ int main(void)
     RUN(test_status_asymmetry);
     RUN(test_header_get);
 
-    printf("\n%d/%d passed\n", tests_run - tests_failed, tests_run);
+    test_output_summary(tests_run, tests_failed, 0);
     return tests_failed ? 1 : 0;
 }

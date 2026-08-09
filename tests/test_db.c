@@ -29,6 +29,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -57,25 +58,28 @@
  * returned within N ms", and there is no threshold to tune. */
 #define WATCHDOG_SECS 20
 
-static int tests_run = 0, tests_failed = 0;
+static int tests_run = 0, tests_failed = 0, tests_skipped = 0;
 
 #define CHECK(cond, msg)                                                       \
     do                                                                         \
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
 
 static void run(const char *name, int (*fn)(void))
 {
-    printf("  %s\n", name);
     tests_run++;
     if (fn() != 0)
+    {
         tests_failed++;
+        test_output_fail(name);
+    }
+    else
+        test_output_pass(name);
 }
 
 /*
@@ -804,7 +808,8 @@ static int with_runner(int (*fn)(void))
     if (rc == 0)
         rc = fn();
     else
-        fprintf(stderr, "    FAIL: the runner never accepted a connection\n");
+        test_output_failure_detail("the runner never accepted a connection",
+                                   __FILE__, __LINE__);
 
     stop_runner(pid);
     return rc;
@@ -972,7 +977,7 @@ static int test_socket_transactions(void)
 
 int main(void)
 {
-    printf("test_db\n");
+    test_output_begin("test_db");
 
     run("creates catalog entry and one-page data file", test_creates_table);
     run("second create leaves existing table alone", test_create_is_idempotent);
@@ -1028,21 +1033,27 @@ int main(void)
          * tests have never run on a push, which is this repository proving the
          * point (#54).
          */
-        printf("  (skipping runner tests: %s)\n",
-               runner_disabled() ? "TETRISH_NO_RUNNER is set"
-               : !have_jar()     ? "no " TEST_JAR " - run `ant dist` in db/"
-                                 : "java did not run");
         if (!runner_disabled() && getenv("TETRISH_REQUIRE_RUNNER") != NULL)
         {
-            fprintf(stderr,
-                    "    FAIL: TETRISH_REQUIRE_RUNNER is set and the runner"
-                    " is unavailable\n");
+            test_output_failure_detail(
+                "TETRISH_REQUIRE_RUNNER is set and the runner is unavailable",
+                __FILE__, __LINE__);
             tests_run++;
             tests_failed++;
+            test_output_fail("runner integration tests are available");
+        }
+        else
+        {
+            test_output_skip("runner integration tests",
+                             runner_disabled() ? "TETRISH_NO_RUNNER is set"
+                             : !have_jar() ? "no " TEST_JAR
+                                           " - run `ant dist` in db/"
+                                           : "java did not run");
+            tests_skipped++;
         }
     }
 
     reset_dir();
-    printf("%d test(s), %d failed\n", tests_run, tests_failed);
+    test_output_summary(tests_run + tests_skipped, tests_failed, tests_skipped);
     return tests_failed == 0 ? 0 : 1;
 }

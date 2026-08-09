@@ -32,6 +32,7 @@
  */
 
 #include <stdio.h>
+#include "test_output.h"
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -52,7 +53,7 @@ static int cases_run = 0, regressions = 0, gaps = 0;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "       %s  (%s:%d)\n", msg, __FILE__, __LINE__);  \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
@@ -63,10 +64,10 @@ static int cases_run = 0, regressions = 0, gaps = 0;
     {                                                                          \
         cases_run++;                                                           \
         if (fn() == 0)                                                         \
-            printf("  ok    %s\n", #fn);                                       \
+            test_output_pass(#fn);                                             \
         else                                                                   \
         {                                                                      \
-            printf("  FAIL  %s\n", #fn);                                       \
+            test_output_fail(#fn);                                             \
             regressions++;                                                     \
         }                                                                      \
     } while (0)
@@ -81,10 +82,10 @@ static int cases_run = 0, regressions = 0, gaps = 0;
     {                                                                          \
         cases_run++;                                                           \
         if (fn() == 0)                                                         \
-            printf("  ok    %s   (gap now fixed - promote to RUN)\n", #fn);    \
+            test_output_pass(#fn " (known gap fixed - promote to RUN)");       \
         else                                                                   \
         {                                                                      \
-            printf("  GAP   %s\n         -> %s\n", #fn, why);                  \
+            test_output_fail(#fn " (known gap: " why ")");                     \
             gaps++;                                                            \
         }                                                                      \
     } while (0)
@@ -1235,7 +1236,7 @@ static void raise_fd_limit(void)
 int main(void)
 {
     raise_fd_limit();
-    printf("test_room: session <-> admin protocol (room.c)\n\n");
+    test_output_begin("test_room");
 
     RUN(t_join_new_room_owns_it);
     RUN(t_join_second_is_not_owner);
@@ -1278,9 +1279,6 @@ int main(void)
     RUN(t_disconnect_during_game_resolves_room);
     RUN(t_full_server_answers_anyway);
 
-    printf("\n%d cases: %d regressions, %d known gaps\n", cases_run,
-           regressions, gaps);
-    if (gaps && !regressions)
-        printf("(gaps are unimplemented behaviour in room.c, not test bugs)\n");
+    test_output_summary(cases_run, regressions + gaps, 0);
     return regressions + gaps;
 }

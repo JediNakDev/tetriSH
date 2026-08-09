@@ -7,6 +7,7 @@
  * Run from the repo root: make bin/test_rc && ./bin/test_rc */
 #include <limits.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -27,18 +28,21 @@ static int tests_failed;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
 
 static void run(const char *name, int (*fn)(void))
 {
-    printf("  %s\n", name);
     tests_run++;
     if (fn() != 0)
+    {
         tests_failed++;
+        test_output_fail(name);
+    }
+    else
+        test_output_pass(name);
 }
 
 /* The fixture directory currently pointed at by TETRISH_ROOT. */
@@ -447,7 +451,7 @@ static int test_sample_is_usable(void)
 
 int main(void)
 {
-    printf("test_rc\n");
+    test_output_begin("test_rc");
     run("rc_get finds a key", test_rc_get_finds_a_key);
     run("rc_get: last assignment wins", test_rc_get_last_assignment_wins);
     run("rc_get reports a value it cannot fit",
@@ -461,6 +465,6 @@ int main(void)
         test_invalid_log_values_fall_back_to_defaults);
     run("socket path bounds", test_socket_path_bounds);
     run("sample is usable", test_sample_is_usable);
-    printf("%d test(s), %d failed\n", tests_run, tests_failed);
+    test_output_summary(tests_run, tests_failed, 0);
     return tests_failed == 0 ? 0 : 1;
 }

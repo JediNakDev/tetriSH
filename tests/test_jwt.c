@@ -26,6 +26,7 @@
  *
  * Run from the repo root: make test */
 #include <stdio.h>
+#include "test_output.h"
 #include <string.h>
 
 #include <openssl/hmac.h>
@@ -54,18 +55,21 @@ static int tests_run = 0, tests_failed = 0;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
 
 static void run(const char *name, int (*fn)(void))
 {
-    printf("  %s\n", name);
     tests_run++;
     if (fn() != 0)
+    {
         tests_failed++;
+        test_output_fail(name);
+    }
+    else
+        test_output_pass(name);
 }
 
 /* === Building tokens jwt_mint() would refuse to produce === */
@@ -595,7 +599,7 @@ static int test_mint_refuses_a_small_buffer(void)
 
 int main(void)
 {
-    printf("test_jwt\n");
+    test_output_begin("test_jwt");
 
     run("mints and verifies its own token", test_round_trip);
     run("matches the known-answer vector", test_known_answer);
@@ -630,6 +634,6 @@ int main(void)
     run("refuses a secret shorter than the hash output", test_short_secret);
     run("refuses an output buffer too small", test_mint_refuses_a_small_buffer);
 
-    printf("%d test(s), %d failed\n", tests_run, tests_failed);
+    test_output_summary(tests_run, tests_failed, 0);
     return tests_failed == 0 ? 0 : 1;
 }

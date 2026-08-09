@@ -7,6 +7,7 @@
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -68,10 +69,15 @@ static int wait_for_path(const char *path, int timeout_ms)
 
 int main(void)
 {
+    test_output_begin("test_ctl_saturation");
     char root[PATH_MAX];
     char tmp[] = "/tmp/tetrish-ctl-saturation-XXXXXX";
     if (getcwd(root, sizeof root) == NULL || mkdtemp(tmp) == NULL)
+    {
+        test_output_fail("control-plane saturation setup");
+        test_output_summary(1, 1, 0);
         return 1;
+    }
 
     int port = reserve_port();
     char rc_path[PATH_MAX], ctl_path[PATH_MAX], daemon_path[PATH_MAX];
@@ -81,7 +87,11 @@ int main(void)
 
     FILE *rc = fopen(rc_path, "w");
     if (port < 0 || rc == NULL)
+    {
+        test_output_fail("control-plane saturation setup");
+        test_output_summary(1, 1, 0);
         return 1;
+    }
     fprintf(rc, "listen_port = %d\nctl_ipc = %s\nlog_ipc = %s/no-log.sock\n",
             port, ctl_path, tmp);
     fclose(rc);
@@ -149,8 +159,11 @@ int main(void)
     unlink(ctl_path);
     unlink(rc_path);
     rmdir(tmp);
-    printf("%s control shutdown with %d flooded TCP connections\n",
-           ok ? "ok  " : "FAIL", opened);
+    if (ok)
+        test_output_pass("control shutdown under flooded TCP connections");
+    else
+        test_output_fail("control shutdown under flooded TCP connections");
+    test_output_summary(1, ok ? 0 : 1, 0);
     return ok ? 0 : 1;
 
 fail:
@@ -162,6 +175,7 @@ fail:
     unlink(ctl_path);
     unlink(rc_path);
     rmdir(tmp);
-    fprintf(stderr, "FAIL control-plane saturation setup\n");
+    test_output_fail("control-plane saturation setup");
+    test_output_summary(1, 1, 0);
     return 1;
 }

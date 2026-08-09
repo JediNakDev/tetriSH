@@ -12,6 +12,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -21,12 +22,11 @@
 #include "tetrisd/room.h"
 
 static int failures = 0;
+static int tests_run = 0;
 
 static void check(const char *what, int ok)
 {
-    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
-    if (!ok)
-        failures++;
+    test_output_check(&tests_run, &failures, what, ok);
 }
 
 /*
@@ -74,6 +74,7 @@ static int run_verb(int verb, int room, int player, char *body, size_t cap,
 
 int main(void)
 {
+    test_output_begin("test_ctl");
     /* Sets the start time ctl reports as uptime, and exercises bind + the
      * stale-socket guard on a path that is nobody else's. */
     int rc = ctl_open("/tmp/tetrisd-test.ctl", -1, -1, -1);
@@ -172,6 +173,6 @@ int main(void)
     close(b[0]);
     close(b[1]);
 
-    printf("\n%s\n", failures == 0 ? "all ctl tests passed" : "FAILURES");
+    test_output_summary(tests_run, failures, 0);
     return failures == 0 ? 0 : 1;
 }

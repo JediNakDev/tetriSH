@@ -20,16 +20,18 @@
  */
 
 #include <stdio.h>
+#include "test_output.h"
 
 #include "libcommon/authbudget.h"
 
 static int g_failed;
+static int g_cases_failed;
 
 static void check(int cond, const char *what)
 {
     if (!cond)
     {
-        printf("    FAIL %s\n", what);
+        test_output_failure_detail(what, __FILE__, __LINE__);
         g_failed++;
     }
 }
@@ -61,7 +63,6 @@ static void test_which_statuses_count(void)
         {200, AUTH_VERDICT_OK, 0, "200 success does not count"},
     };
 
-    printf("  which statuses count\n");
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
     {
         auth_budget_t b;
@@ -76,7 +77,6 @@ static void test_which_statuses_count(void)
 /* Every 2xx resolves the exchange, not just the 200 the happy path sends. */
 static void test_the_whole_2xx_range_is_success(void)
 {
-    printf("  any 2xx is success\n");
 
     static const int ok[] = {200, 201, 204, 299};
     for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++)
@@ -106,8 +106,6 @@ static void test_only_401_arms_the_reconnect_bit(void)
 {
     auth_budget_t b;
 
-    printf("  only a 401 arms the reconnect bit\n");
-
     auth_budget_reset(&b);
     auth_budget_reply(&b, 401);
     check(b.armed, "a 401 arms it");
@@ -134,8 +132,6 @@ static void test_only_401_arms_the_reconnect_bit(void)
 static void test_the_reconnect_bit_is_one_shot(void)
 {
     auth_budget_t b;
-
-    printf("  the reconnect bit is good for exactly one question\n");
 
     auth_budget_reset(&b);
     auth_budget_reply(&b, 401);
@@ -171,8 +167,6 @@ static void test_the_count_is_cumulative(void)
 {
     auth_budget_t b;
 
-    printf("  the count is cumulative, and only reset clears it\n");
-
     auth_budget_reset(&b);
     check(auth_budget_failures(&b) == 0, "a fresh budget starts at zero");
 
@@ -204,8 +198,6 @@ static void test_exhaustion_is_measured_against_a_caller_supplied_cap(void)
 {
     auth_budget_t b;
 
-    printf("  exhaustion is measured against the caller's cap\n");
-
     auth_budget_reset(&b);
     check(!auth_budget_exhausted(&b, 3), "zero failures is not exhausted");
 
@@ -227,23 +219,37 @@ static void test_exhaustion_is_measured_against_a_caller_supplied_cap(void)
 /* reset() takes NULL because callers zero-initialise or call it blindly. */
 static void test_reset_tolerates_null(void)
 {
-    printf("  reset tolerates NULL\n");
     auth_budget_reset(NULL);
     check(1, "did not crash");
 }
 
+static void run(const char *name, void (*fn)(void))
+{
+    int failed_before = g_failed;
+    fn();
+    if (g_failed == failed_before)
+        test_output_pass(name);
+    else
+    {
+        g_cases_failed++;
+        test_output_fail(name);
+    }
+}
+
 int main(void)
 {
-    printf("test_authbudget\n");
+    test_output_begin("test_authbudget");
 
-    test_which_statuses_count();
-    test_the_whole_2xx_range_is_success();
-    test_only_401_arms_the_reconnect_bit();
-    test_the_reconnect_bit_is_one_shot();
-    test_the_count_is_cumulative();
-    test_exhaustion_is_measured_against_a_caller_supplied_cap();
-    test_reset_tolerates_null();
+    run("which statuses count", test_which_statuses_count);
+    run("any 2xx is success", test_the_whole_2xx_range_is_success);
+    run("only a 401 arms the reconnect bit",
+        test_only_401_arms_the_reconnect_bit);
+    run("the reconnect bit is one shot", test_the_reconnect_bit_is_one_shot);
+    run("the count is cumulative", test_the_count_is_cumulative);
+    run("exhaustion uses the caller-supplied cap",
+        test_exhaustion_is_measured_against_a_caller_supplied_cap);
+    run("reset tolerates NULL", test_reset_tolerates_null);
 
-    printf("%s\n", g_failed == 0 ? "ok" : "FAILED");
+    test_output_summary(7, g_cases_failed, 0);
     return g_failed == 0 ? 0 : 1;
 }

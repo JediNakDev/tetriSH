@@ -15,6 +15,7 @@
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -47,8 +48,7 @@ static pid_t g_logd = -1;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
@@ -860,16 +860,14 @@ static int test_refuses_non_socket(void)
 static void run(const char *name, int (*fn)(void))
 {
     tests_run++;
-    printf("  %-32s", name);
-    fflush(stdout);
     if (fn() == 0)
     {
-        printf("ok\n");
+        test_output_pass(name);
     }
     else
     {
         tests_failed++;
-        printf("  -> FAILED\n");
+        test_output_fail(name);
     }
     if (g_logd > 0)
     {
@@ -882,14 +880,17 @@ static void run(const char *name, int (*fn)(void))
 
 int main(void)
 {
+    test_output_begin("test_logd");
     struct stat st;
     if (stat(LOGD_BIN, &st) != 0)
     {
-        fprintf(stderr, "test_logd: %s not built (run make)\n", LOGD_BIN);
+        test_output_failure_detailf(__FILE__, __LINE__,
+                                    "%s not built (run make)", LOGD_BIN);
+        test_output_fail("tetrislogd binary is built");
+        test_output_summary(1, 1, 0);
         return 1;
     }
 
-    printf("tetrislogd end-to-end tests\n");
     run("basic delivery", test_basic_delivery);
     run("control boundary outcomes", test_control_boundary_outcomes);
     run("room refusal outcome", test_room_refusal_outcome);
@@ -907,6 +908,6 @@ int main(void)
     unlink(SOCK_PATH);
     unlink(LOG_PATH);
 
-    printf("%d/%d passed\n", tests_run - tests_failed, tests_run);
+    test_output_summary(tests_run, tests_failed, 0);
     return tests_failed == 0 ? 0 : 1;
 }

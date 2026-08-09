@@ -2,6 +2,7 @@
  * Each test forks: child = server (session_accept), parent = client.
  * Run from repo root (auth/ paths are relative): make test */
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
@@ -23,8 +24,7 @@ static int tests_run = 0, tests_failed = 0;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
@@ -325,25 +325,27 @@ static int test_nospace_recoverable(void)
     do                                                                         \
     {                                                                          \
         tests_run++;                                                           \
-        printf("%-34s ", #fn);                                                 \
-        fflush(stdout);                                                        \
         if (fn() == 0)                                                         \
-            printf("PASS\n");                                                  \
+            test_output_pass(#fn);                                             \
         else                                                                   \
         {                                                                      \
-            printf("FAIL\n");                                                  \
+            test_output_fail(#fn);                                             \
             tests_failed++;                                                    \
         }                                                                      \
     } while (0)
 
 int main(void)
 {
+    test_output_begin("test_session");
     if (access(KEY_PATH, R_OK) != 0 || access(CERT_PATH, R_OK) != 0 ||
         access(CA_PATH, R_OK) != 0)
     {
-        fprintf(stderr,
-                "missing key material: need %s, %s, %s (run from repo root)\n",
-                KEY_PATH, CERT_PATH, CA_PATH);
+        test_output_failure_detailf(
+            __FILE__, __LINE__,
+            "missing key material: need %s, %s, %s (run from repo root)",
+            KEY_PATH, CERT_PATH, CA_PATH);
+        test_output_fail("session key material is available");
+        test_output_summary(1, 1, 0);
         return 2;
     }
     signal(SIGPIPE, SIG_IGN); /* broken-pipe paths must return -1, not die */
@@ -356,6 +358,6 @@ int main(void)
     RUN(test_oversized_frame);
     RUN(test_nospace_recoverable);
 
-    printf("\n%d/%d passed\n", tests_run - tests_failed, tests_run);
+    test_output_summary(tests_run, tests_failed, 0);
     return tests_failed ? 1 : 0;
 }

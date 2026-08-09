@@ -7,6 +7,7 @@
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -139,20 +140,29 @@ static int run_case(int use_signal)
     int wanted = use_signal ? 130 : 0;
     int code = exited && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     if (!changed || !exited || code != wanted || !restored)
-        fprintf(stderr,
-                "%s: changed=%d exited=%d code=%d restored=%d "
-                "lflag=%lx/%lx oflag=%lx/%lx\n",
-                use_signal ? "SIGINT" : "q", changed, exited, code, restored,
-                (unsigned long)before.c_lflag, (unsigned long)after.c_lflag,
-                (unsigned long)before.c_oflag, (unsigned long)after.c_oflag);
+        test_output_failure_detailf(
+            __FILE__, __LINE__,
+            "%s: changed=%d exited=%d code=%d restored=%d "
+            "lflag=%lx/%lx oflag=%lx/%lx",
+            use_signal ? "SIGINT" : "q", changed, exited, code, restored,
+            (unsigned long)before.c_lflag, (unsigned long)after.c_lflag,
+            (unsigned long)before.c_oflag, (unsigned long)after.c_oflag);
     return changed && exited && code == wanted && restored ? 0 : -1;
 }
 
 int main(void)
 {
+    test_output_begin("test_tetrisu_terminal");
     int q = run_case(0);
     int sigint = run_case(1);
-    printf("%s q restores terminal\n", q == 0 ? "ok  " : "FAIL");
-    printf("%s SIGINT restores terminal\n", sigint == 0 ? "ok  " : "FAIL");
+    if (q == 0)
+        test_output_pass("q restores terminal");
+    else
+        test_output_fail("q restores terminal");
+    if (sigint == 0)
+        test_output_pass("SIGINT restores terminal");
+    else
+        test_output_fail("SIGINT restores terminal");
+    test_output_summary(2, (q != 0) + (sigint != 0), 0);
     return q == 0 && sigint == 0 ? 0 : 1;
 }

@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -110,10 +111,15 @@ static int service_until(Client clients[], bool joined[], int games[],
 
 int main(void)
 {
+    test_output_begin("test_concurrency");
     const char *stage = "setup";
     char repo[PATH_MAX], tmp[] = "/tmp/tetrish-concurrency-XXXXXX";
     if (getcwd(repo, sizeof repo) == NULL || mkdtemp(tmp) == NULL)
+    {
+        test_output_fail("concurrent encrypted-client load test setup");
+        test_output_summary(1, 1, 0);
         return 1;
+    }
 
     int port = reserve_port();
     char rc_path[PATH_MAX], ctl_path[PATH_MAX], bin_link[PATH_MAX];
@@ -208,16 +214,22 @@ int main(void)
     unlink(auth_link);
     rmdir(tmp);
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    {
+        test_output_fail("tetrisd shuts down cleanly");
+        test_output_summary(1, 1, 0);
         return 1;
-    printf("ok  %d encrypted clients, %d commands, all received game state\n",
-           CLIENTS, commands);
+    }
+    test_output_pass("encrypted clients receive game state under load");
+    test_output_summary(1, 0, 0);
     return 0;
 
 fail_clients:
-    fprintf(stderr, "concurrency stage failed: %s\n", stage);
+    test_output_failure_detailf(__FILE__, __LINE__,
+                                "concurrency stage failed: %s", stage);
     for (int i = 0; i < connected; i++)
-        fprintf(stderr, "  client %d joined=%d games=%d fd=%d\n", i, joined[i],
-                games[i], client_fd(&clients[i]));
+        test_output_failure_detailf(
+            __FILE__, __LINE__, "client %d joined=%d games=%d fd=%d", i,
+            joined[i], games[i], client_fd(&clients[i]));
     for (int i = 0; i < connected; i++)
         client_disconnect(&clients[i]);
 fail_daemon:
@@ -234,6 +246,7 @@ fail_setup:
     unlink(bin_link);
     unlink(auth_link);
     rmdir(tmp);
-    fprintf(stderr, "FAIL concurrent encrypted-client load test\n");
+    test_output_fail("concurrent encrypted-client load test");
+    test_output_summary(1, 1, 0);
     return 1;
 }

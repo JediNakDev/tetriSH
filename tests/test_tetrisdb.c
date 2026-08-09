@@ -15,6 +15,7 @@
 #include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
@@ -31,6 +32,7 @@
 
 static int tests_run;
 static int tests_failed;
+static int tests_skipped;
 static char test_binary[PATH_MAX];
 static char launcher[PATH_MAX];
 static char repo_root[PATH_MAX];
@@ -42,18 +44,21 @@ static volatile sig_atomic_t runner_fd = -1;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
 
 static void run(const char *name, int (*fn)(void))
 {
-    printf("  %s\n", name);
     tests_run++;
     if (fn() != 0)
+    {
         tests_failed++;
+        test_output_fail(name);
+    }
+    else
+        test_output_pass(name);
 }
 
 static int write_all(int fd, const void *buf, size_t len)
@@ -1032,8 +1037,19 @@ int main(int argc, char **argv)
         (strcmp(argv[1], "-version") == 0 || strcmp(argv[1], "-cp") == 0))
         return run_fake_java(argc, argv);
 
-    CHECK(realpath(argv[0], test_binary) != NULL, "resolve test binary");
-    CHECK(getcwd(repo_root, sizeof repo_root) != NULL, "get repository root");
+    test_output_begin("test_tetrisdb");
+    if (realpath(argv[0], test_binary) == NULL)
+    {
+        test_output_fail("resolve test binary");
+        test_output_summary(1, 1, 0);
+        return 1;
+    }
+    if (getcwd(repo_root, sizeof repo_root) == NULL)
+    {
+        test_output_fail("get repository root");
+        test_output_summary(1, 1, 0);
+        return 1;
+    }
     snprintf(launcher, sizeof launcher, "%s/bin/tetrisdb", repo_root);
 
     (void)sem_unlink(REG_SEM);
@@ -1079,21 +1095,28 @@ int main(int argc, char **argv)
     }
     else
     {
-        printf("  (skipping tetrisdb runner test: %s)\n",
-               runner_disabled()    ? "TETRISH_NO_RUNNER is set"
-               : !real_jar_exists() ? "no " TEST_JAR " - run `ant dist` in db/"
-                                    : "java did not run");
         if (!runner_disabled() && getenv("TETRISH_REQUIRE_RUNNER") != NULL)
         {
-            fprintf(stderr,
-                    "    FAIL: TETRISH_REQUIRE_RUNNER is set and the tetrisdb "
-                    "runner test could not run\n");
+            test_output_failure_detail(
+                "TETRISH_REQUIRE_RUNNER is set and the tetrisdb runner test "
+                "could not run",
+                __FILE__, __LINE__);
             tests_run++;
             tests_failed++;
+            test_output_fail("runner integration test is available");
+        }
+        else
+        {
+            test_output_skip("runner integration test",
+                             runner_disabled() ? "TETRISH_NO_RUNNER is set"
+                             : !real_jar_exists()
+                                 ? "no " TEST_JAR " - run `ant dist` in db/"
+                                 : "java did not run");
+            tests_skipped++;
         }
     }
     (void)sem_unlink(REG_SEM);
 
-    printf("%d test(s), %d failed\n", tests_run, tests_failed);
+    test_output_summary(tests_run + tests_skipped, tests_failed, tests_skipped);
     return tests_failed == 0 ? 0 : 1;
 }

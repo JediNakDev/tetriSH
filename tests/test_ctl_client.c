@@ -10,17 +10,17 @@
  */
 
 #include <stdio.h>
+#include "test_output.h"
 #include <string.h>
 
 #include "tetrisctl/ctl_client.h"
 
 static int failures = 0;
+static int tests_run = 0;
 
 static void check(const char *what, int ok)
 {
-    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
-    if (!ok)
-        failures++;
+    test_output_check(&tests_run, &failures, what, ok);
 }
 
 static void test_status(void)
@@ -163,6 +163,7 @@ static void test_full_table(void)
 
 int main(void)
 {
+    test_output_begin("test_ctl_client");
     test_status();
     test_rooms();
     test_players();
@@ -171,7 +172,6 @@ int main(void)
     test_worst_case_element_is_not_truncated();
     test_full_table();
 
-    printf("%s\n", failures == 0 ? "test_ctl_client: all ok"
-                                 : "test_ctl_client: FAILURES");
+    test_output_summary(tests_run, failures, 0);
     return failures == 0 ? 0 : 1;
 }

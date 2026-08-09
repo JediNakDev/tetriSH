@@ -57,6 +57,13 @@ static bool offer_reconnect(void)
                "login attempts. Reconnect?") != 0;
 }
 
+static void handle_sigint(int signo)
+{
+    (void)signo;
+    tetrisui_shutdown();
+    _Exit(128 + SIGINT);
+}
+
 int main(int argc, char **argv)
 {
     const char *host = DEFAULT_HOST;
@@ -100,6 +107,7 @@ int main(int argc, char **argv)
     memset(&c, 0, sizeof c);
 
     tetrisui_init();
+    signal(SIGINT, handle_sigint);
 
     ScreenResult r = screen_connect(&c, host, port, ca_path);
 

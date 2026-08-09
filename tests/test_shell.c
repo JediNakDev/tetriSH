@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -29,18 +30,21 @@ static int tests_failed;
     {                                                                          \
         if (!(cond))                                                           \
         {                                                                      \
-            fprintf(stderr, "    FAIL: %s (%s:%d)\n", msg, __FILE__,           \
-                    __LINE__);                                                 \
+            test_output_failure_detail(msg, __FILE__, __LINE__);               \
             return -1;                                                         \
         }                                                                      \
     } while (0)
 
 static void run(const char *name, int (*fn)(void))
 {
-    printf("  %s\n", name);
     tests_run++;
     if (fn() != 0)
+    {
         tests_failed++;
+        test_output_fail(name);
+    }
+    else
+        test_output_pass(name);
 }
 
 /**
@@ -187,20 +191,23 @@ static int survived(int status, const char *what)
 {
     if (status == -1)
     {
-        fprintf(stderr, "    FAIL: harness could not run the shell (%s)\n",
-                what);
+        test_output_failure_detailf(__FILE__, __LINE__,
+                                    "harness could not run the shell (%s)",
+                                    what);
         return -1;
     }
     if (WIFSIGNALED(status))
     {
-        fprintf(stderr, "    FAIL: %s killed the shell with signal %d\n", what,
-                WTERMSIG(status));
+        test_output_failure_detailf(__FILE__, __LINE__,
+                                    "%s killed the shell with signal %d", what,
+                                    WTERMSIG(status));
         return -1;
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
     {
-        fprintf(stderr, "    FAIL: %s made the shell exit with status %d\n",
-                what, WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+        test_output_failure_detailf(
+            __FILE__, __LINE__, "%s made the shell exit with status %d", what,
+            WIFEXITED(status) ? WEXITSTATUS(status) : -1);
         return -1;
     }
     return 0;
@@ -428,7 +435,7 @@ static int test_rc_directives(void)
 
 int main(void)
 {
-    printf("test_shell\n");
+    test_output_begin("test_shell");
     run("blank and whitespace-only lines", test_blank_input);
     run("lines at and beyond the length limit", test_long_lines);
     run("argument counts at and beyond the limit", test_many_arguments);
@@ -436,6 +443,6 @@ int main(void)
     run("end of input", test_end_of_input);
     run("recovery after a refused line", test_recovery_after_refusal);
     run("directives in .tetrishrc", test_rc_directives);
-    printf("%d test(s), %d failed\n", tests_run, tests_failed);
+    test_output_summary(tests_run, tests_failed, 0);
     return tests_failed == 0 ? 0 : 1;
 }
