@@ -134,12 +134,12 @@
 
 ## 12. Concurrency
 
-- [ ] Multiple concurrent clients handled correctly
-- [ ] **Document the locking strategy in the README**: which mutex protects which structure, and the global lock acquisition order. Explicitly required, and graded by reading the code with the README open.
-- [ ] Audit that the code conforms to the documented order; find one site that respects it and one that would deadlock if reversed (a named Q&A question)
-- [ ] **Never hold a mutex across a blocking syscall** - audit every `pthread_mutex_lock` region in `src/tetrisd/room.c` and `session.c` for `read`/`write`/`accept` inside
-- [ ] `fork()` **from a multi-threaded process must** `execve()` **immediately or use only async-signal-safe calls** - `tetrisd` forks per session from a threaded process; audit the window between `fork()` and `exec` in `src/tetrisd/tetrisd.c:273`
-- [ ] Run the daemon under ThreadSanitizer with two or more clients
+- [x] Multiple concurrent clients handled correctly - `tests/test_concurrency.c` runs 50 encrypted, authenticated clients in one room under sustained command and broadcast load
+- [x] **Document the locking strategy in the README**: ownership of every shared structure, the singleton mutex, and the global lock acquisition order are in "Concurrency and locking"
+- [x] Audit that the code conforms to the documented order; the README identifies `request_stop()` as the reference site and explains the lifecycle reversal that would orphan a child and descriptor
+- [x] **Never hold a mutex across a blocking syscall** - `g_stop_lock` is the only mutex in `src/tetrisd`; it now protects only the flag assignment and is released before logging or pipe I/O. `room.c` and `session.c` contain no mutexes
+- [x] `fork()` **from a multi-threaded process must** `execve()` **immediately or use only async-signal-safe calls** - fd strings are formatted before `fork()`; the child window is limited to `close`, `execl`, `write`, and `_exit`
+- [x] Run the daemon under ThreadSanitizer with two or more clients - the original 12-client run found and drove the fix for the logger sender-state race, then completed with `TSAN_OPTIONS=halt_on_error=1` and no report
 
 ## 13. Battle Royale (required, not started)
 

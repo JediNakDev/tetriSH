@@ -119,15 +119,22 @@ static int g_nfds = ADMIN_FIXED_FDS;
 
 /* Ask both accepting threads to stop. Safe to call more than once. */
 static void request_stop(void) {
+  bool first_request = false;
+
   pthread_mutex_lock(&g_stop_lock);
-  if (g_stop_requested) {
-    pthread_mutex_unlock(&g_stop_lock);
-    return;
+  if (!g_stop_requested) {
+    g_stop_requested = true;
+    first_request = true;
   }
-  g_stop_requested = true;
+  pthread_mutex_unlock(&g_stop_lock);
+
+  if (!first_request)
+    return;
+
+  /* Keep even non-blocking I/O outside the critical section. The mutex only
+   * serialises the flag; no syscall or other lock is acquired while held. */
   (void)log_send(LOG_INFO,
                  "operation=request_stop event=shutdown_requested status=0");
-  pthread_mutex_unlock(&g_stop_lock);
   const char b = 'x';
   if (write(g_quit[1], &b, 1) < 0 && errno != EAGAIN)
     perror("tetrisd: quit pipe");
@@ -313,6 +320,12 @@ static void *listener_thread(void *arg) {
      */
     fcntl(sv[0], F_SETFL, O_NONBLOCK);
 
+    /* Prepare argv while every parent thread still exists. After fork(), the
+     * child may call only async-signal-safe functions until exec replaces it. */
+    char client_buf[16], admin_buf[16];
+    snprintf(client_buf, sizeof client_buf, "%d", cfd);
+    snprintf(admin_buf, sizeof admin_buf, "%d", sv[1]);
+
     pid_t pid = fork();
     if (pid < 0) {
       perror("fork");
@@ -333,12 +346,12 @@ static void *listener_thread(void *arg) {
       close(lfd);   /* the child never accepts   */
       close(sv[0]); /* the parent's admin end     */
 
-      char client_buf[16], admin_buf[16];
-      snprintf(client_buf, sizeof client_buf, "%d", cfd);
-      snprintf(admin_buf, sizeof admin_buf, "%d", sv[1]);
       execl(g_session_bin, "session", client_buf, admin_buf, (char *)NULL);
 
-      fprintf(stderr, "tetrisd: exec %s: %s\n", g_session_bin, strerror(errno));
+      /* write() and _exit() are async-signal-safe. Avoid stdio, allocation,
+       * strerror(), or logging in this failed-exec window. */
+      static const char msg[] = "tetrisd: session exec failed\n";
+      (void)write(STDERR_FILENO, msg, sizeof msg - 1);
       _exit(1);
     }
 
