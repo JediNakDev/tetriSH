@@ -116,6 +116,7 @@ static void sess_close(Sess *s)
     if (s->rx < 0)
         return;
     client_close(s->rx); /* free the table slot BEFORE the fd number */
+    room_flush_updates();
     close(s->rx);
     close(s->tx);
     s->rx = s->tx = -1;
@@ -204,6 +205,16 @@ static int quiet_but_standings(const Sess *s)
     return 1;
 }
 
+static int count_type(const Sess *s, AdminMsgType want)
+{
+    AdminMsg m;
+    int count = 0;
+    while (recv_msg(s, &m, 0) == 0)
+        if (m.type == want)
+            count++;
+    return count;
+}
+
 static void drain(const Sess *s)
 {
     AdminMsg m;
@@ -212,8 +223,9 @@ static void drain(const Sess *s)
     }
 }
 
-/* Send one op to room.c as if the session had written it. */
-static void op(const Sess *s, AdminMsgType t, int room_id, int lines, int score)
+/* Queue one op as part of the admin thread's current poll batch. */
+static void op_deferred(const Sess *s, AdminMsgType t, int room_id, int lines,
+                        int score)
 {
     AdminMsg m;
     memset(&m, 0, sizeof m);
@@ -222,6 +234,13 @@ static void op(const Sess *s, AdminMsgType t, int room_id, int lines, int score)
     m.lines = lines;
     m.score = score;
     client_handle(s->rx, &m);
+}
+
+/* Send one op and finish its admin-thread poll batch. */
+static void op(const Sess *s, AdminMsgType t, int room_id, int lines, int score)
+{
+    op_deferred(s, t, room_id, lines, score);
+    room_flush_updates();
 }
 
 /* Open a session and put it in `room` (0 = make a new one). Returns room id. */
@@ -863,6 +882,7 @@ static int t_roster_follows_ownership(void)
     CHECK(m.session.roster[mine].is_owner == m.session.is_owner,
           "own is_owner must match own row in the roster");
 
+    sess_close(&a);
     sess_close(&b);
     sess_close(&c);
     return 0;
@@ -997,6 +1017,72 @@ static int t_standings_stay_in_the_room(void)
     return 0;
 }
 
+/* A batch of simultaneous top-outs publishes the final room state once. */
+static int t_gameover_batch_coalesces_standings(void)
+{
+    Sess a, b, c;
+    int room = join(&a, 280, 0);
+    CHECK(room > 0, "a join");
+    CHECK(join(&b, 281, room) == room, "b join");
+    CHECK(join(&c, 282, room) == room, "c join");
+    op(&a, ADMIN_START, 0, 0, 0);
+    drain(&a);
+    drain(&b);
+    drain(&c);
+
+    op_deferred(&a, ADMIN_GAMEOVER, 0, 0, 300);
+    op_deferred(&b, ADMIN_GAMEOVER, 0, 0, 200);
+    op_deferred(&c, ADMIN_GAMEOVER, 0, 0, 100);
+    room_flush_updates();
+
+    AdminMsg standings, result;
+    CHECK(recv_msg(&a, &standings, 300) == 0,
+          "the final standings are published");
+    CHECK(standings.type == ADMIN_STANDINGS,
+          "final standings precede the result");
+    CHECK(standings.standings[0].score == 300,
+          "final standings preserve the winning score");
+    CHECK(recv_msg(&a, &result, 300) == 0, "the result follows standings");
+    CHECK(result.type == ADMIN_RESULT && result.winner == 0,
+          "the result names the standings leader");
+    CHECK(count_type(&a, ADMIN_STANDINGS) == 0,
+          "no reset snapshot overwrites the final standings");
+    CHECK(count_type(&b, ADMIN_STANDINGS) == 1,
+          "every member gets one standings update");
+    CHECK(count_type(&c, ADMIN_STANDINGS) == 1,
+          "the final reporter also gets one standings update");
+
+    sess_close(&a);
+    sess_close(&b);
+    sess_close(&c);
+    return 0;
+}
+
+/* A top-out below the visible top eight does not change the wire payload. */
+static int t_hidden_gameover_skips_duplicate_standings(void)
+{
+    Sess players[9];
+    int room = join(&players[0], 290, 0);
+    CHECK(room > 0, "first player joins");
+    for (int i = 1; i < 9; i++)
+        CHECK(join(&players[i], 290 + i, room) == room,
+              "remaining player joins");
+    AdminMsg standings;
+    CHECK(recv_type(&players[8], &standings, ADMIN_STANDINGS, 300) == 0,
+          "a hidden joiner still receives the visible standings");
+    op(&players[0], ADMIN_START, 0, 0, 0);
+    for (int i = 0; i < 9; i++)
+        drain(&players[i]);
+
+    op(&players[8], ADMIN_GAMEOVER, 0, 0, 0);
+    CHECK(quiet(&players[0]),
+          "an unchanged visible scoreboard must not be rebroadcast");
+
+    for (int i = 0; i < 9; i++)
+        sess_close(&players[i]);
+    return 0;
+}
+
 /* ---- disconnect --------------------------------------------------------- */
 
 static int t_close_promotes_new_owner(void)
@@ -1067,6 +1153,52 @@ static int t_many_clients_one_room(void)
     return 0;
 }
 
+/* The full room tops out as one batch without filling a session socketpair. */
+static int t_full_room_gameover_batch_stays_connected(void)
+{
+    static Sess players[MAX_SESSIONS];
+    int room = join(&players[0], 300, 0);
+    CHECK(room > 0, "first full-room player joins");
+    drain(&players[0]);
+    for (int i = 1; i < MAX_SESSIONS; i++)
+    {
+        CHECK(join(&players[i], 300 + i, room) == room,
+              "full-room player joins");
+        for (int j = 0; j <= i; j++)
+            drain(&players[j]);
+    }
+
+    op(&players[0], ADMIN_START, 0, 0, 0);
+    for (int i = 0; i < MAX_SESSIONS; i++)
+        drain(&players[i]);
+
+    for (int i = 0; i < MAX_SESSIONS; i++)
+        op_deferred(&players[i], ADMIN_GAMEOVER, 0, 0,
+                    MAX_SESSIONS - i);
+    room_flush_updates();
+
+    AdminMsg standings, result;
+    CHECK(recv_msg(&players[0], &standings, 300) == 0 &&
+              standings.type == ADMIN_STANDINGS,
+          "full room receives final standings");
+    CHECK(standings.standings[0].player_id == 0 &&
+              standings.standings[0].score == MAX_SESSIONS,
+          "full-room standings preserve the winner");
+    CHECK(recv_msg(&players[0], &result, 300) == 0 &&
+              result.type == ADMIN_RESULT && result.winner == 0,
+          "full room receives the matching result");
+    CHECK(client_take_wedged() == -1,
+          "the coalesced full-room batch wedges no session");
+
+    for (int i = MAX_SESSIONS - 1; i >= 0; i--)
+    {
+        sess_close(&players[i]);
+        for (int j = 0; j < i; j++)
+            drain(&players[j]);
+    }
+    return 0;
+}
+
 /* ---- ordering: the cases that worry me ---------------------------------- */
 
 /*
@@ -1125,10 +1257,19 @@ static int t_leave_during_game_resolves_room(void)
     op(&b, ADMIN_LEAVE, 0, 0, 0); /* b quits rather than topping out */
     drain(&b);
 
-    AdminMsg r;
-    CHECK(recv_type(&a, &r, ADMIN_RESULT, 300) == 0,
-          "the last player leaving must still resolve the room");
-    CHECK(r.type == ADMIN_RESULT, "type RESULT");
+    AdminMsg standings, result;
+    CHECK(recv_msg(&a, &standings, 300) == 0 &&
+              standings.type == ADMIN_STANDINGS &&
+              standings.standings[0].score == 600,
+          "leave publishes the final standings first");
+    CHECK(recv_msg(&a, &result, 300) == 0 &&
+              result.type == ADMIN_RESULT,
+          "the last player leaving then resolves the room");
+    AdminMsg session;
+    CHECK(recv_type(&a, &session, ADMIN_SESSION, 300) == 0,
+          "leave publishes the updated roster");
+    CHECK(count_type(&a, ADMIN_STANDINGS) == 0,
+          "leave does not overwrite the final standings");
 
     sess_close(&a);
     sess_close(&b);
@@ -1155,15 +1296,24 @@ static int t_disconnect_during_game_resolves_room(void)
     drain(&a);
 
     client_close(b.rx); /* b's process died mid-game */
+    room_flush_updates();
     close(b.rx);
     close(b.tx);
     b.rx = b.tx = -1;
 
-    AdminMsg r;
-    CHECK(recv_type(&a, &r, ADMIN_RESULT, 300) == 0,
-          "the last player disconnecting must still resolve the room");
-    CHECK(r.type == ADMIN_RESULT, "type RESULT");
-    CHECK(r.winner == 0, "the only finisher should win");
+    AdminMsg standings, result;
+    CHECK(recv_msg(&a, &standings, 300) == 0 &&
+              standings.type == ADMIN_STANDINGS &&
+              standings.standings[0].score == 250,
+          "disconnect publishes the final standings first");
+    CHECK(recv_msg(&a, &result, 300) == 0 &&
+              result.type == ADMIN_RESULT && result.winner == 0,
+          "the last player disconnecting then resolves the room");
+    AdminMsg session;
+    CHECK(recv_type(&a, &session, ADMIN_SESSION, 300) == 0,
+          "disconnect publishes the updated roster");
+    CHECK(count_type(&a, ADMIN_STANDINGS) == 0,
+          "disconnect does not overwrite the final standings");
 
     sess_close(&a);
     return 0;
@@ -1269,10 +1419,13 @@ int main(void)
     RUN(t_standings_ranked_and_broadcast);
     RUN(t_standings_no_broadcast_without_change);
     RUN(t_standings_stay_in_the_room);
+    RUN(t_gameover_batch_coalesces_standings);
+    RUN(t_hidden_gameover_skips_duplicate_standings);
 
     RUN(t_close_promotes_new_owner);
 
     RUN(t_many_clients_one_room);
+    RUN(t_full_room_gameover_batch_stays_connected);
 
     RUN(t_late_joiner_does_not_wedge_room);
     RUN(t_leave_during_game_resolves_room);

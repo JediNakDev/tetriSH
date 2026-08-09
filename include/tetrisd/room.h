@@ -21,6 +21,10 @@ void client_add(int fd, pid_t pid);
  * right room operation (join / leave / start / garbage / gameover). */
 void client_handle(int fd, const AdminMsg *msg);
 
+/* Publish room-wide state accumulated while the admin thread processed its
+ * current batch of ready session messages. */
+void room_flush_updates(void);
+
 /* The session on `fd` is gone (exited/disconnected): drop it from its room,
  * reassign ownership if it was the owner, and notify its roommates. */
 void client_close(int fd);
