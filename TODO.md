@@ -112,10 +112,10 @@
 - [x] Soft drop and hard drop
 - [x] Game over detection
 - [x] Hold piece (`action_hold`)
-- [ ] **Lock delay** - required explicitly ("lock delay") and a named Q&A question; confirm it exists as its own concept, not just lock-on-landing in `action_softdrop`
-- [ ] **Confirm the library is pure**: no I/O, no networking, no file system, no side effects. Grep for `printf`/`open`/`socket`/`time` in `src/libtetrisbrain/`.
+- [x] **Lock delay** - 10 engine ticks / 500 ms while grounded; successful movement or rotation resets it, soft drop observes it, hard drop bypasses it
+- [x] **Confirm the library is pure**: no I/O, logging, networking, file system, clock, or external side effects; it only mutates caller-owned `GameState`
 - [x] `tetrisd` links it for authoritative state
-- [ ] Document the rotation system, scoring rules, gravity curve, and lock-delay rules in the README
+- [x] Document the rotation system, scoring rules, gravity curve, and lock-delay rules in the README ("Game rules")
 
 ## 10. Control plane (cross-cutting)
 

@@ -102,6 +102,9 @@ static void session_reset(Session *s, int client_fd, int admin_fd) {
 static void session_start_game(Session *s, unsigned seed) {
   tetrisbrain_init(&s->game, seed);
   s->session.phase = SESSION_PLAYING;
+  (void)log_send(LOG_INFO,
+                 "operation=session_start_game phase=complete seed=%u status=0",
+                 seed);
 }
 
 /*

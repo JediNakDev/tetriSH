@@ -47,13 +47,16 @@ bool action_rmove(GameState *g);       /* move right                         */
 bool action_rrot(GameState *g);        /* rotate clockwise                   */
 bool action_lrot(GameState *g);        /* rotate counter-clockwise           */
 
-bool action_softdrop(GameState *g);    /* fall one row; locks on landing (cannot fall)     */
+bool action_softdrop(GameState *g);    /* fall one row; lock delay starts when grounded */
 /* Where action_harddrop would leave the active piece, without moving it.
  * Pure query: g is not modified. PIECE_NONE in, PIECE_NONE out. */
 Piece action_ghost(const GameState *g);
 
 int  action_harddrop(GameState *g);    /* drop to landing (locks); returns
                                           cells dropped                       */
+
+/* Lock the active piece, clear/score rows, and spawn the next piece. */
+void action_lock_active(GameState *g);
 
 /* Spawn next[0] as the active piece and advance the queue, refilling the tail
  * from the deterministic stream (rng_piece + piece_generated_counter). Returns

@@ -59,6 +59,24 @@ The signal handlers themselves only write one byte to a non-blocking pipe.
 When an encrypted push reaches a closed connection, `write()` reports `EPIPE` as `SESSION_ERR_IO`.
 The session loop immediately closes both its client and admin descriptors and exits, after which the admin thread observes EOF, removes the player from the room, broadcasts the new roster, and reaps the child.
 
+### Game rules
+
+`libtetrisbrain` is a pure deterministic state engine.
+It only mutates the caller-owned `GameState` and performs no logging, file, network, terminal, clock, or random-device I/O.
+The same seed and inputs therefore produce the same game.
+
+Pieces use four fixed North/East/South/West rotation grids.
+A blocked rotation tries horizontal kicks right, then left, from one cell through the piece box width.
+This is the project's simple kick system, not guideline SRS.
+
+Line clears score 100, 300, 500, or 800 points for one through four rows.
+The level and gravity rate are currently constant.
+The server calls the engine at 20 Hz, and gravity moves the piece once every 20 ticks, or once per second.
+
+A grounded piece locks after 10 ticks, or 500 ms.
+A successful move or rotation resets that delay, soft drop does not bypass it, and hard drop locks immediately.
+Locking clears rows, updates score, re-enables hold, and spawns the next deterministic piece.
+
 ---
 
 ## Installation
