@@ -6,7 +6,7 @@
  * @brief The lobby UI, everything up to the moment the game starts.
  *
  * Screens read a Client and call client_* on it. They never touch a socket, so
- * the same code drives the real server and the mock backend.
+ * the wire format stays in net.c and out of the UI.
  *
  * Two flavours of screen live here, and the difference matters:
  *
@@ -50,10 +50,9 @@ ScreenResult screen_connect(Client *c, const char *host, int port,
 /*
  * The auth gate: mode choice (LOGIN/REGISTER/GUEST) -> credential form ->
  * result (#50). Blocking-modal like the rest of this file, EXCEPT that the
- * wait for a reply is poll-shaped, not a blocking session_recv() - the mock
- * backend has no fd, only a tick, and a bare blocking call would hang
- * --mock forever on the mode-choice screen (#62). Called once, right after
- * screen_connect()/client_mock_init() leave the client CLI_CONNECTED.
+ * wait for a reply is poll-shaped, not a blocking session_recv(), so a server
+ * that never answers cannot hang the mode-choice screen. Called once, right
+ * after screen_connect() leaves the client CLI_CONNECTED.
  * Returns SCR_AUTH_OK, SCR_QUIT (user backed out before authenticating) or
  * SCR_DISCONNECTED.
  */

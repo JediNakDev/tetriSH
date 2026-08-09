@@ -9,7 +9,6 @@
  *
  * The work is split so that none of it needs a terminal to be correct:
  *   client.h / net.c  - transport and state, no UI, no ncurses
- *   mock.c            - same interface with no server behind it
  *   screens.c         - the lobby UI, talks only to a Client
  *   render.c          - draws one GameState, no networking
  *   game_screen.c     - the gameplay loop, also talks only to a Client
@@ -29,7 +28,6 @@
 #include "libtetrisui/tetrisui.h"
 #include "tetrisu/client.h"
 #include "tetrisu/game_screen.h"
-#include "tetrisu/mock.h"
 #include "tetrisu/screens.h"
 
 #define DEFAULT_HOST "127.0.0.1"
@@ -43,61 +41,9 @@
 static void usage(const char *argv0, int port) {
   fprintf(stderr,
           "usage: %s [server-ip] [port]\n"
-          "       %s --mock [scenario]\n"
           "\n"
-          "  no arguments      connect to %s:%d\n"
-          "  --mock            run the UI with no server\n"
-          "  scenario          normal | slow | notowner | drop\n"
-          "                    badpass | nouser | taken | dbdown |\n"
-          "                    conflict | capdrop   (auth screens, #62)\n",
-          argv0, argv0, DEFAULT_HOST, port);
-}
-
-/* Map the scenario name to the enum. Unknown names are an error rather than a
- * silent fallback to normal - a typo would otherwise look like the scenario
- * simply not working. */
-static int parse_scenario(const char *name, MockScenario *out) {
-  if (strcmp(name, "normal") == 0) {
-    *out = MOCK_NORMAL;
-    return 0;
-  }
-  if (strcmp(name, "slow") == 0) {
-    *out = MOCK_SLOW_START;
-    return 0;
-  }
-  if (strcmp(name, "notowner") == 0) {
-    *out = MOCK_NOT_OWNER;
-    return 0;
-  }
-  if (strcmp(name, "drop") == 0) {
-    *out = MOCK_DISCONNECT;
-    return 0;
-  }
-  if (strcmp(name, "badpass") == 0) {
-    *out = MOCK_BADPASS;
-    return 0;
-  }
-  if (strcmp(name, "nouser") == 0) {
-    *out = MOCK_NOUSER;
-    return 0;
-  }
-  if (strcmp(name, "taken") == 0) {
-    *out = MOCK_TAKEN;
-    return 0;
-  }
-  if (strcmp(name, "dbdown") == 0) {
-    *out = MOCK_DBDOWN;
-    return 0;
-  }
-  if (strcmp(name, "conflict") == 0) {
-    *out = MOCK_CONFLICT;
-    return 0;
-  }
-  if (strcmp(name, "capdrop") == 0) {
-    *out = MOCK_CAPDROP;
-    return 0;
-  }
-  return -1;
+          "  no arguments      connect to %s:%d\n",
+          argv0, DEFAULT_HOST, port);
 }
 
 /* One yes/no prompt, offered only when reconnect_ok says this disconnect was
@@ -111,7 +57,6 @@ static bool offer_reconnect(void) {
 
 int main(int argc, char **argv) {
   const char *host = DEFAULT_HOST;
-  bool mock = false;
 
   /* The server's own directives, read by the client on purpose: a checkout
    * is one deployment, and a client carrying its own port and CA would be a
@@ -128,29 +73,16 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  if (argc >= 2 && strcmp(argv[1], "--mock") == 0) {
-    mock = true;
-    if (argc >= 3) {
-      MockScenario s;
-      if (parse_scenario(argv[2], &s) != 0) {
-        fprintf(stderr, "unknown scenario: %s\n", argv[2]);
-        usage(argv[0], port);
-        return 1;
-      }
-      mock_set_scenario(s);
-    }
-  } else {
-    if (argc >= 2)
-      host = argv[1];
-    /* The check belongs inside the argc test, not after it: a bad
-     * listen_port is already refused above, and reporting it as argv[2]
-     * would name an argument nobody passed. */
-    if (argc >= 3) {
-      port = atoi(argv[2]);
-      if (port <= 0 || port > 65535) {
-        fprintf(stderr, "bad port: %s\n", argv[2]);
-        return 1;
-      }
+  if (argc >= 2)
+    host = argv[1];
+  /* The check belongs inside the argc test, not after it: a bad listen_port
+   * is already refused above, and reporting it as argv[2] would name an
+   * argument nobody passed. */
+  if (argc >= 3) {
+    port = atoi(argv[2]);
+    if (port <= 0 || port > 65535) {
+      fprintf(stderr, "bad port: %s\n", argv[2]);
+      return 1;
     }
   }
 
@@ -163,30 +95,22 @@ int main(int argc, char **argv) {
 
   tetrisui_init();
 
-  ScreenResult r;
-  if (mock) {
-    client_mock_init(&c);
-    tetrisui_set_status("tetrisu", "(mock)", client_phase_str(c.phase));
-    r = SCR_OK;
-  } else {
-    r = screen_connect(&c, host, port, ca_path);
-  }
+  ScreenResult r = screen_connect(&c, host, port, ca_path);
 
   /*
    * One outer iteration per CONNECTION; the auth gate and the lobby state
    * machine both live inside it, because reconnecting (#61) means
    * re-authenticating too - a fresh connection is unauthenticated again.
    * frames_seen and the auth counters are properties of the connection,
-   * not the program: client_connect()'s/client_mock_init()'s memset wipes
-   * them on every pass, so total_frames_seen accumulates what is about to
-   * be erased. The exit code needs no equivalent - see below.
+   * not the program: client_connect()'s memset wipes them on every pass, so
+   * total_frames_seen accumulates what is about to be erased. The exit code
+   * needs no equivalent - see below.
    */
   unsigned total_frames_seen = 0;
   for (;;) {
-    /* The auth gate (#50, #62): mode choice -> credential form -> result.
-     * No new branch on c.mock here or inside screen_auth() itself - the
-     * mock and real arms above already converge on a Client that is
-     * CLI_CONNECTED, which is exactly the state screen_auth() expects. */
+    /* The auth gate (#50): mode choice -> credential form -> result. It
+     * expects a Client that is CLI_CONNECTED, which is what screen_connect()
+     * leaves behind. */
     if (r == SCR_OK)
       r = screen_auth(&c);
 
@@ -294,16 +218,8 @@ int main(int argc, char **argv) {
     if (!offer_reconnect())
       break;
 
-    /* #61's correction after #62: capdrop makes cap-exhaustion reachable
-     * under --mock too, so this cannot skip on c.mock - it must re-enter
-     * whichever backend produced the connection that just died. */
-    if (mock) {
-      client_mock_init(&c);
-      r = SCR_OK;
-    } else {
-      client_disconnect(&c); /* close the dead fd first */
-      r = screen_connect(&c, host, port, ca_path);
-    }
+    client_disconnect(&c); /* close the dead fd first */
+    r = screen_connect(&c, host, port, ca_path);
   }
 
   ScreenResult final = r;
@@ -312,8 +228,8 @@ int main(int argc, char **argv) {
 
   /*
    * frames_seen and the exit code are properties of the CURRENT
-   * connection, not the program - client_connect()'s/client_mock_init()'s
-   * memset wipes them on every reconnect (#61). total_frames_seen
+   * connection, not the program - client_connect()'s memset wipes them on
+   * every reconnect (#61). total_frames_seen
    * accumulates what memset is about to erase; the exit code needs no
    * equivalent because SCR_DISCONNECTED only reaches here when no further
    * reconnect was offered, accepted, or possible.

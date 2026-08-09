@@ -17,7 +17,6 @@
  *
  *   --json          print the response body verbatim instead of formatting it
  *   --socket PATH   override the resolved socket path
- *   --mock SCEN     canned backend: normal | down | slow | spawnfail
  *
  * Exit codes are distinct so scripts can tell the cases apart: 0 success,
  * 1 the daemon refused (4xx/5xx), 2 usage error, 3 could not connect.
@@ -47,8 +46,7 @@
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: tetrisctl [--json] [--socket PATH] [--mock SCEN] "
-            "[<command>]\n"
+            "usage: tetrisctl [--json] [--socket PATH] [<command>]\n"
             "\n"
             "no command, on a terminal: open the live admin console\n"
             "\n"
@@ -250,21 +248,6 @@ int main(int argc, char **argv)
                 return EXIT_USAGE;
             }
             snprintf(sock, sizeof sock, "%s", argv[i]);
-        }
-        else if (strcmp(argv[i], "--mock") == 0)
-        {
-            CtlMock m;
-            if (++i >= argc || ctl_mock_parse(argv[i], &m) != 0)
-            {
-                fprintf(stderr, "tetrisctl: --mock needs one of "
-                                "normal|down|slow|spawnfail\n");
-                (void)log_send(
-                    LOG_INFO,
-                    "operation=main phase=complete program=tetrisctl status=%d",
-                    EXIT_USAGE);
-                return EXIT_USAGE;
-            }
-            ctl_mock_set(m);
         }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
         {

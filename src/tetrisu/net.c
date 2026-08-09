@@ -7,7 +7,6 @@
  * grammar over the same encrypted framing, and BOTH ends parse requests -
  * UPD_GAME and UPD_SESSION arrive as requests, not responses (see htttp.h).
  *
- * Author: Phatsakorn Ukanchanakitti
  */
 
 #include <stdio.h>
@@ -20,7 +19,6 @@
 #include <openssl/crypto.h> /* OPENSSL_cleanse - scrub the typed password */
 
 #include "tetrisu/client.h"
-#include "tetrisu/mock.h"
 #include "libhtttp/htttp.h"
 #include "libcommon/authbudget.h"
 
@@ -87,8 +85,8 @@ int client_connect(Client *c, const char *ip, int port, const char *ca_path)
  * Client that outlives its socket never keeps counting for a connection the
  * server has already forgotten. reconnect_ok is deliberately NOT cleared
  * here: main()'s reconnect loop (#61) reads it before calling
- * client_disconnect(), and the next client_connect()/client_mock_init()
- * memset clears it moments later regardless. */
+ * client_disconnect(), and the next client_connect() memset clears it
+ * moments later regardless. */
 static void clear_auth(Client *c)
 {
     auth_budget_reset(&c->auth);
@@ -98,12 +96,6 @@ static void clear_auth(Client *c)
 
 void client_disconnect(Client *c)
 {
-    if (c->mock)
-    {
-        c->phase = CLI_DISCONNECTED;
-        clear_auth(c);
-        return;
-    }
     if (c->fd >= 0)
     {
         session_close(&c->sh);
@@ -116,7 +108,7 @@ void client_disconnect(Client *c)
 
 int client_fd(const Client *c)
 {
-    return c->mock ? -1 : c->fd;
+    return c->fd;
 }
 
 /* --- send ---------------------------------------------------------------- */
@@ -152,8 +144,6 @@ static int send_flag(Client *c, const char *method, uint8_t v)
 
 int client_join(Client *c, uint8_t room_id)
 {
-    if (c->mock)
-        return mock_join(c, room_id);
     c->room_req = room_id;
     c->assume_owner = (room_id == 0); /* see client.h */
     if (send_flag(c, "JOIN", room_id) != 0)
@@ -164,8 +154,6 @@ int client_join(Client *c, uint8_t room_id)
 
 int client_leave(Client *c)
 {
-    if (c->mock)
-        return mock_leave(c);
     int rc = send_cmd(c, "LEAVE", NULL, 0);
     c->phase = CLI_CONNECTED;
     c->room_req = 0;
@@ -186,23 +174,23 @@ int client_leave(Client *c)
 
 int client_start(Client *c)
 {
-    return c->mock ? mock_start(c) : send_cmd(c, "START", NULL, 0);
+    return send_cmd(c, "START", NULL, 0);
 }
 int client_move(Client *c, int right)
 {
-    return c->mock ? 0 : send_flag(c, "MOVE", right ? 1 : 0);
+    return send_flag(c, "MOVE", right ? 1 : 0);
 }
 int client_rotate(Client *c, int right)
 {
-    return c->mock ? 0 : send_flag(c, "ROTATE", right ? 1 : 0);
+    return send_flag(c, "ROTATE", right ? 1 : 0);
 }
 int client_drop(Client *c, int hard)
 {
-    return c->mock ? 0 : send_flag(c, "DROP", hard ? 1 : 0);
+    return send_flag(c, "DROP", hard ? 1 : 0);
 }
 int client_hold(Client *c)
 {
-    return c->mock ? 0 : send_cmd(c, "HOLD", NULL, 0);
+    return send_cmd(c, "HOLD", NULL, 0);
 }
 
 /* --- auth ------------------------------------------------------------- */
@@ -218,8 +206,6 @@ static int send_auth(Client *c, AuthMethod method, const char *wire_method,
                      const char *username, const char *password)
 {
     c->auth_pending = method;
-    if (c->mock)
-        return mock_auth(c, method); /* credentials NOT passed - #62 */
 
     char body[AUTH_BODY_MAX];
     int n = snprintf(body, sizeof body, "%s\n%s", username, password);
@@ -246,8 +232,6 @@ int client_register(Client *c, const char *username, const char *password)
 int client_guest(Client *c)
 {
     c->auth_pending = AUTH_GUEST;
-    if (c->mock)
-        return mock_auth(c, AUTH_GUEST);
     return send_cmd(c, "GUEST", NULL, 0);
 }
 
@@ -256,9 +240,9 @@ int client_guest(Client *c)
 /**
  * Turns an auth reply into an event, moving the budget on the way.
  *
- * Called by both backends (#62) - a backend's whole job is to hand back a
- * status, and this is the only place that consults the budget, so mock.c
- * cannot become a second copy of #56's rule even by accident.
+ * The only place that consults the budget: the receive path's whole job is to
+ * hand back a status, so #56's rule is never written twice. Kept separate from
+ * net_service() for that reason, not because there is a second caller.
  */
 static ClientEvent fold_auth_reply(Client *c)
 {
@@ -270,12 +254,9 @@ static ClientEvent fold_auth_reply(Client *c)
                : CLI_EV_REJECT;
 }
 
-/* Real backend's receive body. Renamed from client_service (#62): the mock
- * backend used to short-circuit past this function entirely
- * (`if (c->mock) return mock_service(c);`), which is exactly where a mock
- * that answered auth would have had to duplicate the counting arm above.
- * Now both backends produce a ClientEvent and client_service() is the only
- * thing that interprets one. */
+/* The receive body: one frame off the wire, turned into a ClientEvent.
+ * client_service() wraps it and is the only thing that interprets an event -
+ * this function never touches the auth budget. */
 static ClientEvent net_service(Client *c)
 {
     uint32_t len = sizeof c->rxbuf;
@@ -419,7 +400,7 @@ ClientEvent client_service(Client *c)
      * itself (#61). Cleared unconditionally: it is good for one call only. */
     bool possible_cap = auth_budget_hangup_is_cap(&c->auth);
 
-    ClientEvent ev = c->mock ? mock_service(c) : net_service(c);
+    ClientEvent ev = net_service(c);
 
     if (ev == CLI_EV_AUTH_REPLY)
         ev = fold_auth_reply(c);

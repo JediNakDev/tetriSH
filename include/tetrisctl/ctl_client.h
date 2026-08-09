@@ -5,7 +5,7 @@
  * ctl_client.h - the client half of the control plane.
  *
  * One request in, one decoded snapshot out. Split from tetrisctl.c so the CLI
- * and the TUI render from the same structs and cannot disagree, and so --mock
+ * and the TUI render from the same structs and cannot disagree, and so a
  * has exactly one place to substitute itself.
  *
  * Author: Phatsakorn Ukanchanakitti
@@ -112,26 +112,5 @@ const char *ctl_strerror(int rc);
 
 /* "42s" / "4m12s" / "1h07m". Shared so the CLI and the dashboard agree. */
 void ctl_fmt_uptime(char *out, size_t cap, long secs);
-
-/* --- mock ---------------------------------------------------------------
- *
- * Substitutes the transport, mirroring tetrisu's mock.c. Lives here because
- * this is the seam; ctl_lifecycle reads it too, so a failed spawn can be
- * demonstrated without breaking a real daemon.
- */
-typedef enum
-{
-    CTL_MOCK_OFF = 0,
-    CTL_MOCK_NORMAL,    /* populated dashboard, everything up      */
-    CTL_MOCK_DOWN,      /* nothing answers: banner, backoff, dim   */
-    CTL_MOCK_SLOW,      /* answers past the timeout: stale path    */
-    CTL_MOCK_SPAWNFAIL, /* down, and every start fails to confirm  */
-} CtlMock;
-
-/* Unknown names are an error, not a silent fallback to normal - a typo would
- * otherwise look like the scenario simply not working. */
-int ctl_mock_parse(const char *name, CtlMock *out);
-void ctl_mock_set(CtlMock m);
-CtlMock ctl_mock_get(void);
 
 #endif /* TETRISCTL_CTL_CLIENT_H */

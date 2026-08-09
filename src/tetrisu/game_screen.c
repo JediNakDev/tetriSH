@@ -14,7 +14,6 @@
 
 #include "tetrisu/game_screen.h"
 #include "tetrisu/render.h" /* render_game */
-#include "tetrisu/mock.h"   /* mock_next_timeout_ms */
 
 /* Redraw cadence when nothing arrives. The server pushes at 20 Hz, so this
  * only bounds how long a dead link or a stale footer goes unnoticed. */
@@ -24,9 +23,7 @@
  * Map a key to a command. Returns true if the player asked to leave.
  *
  * Sends through the client_* wrappers rather than a private copy of the send
- * layer: the wire format is then defined in exactly one place (net.c), and
- * mock mode keeps working, because those wrappers are what dispatch to the
- * mock backend.
+ * layer, so the wire format is defined in exactly one place (net.c).
  */
 static bool handle_key(Client *c, int ch, bool alive)
 {
@@ -122,17 +119,7 @@ ScreenResult screen_game(Client *c)
         pfds[1].events = POLLIN;
         pfds[1].revents = 0;
 
-        /* In mock mode client_fd() is -1 (poll ignores it) and the backend
-         * asks to be woken on its own schedule instead. */
-        int timeout = GAME_POLL_MS;
-        if (c->mock)
-        {
-            int m = mock_next_timeout_ms(c);
-            if (m >= 0 && m < timeout)
-                timeout = m;
-        }
-
-        int pr = poll(pfds, 2, timeout);
+        int pr = poll(pfds, 2, GAME_POLL_MS);
         if (pr < 0)
         {
             if (errno == EINTR)
@@ -158,7 +145,7 @@ ScreenResult screen_game(Client *c)
             }
         }
 
-        if (c->mock || (pfds[1].revents & POLLIN))
+        if (pfds[1].revents & POLLIN)
         {
             ClientEvent ev = client_service(c);
             switch (ev)

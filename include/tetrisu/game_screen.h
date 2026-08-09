@@ -10,9 +10,8 @@
  * then returns to the caller.
  *
  * Takes a Client rather than a raw session_t, for the same reason every other
- * screen does: the screen never touches a socket, so it works unchanged
- * against the mock backend, and the receive path stays in one place
- * (client_service) instead of being reimplemented here.
+ * screen does: the screen never touches a socket, so the receive path stays in
+ * one place (client_service) instead of being reimplemented here.
  *
  * Assumes ncurses is already initialised (initscr / keypad / noecho) by the
  * entry point's tetrisui_init.

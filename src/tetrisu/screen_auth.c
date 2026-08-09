@@ -6,12 +6,11 @@
  * Cancelling the mode choice quits the program because the session is gated
  * until one of the three succeeds (#50).
  *
- * The reply wait is poll-shaped, never a blocking session_recv(): in mock
- * mode there is no fd at all, only a tick, and a bare blocking call would
- * hang --mock forever on this screen (#62). Disconnect is learned ONLY from
- * client_service()'s CLI_EV_DISCONNECT, never inferred from a raw
- * POLLHUP/POLLERR in revents - that shortcut (screen_wait_start.c) would
- * silently lose the bit #61's reconnect offer depends on.
+ * The reply wait is poll-shaped, never a blocking session_recv(), so the
+ * screen stays responsive to a server that never answers. Disconnect is
+ * learned ONLY from client_service()'s CLI_EV_DISCONNECT, never inferred from
+ * a raw POLLHUP/POLLERR in revents - that shortcut (screen_wait_start.c)
+ * would silently lose the bit #61's reconnect offer depends on.
  */
 
 #include <ctype.h>
@@ -23,7 +22,6 @@
 
 #include "libcommon/playername.h"
 #include "libtetrisui/tetrisui.h"
-#include "tetrisu/mock.h"
 #include "tetrisu/screens.h"
 
 #define AUTH_POLL_MS 250 /* redraw/idle cadence of the "checking..." wait -
@@ -98,15 +96,7 @@ static ClientEvent wait_auth_reply(Client *c)
         pfd.events = POLLIN;
         pfd.revents = 0;
 
-        int timeout = AUTH_POLL_MS;
-        if (c->mock)
-        {
-            int m = mock_next_timeout_ms(c);
-            if (m >= 0 && m < timeout)
-                timeout = m;
-        }
-
-        int pr = poll(&pfd, 1, timeout);
+        int pr = poll(&pfd, 1, AUTH_POLL_MS);
         if (pr < 0)
         {
             if (errno == EINTR)
@@ -118,10 +108,8 @@ static ClientEvent wait_auth_reply(Client *c)
 
         /* Any event on the fd - readable, hung up or errored - is a reason
          * to ask client_service() what happened; we never read revents
-         * beyond that (see the file comment). client_fd() is -1 in mock
-         * mode and poll() ignores it, so the mock backend is driven purely
-         * by mock_next_timeout_ms()'s timeout, same as screen_wait_start. */
-        if (c->mock || (pfd.revents & (POLLIN | POLLHUP | POLLERR)))
+         * beyond that (see the file comment). */
+        if (pfd.revents & (POLLIN | POLLHUP | POLLERR))
         {
             ClientEvent ev = client_service(c);
             if (ev == CLI_EV_AUTH_OK || ev == CLI_EV_REJECT ||
