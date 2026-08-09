@@ -39,7 +39,6 @@ bool board_spawn_piece(GameState *g, PieceKind kind) {
     if(board_collides(g,p))return false;
     g->active = p;
     g->tick_count=0;
-    g->lock_ticks=0;
     return true;
 }
 

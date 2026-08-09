@@ -91,11 +91,6 @@ static ClientEvent wait_auth_reply(Client *c)
 
     for (;;)
     {
-        if (tetrisui_shutdown_requested())
-        {
-            tetrisui_progress_end();
-            return CLI_EV_DISCONNECT;
-        }
         struct pollfd pfd;
         pfd.fd = client_fd(c);
         pfd.events = POLLIN;
@@ -104,7 +99,7 @@ static ClientEvent wait_auth_reply(Client *c)
         int pr = poll(&pfd, 1, AUTH_POLL_MS);
         if (pr < 0)
         {
-            if (errno == EINTR && !tetrisui_shutdown_requested())
+            if (errno == EINTR)
                 continue;
             tetrisui_progress_step(0, 0);
             tetrisui_progress_end();

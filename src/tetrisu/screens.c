@@ -47,8 +47,6 @@ ScreenResult screen_connect(Client *c, const char *host, int port,
   snprintf(port_buf, sizeof port_buf, "%d", port);
 
   for (;;) {
-    if (tetrisui_shutdown_requested())
-      return SCR_QUIT;
     const char *labels[] = {"Server IP", "Port"};
     char values[2][TETRISUI_FIELD_LEN];
     snprintf(values[0], TETRISUI_FIELD_LEN, "%s", host_buf);
@@ -286,10 +284,8 @@ ScreenResult screen_wait_start(Client *c) {
 
     int pr = poll(pfds, 2, WAIT_POLL_MS);
     if (pr < 0) {
-      if (errno == EINTR && !tetrisui_shutdown_requested())
+      if (errno == EINTR)
         continue;
-      if (tetrisui_shutdown_requested())
-        goto done;
       result = SCR_DISCONNECTED;
       break;
     }

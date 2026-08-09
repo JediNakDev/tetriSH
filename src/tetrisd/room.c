@@ -805,31 +805,6 @@ int room_count(void) {
     return n;
 }
 
-void room_log_state(void) {
-    RoomInfo rooms[MAX_ROOMS];
-    PlayerInfo players[MAX_SESSIONS];
-    int nr = room_snapshot(rooms, MAX_ROOMS);
-    int np = player_snapshot(players, MAX_SESSIONS);
-
-    (void)log_send(LOG_INFO,
-                   "operation=state_dump event=summary rooms=%d clients=%d status=0",
-                   nr, np);
-    for (int i = 0; i < nr; i++)
-        (void)log_send(LOG_INFO,
-                       "operation=state_dump event=room room=%d phase=%d "
-                       "members=%d owner=%d status=0",
-                       rooms[i].id, rooms[i].phase, rooms[i].members,
-                       rooms[i].owner_player);
-    for (int i = 0; i < np; i++)
-        (void)log_send(LOG_INFO,
-                       "operation=state_dump event=player room=%d player=%d "
-                       "session_pid=%ld owner=%d score=%d lines=%d name=%s "
-                       "status=0",
-                       players[i].room, players[i].player,
-                       (long)players[i].pid, players[i].is_owner,
-                       players[i].score, players[i].lines, players[i].name);
-}
-
 /*
  * Owner reported as a player_id rather than a slot index, because that is what
  * an operator sees in `tetrisctl players` and what a kick has to be addressed
