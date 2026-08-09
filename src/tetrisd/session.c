@@ -272,7 +272,8 @@ static const struct
 /* Ids out of a path of the given shape; false if it is not that shape (404).
  * %n is checked against the full length because sscanf stops happily at the
  * end of its format - otherwise /room/1/player/2/../../etc routes as room 1. */
-static bool path_ids(const char *path, RouteShape shape, int *room, int *player)
+static bool path_ids(const char *path, RouteShape shape, int *room,
+                     int *player_id)
 {
     int n = 0;
     size_t len = strlen(path);
@@ -281,10 +282,10 @@ static bool path_ids(const char *path, RouteShape shape, int *room, int *player)
     {
         if (sscanf(path, "/room/%d%n", room, &n) != 1 || (size_t)n != len)
             return false;
-        *player = -1;
+        *player_id = -1;
         return true;
     }
-    if (sscanf(path, "/room/%d/player/%d%n", room, player, &n) != 2 ||
+    if (sscanf(path, "/room/%d/player/%d%n", room, player_id, &n) != 2 ||
         (size_t)n != len)
         return false;
     return true;
@@ -318,8 +319,30 @@ static void session_dispatch(Session *s, session_t *sh,
             break;
         }
 
-        int room = 0, player = -1;
-        if (!path_ids(req->path, ROUTES[i].shape, &room, &player))
+        /* Player-Id is required on every authenticated request, and every row
+         * here is one: the auth methods are answered by tauth_offer above.
+         * Absent means the request cannot say who it is - 401.
+         *
+         * Only presence is checked before a room exists, because the server
+         * has not named this client yet; room.c hands ids out in join order.
+         * Once it has, the value must match, for the same reason the path
+         * must - it is a claim about identity. */
+        const char *player_id =
+            htttp_header_get(req->headers, req->n_headers, "Player-Id");
+        if (player_id == NULL)
+        {
+            status = 401;
+            break;
+        }
+        if (s->session.room_id != ROOM_NONE &&
+            atoi(player_id) != s->session.player_id)
+        {
+            status = 403;
+            break;
+        }
+
+        int room = 0, player_id_in_path = -1;
+        if (!path_ids(req->path, ROUTES[i].shape, &room, &player_id_in_path))
         {
             status = 404; /* right method, path is not the shape it must be */
             break;
@@ -328,9 +351,10 @@ static void session_dispatch(Session *s, session_t *sh,
         /* The path is an identity claim, so it is checked, not trusted: MOVE
          * /room/5/player/9 on player 3's socket would otherwise move someone
          * else's piece. JOIN is exempt - see route_join. */
-        if (ROUTES[i].owns_room && (room != s->session.room_id ||
-                                    (ROUTES[i].shape == PATH_ROOM_PLAYER &&
-                                     player != s->session.player_id)))
+        if (ROUTES[i].owns_room &&
+            (room != s->session.room_id ||
+             (ROUTES[i].shape == PATH_ROOM_PLAYER &&
+              player_id_in_path != s->session.player_id)))
         {
             status = 403;
             break;

@@ -30,6 +30,9 @@
  * other. */
 #define CT_COMMAND "application/tetris-command"
 
+/* The one path that carries no Player-Id: it is what establishes one. */
+#define AUTH_PATH "/auth"
+
 /* --- connect ------------------------------------------------------------- */
 
 static int make_connect_socket(const char *ip, int port)
@@ -129,6 +132,25 @@ static int send_cmd(Client *c, const char *method, const char *path,
     if (body_len > 0)
         (void)htttp_header_set(req.headers, &req.n_headers, "Content-Type",
                                CT_COMMAND);
+    /*
+     * Player-Id rides on everything except the auth methods themselves.
+     *
+     * Not gated on "auth has succeeded": a client may pipeline JOIN straight
+     * behind GUEST without waiting for the reply, and that JOIN is still an
+     * authenticated request. Keying off the request rather than the reply
+     * removes the race entirely - the auth exchange is the one thing that
+     * cannot carry an identity, because it is what establishes one.
+     *
+     * Before JOIN the value is the default; the server checks only that it is
+     * present until it has named us, and checks the value afterwards.
+     */
+    if (strcmp(path, AUTH_PATH) != 0)
+    {
+        char player_id[16];
+        snprintf(player_id, sizeof player_id, "%d", c->session.player_id);
+        (void)htttp_header_set(req.headers, &req.n_headers, "Player-Id",
+                               player_id);
+    }
     req.body = body;
     req.body_len = body_len;
 
@@ -244,7 +266,7 @@ static int send_auth(Client *c, AuthMethod method, const char *wire_method,
     int n = snprintf(body, sizeof body, "%s\n%s", username, password);
     int rc = (n < 0 || (size_t)n >= sizeof body)
                  ? -1
-                 : send_cmd(c, wire_method, "/auth", (const uint8_t *)body,
+                 : send_cmd(c, wire_method, AUTH_PATH, (const uint8_t *)body,
                             (uint32_t)n);
     /* The typed password lived here, on our own stack, for exactly this
      * call - scrub it on every exit rather than let it wait for the frame
@@ -266,7 +288,7 @@ int client_register(Client *c, const char *username, const char *password)
 int client_guest(Client *c)
 {
     c->auth_pending = AUTH_GUEST;
-    return send_cmd(c, "GUEST", "/auth", NULL, 0);
+    return send_cmd(c, "GUEST", AUTH_PATH, NULL, 0);
 }
 
 /* --- receive ------------------------------------------------------------- */
