@@ -120,112 +120,243 @@ static void session_flush_garbage(Session *s) {
     s->game.garbage_out = 0;
 }
 
-/* Value of the request's first body byte as an int (0..255). Empty body -> 0.
- * Serves every single-byte argument: MOVE/ROTATE/DROP flags and JOIN room id.
+/* Content-Type values fixed by the handout: commands one way, state the
+ * other. */
+#define CT_COMMAND "application/tetris-command"
+#define CT_STATE "application/tetris-state"
+
+/* Does the body hold exactly this token? Arguments are words - LEFT/RIGHT,
+ * CW/CCW, SOFT/HARD - not the raw 0/1 bytes an earlier revision sent, where
+ * 0x01 and '1' were easy to confuse and only one worked. */
+static bool body_is(const htttp_request_t *req, const char *token) {
+  size_t n = strlen(token);
+  return req->body != NULL && req->body_len == n &&
+         memcmp(req->body, token, n) == 0;
+}
+
+/* Defined below, next to the other push helpers. */
+static void session_push_reject(session_t *sh, int status);
+
+/* --- routing -------------------------------------------------------------
+ *
+ * One row per method, so adding one is a row rather than a branch.
+ *
+ * A strcmp ladder falling off the bottom knows only "nothing matched"; the
+ * table separates no-such-method (501) from right-method-wrong-phase (409).
+ *
+ * Paths are fixed by the handout:
+ *   JOIN | LEAVE | START   /room/<id>
+ *   MOVE | ROTATE | DROP   /room/<id>/player/<pid>
+ * HOLD is ours, and rides with the other per-player actions.
  */
-static int body_byte(const htttp_request_t *req) {
-  if (!req->body || req->body_len < 1)
-    return 0;
-  return (unsigned char)req->body[0];
+
+typedef enum {
+  ROUTE_ANY,     /* valid in any phase          */
+  ROUTE_PLAYING, /* only while a round is running */
+} RouteWhen;
+
+typedef enum {
+  PATH_ROOM,        /* /room/<id>              */
+  PATH_ROOM_PLAYER, /* /room/<id>/player/<pid> */
+} RouteShape;
+
+/* Returns the status earned, rather than logging it, so the log line lives in
+ * one place. room comes from the path, already checked against the session. */
+typedef int (*RouteFn)(Session *s, const htttp_request_t *req, int room);
+
+static int route_move(Session *s, const htttp_request_t *req, int room) {
+  (void)room;
+  if (body_is(req, "LEFT"))
+    tetrisbrain_input(&s->game, MOVE_LEFT);
+  else if (body_is(req, "RIGHT"))
+    tetrisbrain_input(&s->game, MOVE_RIGHT);
+  else
+    return 400;
+  return 200;
+}
+
+static int route_rotate(Session *s, const htttp_request_t *req, int room) {
+  (void)room;
+  if (body_is(req, "CW"))
+    tetrisbrain_input(&s->game, MOVE_ROT_RIGHT);
+  else if (body_is(req, "CCW"))
+    tetrisbrain_input(&s->game, MOVE_ROT_LEFT);
+  else
+    return 400;
+  return 200;
+}
+
+static int route_drop(Session *s, const htttp_request_t *req, int room) {
+  (void)room;
+  if (body_is(req, "SOFT"))
+    tetrisbrain_input(&s->game, MOVE_SOFT_DROP);
+  else if (body_is(req, "HARD"))
+    tetrisbrain_input(&s->game, MOVE_HARD_DROP);
+  else
+    return 400;
+  session_flush_garbage(s); /* a drop can complete a clear */
+  return 200;
+}
+
+static int route_hold(Session *s, const htttp_request_t *req, int room) {
+  (void)req; /* HOLD() takes no argument */
+  (void)room;
+  tetrisbrain_input(&s->game, HOLD);
+  return 200;
+}
+
+/* The three below hand off to the admin thread. A failed send is ours, not
+ * the client's, so it reports as 500. */
+
+static int route_join(Session *s, const htttp_request_t *req, int room) {
+  (void)req;
+  /* roomid 0=new, >0=that room (htttp.md). The one id the dispatcher does
+   * NOT validate: a JOIN asks for a room, it does not claim to be in one. */
+  AdminMsg out = {.type = ADMIN_JOIN, .room_id = room};
+  tauth_name(out.name, sizeof out.name);
+  /* admin replies with ADMIN_SESSION; handled in the main loop. */
+  return admin_send(s->admin_fd, &out) == 0 ? 200 : 500;
+}
+
+static int route_leave(Session *s, const htttp_request_t *req, int room) {
+  (void)req;
+  (void)room;
+  AdminMsg out = {.type = ADMIN_LEAVE};
+  return admin_send(s->admin_fd, &out) == 0 ? 200 : 500;
+}
+
+static int route_start(Session *s, const htttp_request_t *req, int room) {
+  (void)req;
+  (void)room;
+  AdminMsg out = {.type = ADMIN_START};
+  /* admin replies with ADMIN_SEED -> session_start_game(s, seed). */
+  return admin_send(s->admin_fd, &out) == 0 ? 200 : 500;
+}
+
+static const struct {
+  const char *method;
+  RouteWhen when;
+  RouteShape shape;
+  bool owns_room; /* false only for JOIN; see route_join */
+  RouteFn fn;
+} ROUTES[] = {
+    {"MOVE", ROUTE_PLAYING, PATH_ROOM_PLAYER, true, route_move},
+    {"ROTATE", ROUTE_PLAYING, PATH_ROOM_PLAYER, true, route_rotate},
+    {"DROP", ROUTE_PLAYING, PATH_ROOM_PLAYER, true, route_drop},
+    {"HOLD", ROUTE_PLAYING, PATH_ROOM_PLAYER, true, route_hold},
+    {"JOIN", ROUTE_ANY, PATH_ROOM, false, route_join},
+    {"LEAVE", ROUTE_ANY, PATH_ROOM, true, route_leave},
+    {"START", ROUTE_ANY, PATH_ROOM, true, route_start},
+};
+
+#define N_ROUTES (sizeof ROUTES / sizeof ROUTES[0])
+
+/* Ids out of a path of the given shape; false if it is not that shape (404).
+ * %n is checked against the full length because sscanf stops happily at the
+ * end of its format - otherwise /room/1/player/2/../../etc routes as room 1. */
+static bool path_ids(const char *path, RouteShape shape, int *room,
+                     int *player) {
+  int n = 0;
+  size_t len = strlen(path);
+
+  if (shape == PATH_ROOM) {
+    if (sscanf(path, "/room/%d%n", room, &n) != 1 || (size_t)n != len)
+      return false;
+    *player = -1;
+    return true;
+  }
+  if (sscanf(path, "/room/%d/player/%d%n", room, player, &n) != 2 ||
+      (size_t)n != len)
+    return false;
+  return true;
 }
 
 /*
- * Route one parsed request. Method names are from htttp.md; the argument
- * encoding (where dir/type/roomid live in the request) is left as TODO until
- * confirmed with the client author.
+ * Route one parsed request. Method and path are the fixed table in htttp.md.
  */
-static void session_dispatch(Session *s, const htttp_request_t *req) {
-  const char *m = req->method;
-
-  /* Guest -> account upgrade (LOGIN/REGISTER/GUEST after the pre-auth gate
-   * already passed). See include/libtetrisauth/tetrisauth.h. */
+static void session_dispatch(Session *s, session_t *sh,
+                             const htttp_request_t *req) {
+  /* Guest -> account upgrade (LOGIN/REGISTER/GUEST, pre-auth gate already
+   * passed). Ahead of the table: it owns its methods and answers them
+   * itself. See include/libtetrisauth/tetrisauth.h. */
   if (tauth_offer(req, &s->session))
     return;
 
-  /* --- gameplay: only valid once a game is running --- */
-  if (s->session.phase == SESSION_PLAYING) {
-    if (strcmp(m, "MOVE") == 0) {
-      int dir = body_byte(req); /* 0=left, 1=right */
-      tetrisbrain_input(&s->game, dir ? MOVE_RIGHT : MOVE_LEFT);
-      (void)log_send(LOG_INFO,
-                     "operation=session_dispatch phase=complete method=MOVE "
-                     "status=200");
-      return;
+  int status = 501; /* no row matched: the method does not exist here */
+  bool answer = true;
+
+  for (size_t i = 0; i < N_ROUTES; i++) {
+    if (strcmp(req->method, ROUTES[i].method) != 0)
+      continue;
+
+    if (ROUTES[i].when == ROUTE_PLAYING &&
+        s->session.phase != SESSION_PLAYING) {
+      status = 409; /* real method, wrong moment */
+      answer = false;
+      break;
     }
-    if (strcmp(m, "ROTATE") == 0) {
-      int dir = body_byte(req); /* 0=left, 1=right */
-      tetrisbrain_input(&s->game, dir ? MOVE_ROT_RIGHT : MOVE_ROT_LEFT);
-      (void)log_send(LOG_INFO,
-                     "operation=session_dispatch phase=complete method=ROTATE "
-                     "status=200");
-      return;
+
+    int room = 0, player = -1;
+    if (!path_ids(req->path, ROUTES[i].shape, &room, &player)) {
+      status = 404; /* right method, path is not the shape it must be */
+      break;
     }
-    if (strcmp(m, "DROP") == 0) {
-      int type = body_byte(req); /* 0=soft, 1=hard */
-      tetrisbrain_input(&s->game, type ? MOVE_HARD_DROP : MOVE_SOFT_DROP);
-      session_flush_garbage(s); /* a drop can complete a clear */
-      (void)log_send(LOG_INFO,
-                     "operation=session_dispatch phase=complete method=DROP "
-                     "status=200");
-      return;
+
+    /* The path is an identity claim, so it is checked, not trusted: MOVE
+     * /room/5/player/9 on player 3's socket would otherwise move someone
+     * else's piece. JOIN is exempt - see route_join. */
+    if (ROUTES[i].owns_room &&
+        (room != s->session.room_id ||
+         (ROUTES[i].shape == PATH_ROOM_PLAYER &&
+          player != s->session.player_id))) {
+      status = 403;
+      break;
     }
-    if (strcmp(m, "HOLD") == 0) {
-      tetrisbrain_input(&s->game, HOLD); /* HOLD() takes no argument */
-      (void)log_send(LOG_INFO,
-                     "operation=session_dispatch phase=complete method=HOLD "
-                     "status=200");
-      return;
-    }
+
+    status = ROUTES[i].fn(s, req, room);
+    break;
   }
 
-  /* --- room control: forwarded to the admin thread over the socketpair --- */
-  if (strcmp(m, "JOIN") == 0) {
-    /* htttp.md: roomid 0=new, >0=that room. One raw byte (0..255). */
-    AdminMsg out = {.type = ADMIN_JOIN, .room_id = body_byte(req)};
-    tauth_name(out.name, sizeof out.name);
-    int rc = admin_send(s->admin_fd, &out);
-    (void)log_send(rc == 0 ? LOG_INFO : LOG_ERROR,
-                   "operation=session_dispatch phase=complete method=JOIN "
-                   "status=%d",
-                   rc);
-    /* admin replies with ADMIN_SESSION; handled in the main loop. */
-    return;
-  }
-  if (strcmp(m, "LEAVE") == 0) {
-    AdminMsg out = {.type = ADMIN_LEAVE};
-    int rc = admin_send(s->admin_fd, &out);
-    (void)log_send(rc == 0 ? LOG_INFO : LOG_ERROR,
-                   "operation=session_dispatch phase=complete method=LEAVE "
-                   "status=%d",
-                   rc);
-    return;
-  }
-  if (strcmp(m, "START") == 0) {
-    AdminMsg out = {.type = ADMIN_START};
-    int rc = admin_send(s->admin_fd, &out);
-    (void)log_send(rc == 0 ? LOG_INFO : LOG_ERROR,
-                   "operation=session_dispatch phase=complete method=START "
-                   "status=%d",
-                   rc);
-    /* admin replies with ADMIN_SEED -> session_start_game(s, seed). */
-    return;
-  }
+  /*
+   * Answer the client's mistakes; stay silent otherwise.
+   *
+   * Not successes: the client reads ANY response as a refusal (net.c) and
+   * folds it into the auth budget while auth is in flight, so a 200 per MOVE
+   * would look like a rejection AND corrupt the attempt count. Success shows
+   * up as the STATE push that follows, which is what the client watches.
+   *
+   * Not the 409 above either, which is a race rather than a mistake: START is
+   * answered by the admin thread, so commands sent in the window before the
+   * phase flips are wrong-but-inevitable. Answering them would put a burst of
+   * refusals on the wire per player at exactly the busiest moment, and tell a
+   * correct client something it can do nothing with. 409 stays reachable from
+   * room.c, which refuses deliberate conflicts.
+   *
+   * What is left - 400, 403, 404, 501, 500 - is malformed, forged, or ours.
+   * Each is actionable, and none is on the hot path.
+   */
+  if (answer && status != 200)
+    session_push_reject(sh, status);
 
-  /* Unknown / not-valid-in-this-phase method.
-   * Error responses are out of scope per htttp.md, so ignore for now. */
-  (void)log_send(LOG_WARN,
+  (void)log_send(status >= 500   ? LOG_ERROR
+                 : status >= 400 ? LOG_WARN
+                                 : LOG_INFO,
                  "operation=session_dispatch phase=complete method=%s "
-                 "status=400",
-                 m);
+                 "status=%d",
+                 req->method, status);
 }
 
-/* Serialize and send one request to the client. Shared by every push. */
+/* Serialize and send one request to the client. Shared by every push.
+ * ctype may be NULL for a push with no body worth typing. */
 static void push_request(session_t *sh, const char *method, const char *path,
-                         const void *body, uint32_t body_len) {
+                         const char *ctype, const void *body,
+                         uint32_t body_len) {
   htttp_request_t req;
   memset(&req, 0, sizeof req);
   snprintf(req.method, sizeof req.method, "%s", method);
   snprintf(req.path, sizeof req.path, "%s", path);
+  if (ctype != NULL)
+    (void)htttp_header_set(req.headers, &req.n_headers, "Content-Type", ctype);
   req.body = (const uint8_t *)body;
   req.body_len = body_len;
 
@@ -245,7 +376,7 @@ static void push_request(session_t *sh, const char *method, const char *path,
                    method, rc);
     return;
   }
-  (void)log_send(strcmp(method, "UPD_GAME") == 0 ? LOG_DEBUG : LOG_INFO,
+  (void)log_send(strcmp(method, "STATE") == 0 ? LOG_DEBUG : LOG_INFO,
                  "operation=push_request phase=complete method=%s status=0",
                  method);
 }
@@ -259,7 +390,7 @@ static void push_request(session_t *sh, const char *method, const char *path,
  * non-owner is never told the game began.
  */
 static void session_push_session(Session *s, session_t *sh) {
-  push_request(sh, "UPD_SESSION", "/session/state", &s->session,
+  push_request(sh, "UPD_SESSION", "/session/state", CT_STATE, &s->session,
                (uint32_t)sizeof s->session);
 }
 
@@ -370,7 +501,7 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
     s->session.phase = SESSION_WAITING;
     {
       int32_t winner = (int32_t)m->winner;
-      push_request(sh, "UPD_RESULT", "/game/result", &winner,
+      push_request(sh, "UPD_RESULT", "/game/result", CT_STATE, &winner,
                    (uint32_t)sizeof winner);
     }
     session_push_session(s, sh);
@@ -387,15 +518,17 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
 }
 
 /*
- * Push the whole game state to the client as an UPD_GAME request.
+ * Push the whole game state as STATE /room/<id>. A request, not a response,
+ * because the server initiates it.
  *
- * ASSUMPTION (unconfirmed): the body is the raw GameState bytes. Both server
- * and client compile libcommon, so the layout matches on the same arch - but
- * confirm this serialization format with the client author before relying on
- * it. See htttp.md UPD_GAME.
+ * ASSUMPTION (unconfirmed): the body is the raw GameState bytes. Both ends
+ * compile libcommon, so the layout matches on the same arch - confirm the
+ * format with the client author before relying on it.
  */
 static void session_push_game(Session *s, session_t *sh) {
-  push_request(sh, "UPD_GAME", "/game/state", &s->game,
+  char path[HTTTP_MAX_PATH];
+  snprintf(path, sizeof path, "/room/%d", s->session.room_id);
+  push_request(sh, "STATE", path, CT_STATE, &s->game,
                (uint32_t)sizeof s->game);
 }
 
@@ -510,9 +643,21 @@ void session_main(int client_fd, int admin_fd) {
       if (rc == SESSION_OK) {
         htttp_request_t req;
         if (htttp_parse_request(buf, len, &req) == HTTTP_OK)
-          session_dispatch(&s, &req);
-      } else if (rc == SESSION_ERR_IO || rc == SESSION_ERR_TOOBIG) {
-        break; /* client closed or stream desynced */
+          session_dispatch(&s, &sh, &req);
+      } else if (rc == SESSION_ERR_TOOBIG) {
+        /*
+         * Oversize frame. The receive stream is desynced for good, but the
+         * send side is untouched (tetrissh.h), so the client gets told why
+         * before the socket goes. Best effort by definition - if the peer has
+         * already gone this write just fails - but silence here is the
+         * difference between "too big" and "the server crashed".
+         */
+        session_push_reject(&sh, 413);
+        (void)log_send(LOG_WARN,
+                       "operation=session_recv phase=complete status=413");
+        break;
+      } else if (rc == SESSION_ERR_IO) {
+        break; /* client closed */
       }
       /* other recoverable errors: skip this frame, keep going */
     }

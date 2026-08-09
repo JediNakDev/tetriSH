@@ -359,9 +359,9 @@ int session_recv(session_t *s, uint8_t *buf, uint32_t *len)
 {
     log_send(LOG_DEBUG, "receiving encrypted frame fd=%d capacity=%u", s->fd,
              *len);
-    if (!s->established)
+    if (!s->established || s->recv_dead)
     {
-        TSSH_LOG("tetrissh: recv before handshake\n");
+        TSSH_LOG("tetrissh: recv before handshake, or after a desync\n");
         return SESSION_ERR_PROTO;
     }
     uint32_t token_len;
@@ -370,7 +370,10 @@ int session_recv(session_t *s, uint8_t *buf, uint32_t *len)
 
     if (token_len > SESSION_MAX_FRAME)
     {
-        s->established = 0; /* stream out of sync — unrecoverable (A3) */
+        /* Only the receive side dies. We never consumed the oversize body, so
+         * what we are being FED is out of sync - but nothing is wrong with
+         * what we write, and the caller still owes the peer a 413. */
+        s->recv_dead = 1;
         return SESSION_ERR_TOOBIG;
     }
 

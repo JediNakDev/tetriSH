@@ -33,6 +33,10 @@ typedef struct {
                              (16) — layout fixed by common.c; size checked by
                              _Static_assert in tetrissh.c */
     int      established; /* 1 after successful handshake */
+    int      recv_dead;   /* 1 once the RECEIVE stream is out of sync. Send
+                             still works: the desync is in what we are being
+                             fed, not in what we write. That is the window an
+                             app uses to answer 413 before closing. */
 } session_t;
 
 /* The library is silent by default; compile with -DTSSH_DEBUG for handshake
@@ -64,8 +68,9 @@ int session_send(session_t *s, const uint8_t *buf, uint32_t len);
 /* Read one frame: 4-byte BE length, then exactly that many ciphertext
  * bytes; decrypt into buf. On entry *len = capacity of buf; on success
  * *len = plaintext length. Advertised length > SESSION_MAX_FRAME →
- * SESSION_ERR_TOOBIG and the session is marked dead (stream out of sync —
- * close the fd). Plaintext larger than the caller's buffer →
+ * SESSION_ERR_TOOBIG and the RECEIVE side is marked dead: no further recv
+ * will succeed, but one last session_send still will, so the app can answer
+ * 413 before closing the fd. Plaintext larger than the caller's buffer →
  * SESSION_ERR_NOSPACE (frame discarded, session usable). Handles short
  * reads internally. */
 int session_recv(session_t *s, uint8_t *buf, uint32_t *len);
