@@ -28,16 +28,16 @@
 - [x] Accepts multiple concurrent clients (listener thread + `fork()` per session)
 - [x] Secure session established before any HTTTP traffic (`session_accept` in `src/tetrisd/session.c`)
 - [x] Parses/serialises HTTTP via `libhtttp`
-- [ ] Rooms with multiple players, game logic via `libtetrisbrain`, state broadcast (`src/tetrisd/room.c`)
+- [x] Rooms with multiple players, game logic via `libtetrisbrain`, state broadcast (`src/tetrisd/room.c`)
 - [x] `SIGTERM` graceful shutdown (`src/tetrisd/tetrisd.c`)
-- [ ] `SIGHUP` **- reload config** (no `SIGHUP` handler in `tetrisd`)
-- [ ] `SIGUSR1` **- dump state to log** (no `SIGUSR1` anywhere in the tree)
+- [x] `SIGHUP` **- reload config** - self-pipe defers reload to the admin thread; a changed `listen_port` is rebound without dropping the old listener unless the replacement succeeds
+- [x] `SIGUSR1` **- dump state to log** - self-pipe defers a consistent room/player snapshot to the admin thread (`room_log_state()`)
 - [x] Ignores `SIGPIPE` (`tetrisd.c:541`, `session.c:513`)
-- [ ] Confirm broken connections are detected via `write()` returning `EPIPE` and the session is torn down
-- [ ] Forwards all log records to `tetrislogd` over IPC - `tetrisd` and `bin/session` are both senders now (`log_open_configured()` at the top of `main`, `atexit(log_close)`), each sending one `init` record, and the login path's `libtetrisauth` records now arrive. Still to come: the per-connection, per-request and per-room records. See the audit note in §11 and follow [INTEGRATION.md](INTEGRATION.md)
+- [x] Confirm broken connections are detected via `write()` returning `EPIPE` and the session is torn down - `session_send()` maps it to `SESSION_ERR_IO`; every server push now propagates that result to the session loop, which closes both descriptors and exits
+- [x] Forwards all log records to `tetrislogd` over IPC - connection, secure-session, HTTTP, room-state, and admin paths call the non-blocking sender
 - [x] **Verify the enqueue from game-critical paths is genuinely non-blocking** and drops rather than stalls - `log_send()` cannot block: non-blocking socket, drop-and-count on failure (`drop_one()`, `src/libcommon/logmsg.c`). The drops are not silent either - they ride the next delivered record and surface in `tetrislogd`'s periodic summary (§4)
 - [x] Control plane exposed to `tetrisctl` (`src/tetrisctl/control_plane.c`)
-- [ ] Document the chosen process/thread model (listener thread + `fork()`-per-session + admin thread + ctl thread) against the three reference designs, with the tradeoff argued
+- [x] Document the chosen process/thread model (listener thread + `fork()`-per-session + admin thread + ctl thread) against the three reference designs, with the tradeoff argued (README "Server architecture")
 
 ## 4. `tetrislogd`
 

@@ -220,8 +220,8 @@ static void session_dispatch(Session *s, const htttp_request_t *req) {
 }
 
 /* Serialize and send one request to the client. Shared by every push. */
-static void push_request(session_t *sh, const char *method, const char *path,
-                         const void *body, uint32_t body_len) {
+static int push_request(session_t *sh, const char *method, const char *path,
+                        const void *body, uint32_t body_len) {
   htttp_request_t req;
   memset(&req, 0, sizeof req);
   snprintf(req.method, sizeof req.method, "%s", method);
@@ -236,18 +236,19 @@ static void push_request(session_t *sh, const char *method, const char *path,
     (void)log_send(LOG_ERROR,
                    "operation=push_request phase=complete method=%s status=%d",
                    method, rc);
-    return;
+    return rc;
   }
   rc = session_send(sh, out, out_len);
   if (rc != SESSION_OK) {
     (void)log_send(LOG_ERROR,
                    "operation=push_request phase=complete method=%s status=%d",
                    method, rc);
-    return;
+    return rc;
   }
   (void)log_send(strcmp(method, "UPD_GAME") == 0 ? LOG_DEBUG : LOG_INFO,
                  "operation=push_request phase=complete method=%s status=0",
                  method);
+  return SESSION_OK;
 }
 
 /*
@@ -258,9 +259,9 @@ static void push_request(session_t *sh, const char *method, const char *path,
  * Without it a client cannot tell a successful join from a refused one, and a
  * non-owner is never told the game began.
  */
-static void session_push_session(Session *s, session_t *sh) {
-  push_request(sh, "UPD_SESSION", "/session/state", &s->session,
-               (uint32_t)sizeof s->session);
+static int session_push_session(Session *s, session_t *sh) {
+  return push_request(sh, "UPD_SESSION", "/session/state", &s->session,
+                      (uint32_t)sizeof s->session);
 }
 
 /*
@@ -273,23 +274,25 @@ static void session_push_session(Session *s, session_t *sh) {
  * returned silently, which is why a refused JOIN looked exactly like a
  * successful one.
  */
-static void session_push_reject(session_t *sh, int status) {
+static int session_push_reject(session_t *sh, int status) {
   htttp_response_t res;
   memset(&res, 0, sizeof res);
   res.status = status;
 
   uint8_t out[SESSION_MAX_FRAME];
   uint32_t out_len = sizeof out;
-  if (htttp_serialize_response(&res, out, &out_len) == HTTTP_OK)
-    session_send(sh, out, out_len);
+  if (htttp_serialize_response(&res, out, &out_len) != HTTTP_OK)
+    return SESSION_ERR_PROTO;
+  return session_send(sh, out, out_len);
 }
 
 /* Defined below; the standings handler needs it to refresh a client whose own
  * game has ended and whose tick therefore no longer pushes anything. */
-static void session_push_game(Session *s, session_t *sh);
+static int session_push_game(Session *s, session_t *sh);
 
 /* Apply one message from the admin thread. */
-static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
+static int session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
+  int rc = SESSION_OK;
   switch (m->type) {
   case ADMIN_SESSION:
     s->session = m->session; /* new phase / room / owner */
@@ -298,13 +301,13 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
      * from the GameState to know which scoreboard row is ours. */
     s->game.my_player_id =
         (s->session.room_id == ROOM_NONE) ? -1 : s->session.player_id;
-    session_push_session(s, sh);
+    rc = session_push_session(s, sh);
     break;
   case ADMIN_SEED:
     session_start_game(s, m->seed);
     /* Phase is now PLAYING; tell the client before the first UPD_GAME
      * so it can switch screens rather than infer from frame arrival. */
-    session_push_session(s, sh);
+    rc = session_push_session(s, sh);
     break;
   case ADMIN_RECV_GARBAGE:
     /* Only mid-round: a late attack must not disturb a finished board
@@ -317,7 +320,7 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
     if (s->session.phase == SESSION_PLAYING && !s->game.game_over) {
       if (!board_add_garbage(&s->game, m->lines))
         s->game.game_over = true;
-      session_push_game(s, sh);
+      rc = session_push_game(s, sh);
     }
     break;
   case ADMIN_STANDINGS:
@@ -360,7 +363,7 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
        * that has never been initialised and is not being ticked.
        */
       if (s->session.phase == SESSION_GAME_OVER)
-        session_push_game(s, sh);
+        rc = session_push_game(s, sh);
     }
     break;
   case ADMIN_RESULT:
@@ -370,20 +373,22 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
     s->session.phase = SESSION_WAITING;
     {
       int32_t winner = (int32_t)m->winner;
-      push_request(sh, "UPD_RESULT", "/game/result", &winner,
-                   (uint32_t)sizeof winner);
+      rc = push_request(sh, "UPD_RESULT", "/game/result", &winner,
+                        (uint32_t)sizeof winner);
     }
-    session_push_session(s, sh);
+    if (rc == SESSION_OK)
+      rc = session_push_session(s, sh);
     break;
   case ADMIN_REJECT:
     /* A command the admin thread refused. reason carries the htttp
      * status so the wire code and the log agree. */
-    session_push_reject(sh, m->reason);
+    rc = session_push_reject(sh, m->reason);
     break;
   default:
     /* session->admin types shouldn't arrive here; ignore. */
     break;
   }
+  return rc;
 }
 
 /*
@@ -394,9 +399,9 @@ static void session_handle_admin(Session *s, session_t *sh, const AdminMsg *m) {
  * confirm this serialization format with the client author before relying on
  * it. See htttp.md UPD_GAME.
  */
-static void session_push_game(Session *s, session_t *sh) {
-  push_request(sh, "UPD_GAME", "/game/state", &s->game,
-               (uint32_t)sizeof s->game);
+static int session_push_game(Session *s, session_t *sh) {
+  return push_request(sh, "UPD_GAME", "/game/state", &s->game,
+                      (uint32_t)sizeof s->game);
 }
 
 void session_main(int client_fd, int admin_fd) {
@@ -522,8 +527,10 @@ void session_main(int client_fd, int admin_fd) {
     /* (2) admin message (seed on start, garbage, room/owner updates) */
     if (pfds[1].revents & POLLIN) {
       AdminMsg m;
-      if (admin_recv(admin_fd, &m) == 0)
-        session_handle_admin(&s, &sh, &m);
+      if (admin_recv(admin_fd, &m) == 0) {
+        if (session_handle_admin(&s, &sh, &m) != SESSION_OK)
+          break; /* write failure, including EPIPE: tear the session down */
+      }
       else
         break; /* admin gone -> tetrisd is shutting down */
     }
@@ -556,7 +563,8 @@ void session_main(int client_fd, int admin_fd) {
           admin_send(admin_fd, &sc);
         }
 
-        session_push_game(&s, &sh);
+        if (session_push_game(&s, &sh) != SESSION_OK)
+          break; /* dead/closed client detected by write() */
 
         if (tetrisbrain_game_over(&s.game)) {
           s.session.phase = SESSION_GAME_OVER;

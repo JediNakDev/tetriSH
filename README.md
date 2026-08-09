@@ -38,6 +38,29 @@ each other. They meet only in the application, which pipes plaintext out of
 
 ---
 
+## Server architecture
+
+`tetrisd` uses one listener thread, one room/admin thread, and one local control-plane thread.
+The listener accepts TCP connections, creates an `AF_UNIX SOCK_STREAM` socketpair, then forks and immediately execs one `bin/session` process per player.
+Each session process performs the secure handshake, parses HTTTP, advances one authoritative board at 20 Hz, and sends fixed-size room events to the admin thread.
+The admin thread is the sole owner of the client and room tables, so room membership, starts, scores, results, and broadcasts need no mutex.
+The control thread accepts local admin connections and hands validated requests to that same owner over a pipe.
+
+This is the process-per-session reference design with a single-owner room coordinator.
+Compared with a single event-loop process, it spends more memory and process slots, but a failed handshake or malformed client can only terminate its own session process.
+Compared with thread-per-session, it avoids sharing OpenSSL, parser, and per-board state between clients, and `exec` removes the unsafe post-`fork` copy of the multithreaded parent before any session work begins.
+Compared with a process-per-room design, it keeps room membership and cross-player broadcasts in one coordinator, so ownership changes and result calculation are serial and deterministic rather than a distributed-state problem.
+The tradeoff is that every state broadcast crosses both the admin socketpair and the encrypted TCP connection, and the daemon must reap one child per connected player.
+
+Signals follow the same ownership rule.
+`SIGTERM` and `SIGINT` wake the normal shutdown path, `SIGHUP` asks the admin thread to reload `.tetrishrc` and replace the TCP listener only after the new port binds successfully, and `SIGUSR1` asks the admin thread to write a consistent room/player snapshot to `tetrislogd`.
+The signal handlers themselves only write one byte to a non-blocking pipe.
+
+When an encrypted push reaches a closed connection, `write()` reports `EPIPE` as `SESSION_ERR_IO`.
+The session loop immediately closes both its client and admin descriptors and exits, after which the admin thread observes EOF, removes the player from the room, broadcasts the new roster, and reaps the child.
+
+---
+
 ## Installation
 
 **macOS and Linux only.**
