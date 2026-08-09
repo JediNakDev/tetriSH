@@ -3,6 +3,12 @@ CFLAGS  := -Wall -Wextra -Werror=unused-result -O2 -Iinclude
 LDFLAGS := -Llib
 LDLIBS  := -ltetrisauth -ltetrissh -lhtttp -ltetrisbrain -ltetrisdb -ltetrisutil -lssl -lcrypto -lpthread
 CLIENT_LDLIBS := -ltetrissh -lhtttp -ltetrisbrain -ltetrisui -ltetrisutil -lssl -lcrypto -lncurses
+
+IS_CLANG := $(shell $(CC) -dM -E - </dev/null | grep -c __clang__)
+ifeq ($(IS_CLANG),0)
+CFLAGS += -Wno-format-truncation
+endif
+
 # Homebrew OpenSSL, when brew is on PATH (macOS). Elsewhere - Linux, where
 # apt's libssl-dev already puts headers and libs on the compiler's and
 # linker's default search paths - this stays empty rather than injecting
