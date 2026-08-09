@@ -207,6 +207,12 @@ ScreenResult screen_game(Client *c)
                  * future ClientEvent value fails this build, not silently
                  * falls through. */
                 break;
+
+            case CLI_EV_HISTORY:
+                /* Nothing sends HISTORY mid-game - screen_history() runs
+                 * from the lobby, and the server refuses HISTORY with 409
+                 * while SESSION_PLAYING regardless. */
+                break;
             }
         }
 

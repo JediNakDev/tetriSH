@@ -61,6 +61,14 @@ ScreenResult screen_auth(Client *c);
 /* Create room / join by id / quit. */
 ScreenResult screen_main_menu(Client *c);
 
+/*
+ * Send HISTORY, wait for the reply, and show it. Blocking-modal like the rest
+ * of this file (client_history() is reachable only from the lobby, and the
+ * server pushes nothing unsolicited before JOIN - see the file comment).
+ * Returns SCR_OK (back to the lobby) or SCR_DISCONNECTED.
+ */
+ScreenResult screen_history(Client *c);
+
 /* Ask for a room id and send JOIN. room_id 0 creates a new room. */
 ScreenResult screen_join_room(Client *c);
 
