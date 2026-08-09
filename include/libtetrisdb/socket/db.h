@@ -193,4 +193,24 @@ int tdb_row_count(const char *body);
 int tdb_row_fields(const char *body, int row, const char *f[], size_t len[],
                    int max);
 
+/**
+ * The id for the next row, read from a `select max(id) from <t>;` reply.
+ *
+ * SimpleDB has no autoincrement, so every writer allocates its own id this
+ * way. Shared because two tables now do it and a second copy of the parse is
+ * a second place for "max(id) of an empty table" to be got wrong.
+ *
+ * ONLY SAFE INSIDE THE TRANSACTION THAT USES IT: the scan must hold its locks
+ * until the insert commits, or the answer expires before it is used. Note that
+ * a transaction is not by itself sufficient when the table's pages are all
+ * full - see the append hole documented in libtetrisauth/provision.h.
+ *
+ * @param body  The reply body from the max(id) select.
+ * @returns max(id) + 1, 1 for an empty table (or a negative stored maximum,
+ *          which is one way an aggregate over no rows can print), or -1 when
+ *          the reply is not a table at all. -1 must never be treated as an
+ *          id: an id chosen from a misread reply collides with a real row.
+ */
+long long tdb_next_id(const char *body);
+
 #endif /* LIBTETRISDB_SOCKET_DB_H */

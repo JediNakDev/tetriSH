@@ -171,35 +171,6 @@ static int field_text(const char *src, size_t len, char *dst, size_t cap)
     return 0;
 }
 
-/** The id for the next row: max(id) + 1, or 1 on an empty table.
- * Returns -1 when the reply is not a table at all, which the caller turns into
- * a 500 rather than a guess: an id chosen from a misread reply collides with a
- * real account, and a token's sub would then name the wrong person. A negative
- * stored value is treated as an empty table, because that is one way an
- * aggregate over no rows can print. */
-static long long next_id(const char *body)
-{
-    int rows = tdb_row_count(body);
-    if (rows < 0)
-        return -1;
-    if (rows == 0)
-        return 1;
-
-    const char *f[1];
-    size_t len[1];
-    char text[32];
-
-    if (tdb_row_fields(body, 0, f, len, 1) < 1 ||
-        field_text(f[0], len[0], text, sizeof text) != 0)
-        return -1;
-
-    char *end;
-    long long v = strtoll(text, &end, 10);
-    if (*end != '\0')
-        return -1;
-    return v < 0 ? 1 : v + 1;
-}
-
 acct_status_t account_login(const char *name, const cred_t *c, long long *id)
 {
     log_send(LOG_DEBUG, "account login lookup user=%s", name);
@@ -405,7 +376,10 @@ static tdb_status_t register_txn(tdb_socket_t *conn, const char *quoted,
         return st;
     }
 
-    long long next = next_id(body);
+    /* -1 becomes a 500 rather than a guess: an id chosen from a misread reply
+     * collides with a real account, and a token's sub would then name the
+     * wrong person. */
+    long long next = tdb_next_id(body);
     if (next < 0)
     {
         log_send(LOG_DEBUG,

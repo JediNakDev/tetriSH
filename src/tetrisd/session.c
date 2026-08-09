@@ -33,6 +33,7 @@
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libtetrissh/tetrissh.h"
 #include "tetrisd/adminmsg.h"
+#include "tetrisd/history.h"
 #include "tetrisd/logpath.h"
 #include "tetrisd/session.h"
 
@@ -101,6 +102,9 @@ static void session_reset(Session *s, int client_fd, int admin_fd)
      */
     memset(&s->game, 0, sizeof s->game);
     s->game.my_player_id = -1; /* not in a room yet */
+
+    s->player_name[0] = '\0';
+    s->ts_start = 0;
 }
 
 /* The room started: seed comes from the admin thread, shared by all players. */
@@ -108,6 +112,7 @@ static void session_start_game(Session *s, unsigned seed)
 {
     tetrisbrain_init(&s->game, seed);
     s->session.phase = SESSION_PLAYING;
+    s->ts_start = (long long)time(NULL);
 }
 
 /*
@@ -229,6 +234,7 @@ static int route_join(Session *s, const htttp_request_t *req, int room)
      * NOT validate: a JOIN asks for a room, it does not claim to be in one. */
     AdminMsg out = {.type = ADMIN_JOIN, .room_id = room};
     tauth_name(out.name, sizeof out.name);
+    snprintf(s->player_name, sizeof s->player_name, "%s", out.name);
     /* admin replies with ADMIN_SESSION; handled in the main loop. */
     return admin_send(s->admin_fd, &out) == 0 ? 200 : 500;
 }
@@ -473,7 +479,7 @@ static void session_push_reject(session_t *sh, int status)
 
     /* Responses are one of the five categories the brief requires logged, and
      * this is the only place one is sent. */
-    (void)log_send(rc != 0        ? LOG_ERROR
+    (void)log_send(rc != 0         ? LOG_ERROR
                    : status >= 400 ? LOG_WARN
                                    : LOG_INFO,
                    "operation=push_response phase=complete status=%d rc=%d",
@@ -803,6 +809,9 @@ void session_main(int client_fd, int admin_fd)
                     AdminMsg go = {.type = ADMIN_GAMEOVER,
                                    .score = s.game.score};
                     admin_send(admin_fd, &go);
+                    history_report(s.session.player_id, s.player_name,
+                                   s.game.score, s.game.lines, s.ts_start,
+                                   (long long)time(NULL));
                 }
             }
         }

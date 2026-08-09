@@ -52,6 +52,7 @@
 #include "libtetrisauth/provision.h"
 #include "libtetrisdb/schema.h"
 #include "libtetrisdb/socket/runner.h"
+#include "tetrisd/history.h"
 
 #define REG_SEM_NAME "/tetrish_register"
 #define RUNNER_ERR_PATH "var/log/tetrisdb.err"
@@ -170,18 +171,21 @@ static int catalog_declares_log(const char *db_dir)
     return found;
 }
 
-static int recreate_registration_semaphore(void)
+/** Unlinks and recreates one named semaphore, so a process killed while
+ * holding it cannot wedge its table permanently. Called once per guarded table
+ * from start(). */
+static int recreate_semaphore(const char *name)
 {
-    if (sem_unlink(REG_SEM_NAME) != 0 && errno != ENOENT)
+    if (sem_unlink(name) != 0 && errno != ENOENT)
     {
-        report(LOG_ERROR, "sem_unlink(%s): %s", REG_SEM_NAME, strerror(errno));
+        report(LOG_ERROR, "sem_unlink(%s): %s", name, strerror(errno));
         return -1;
     }
 
-    sem_t *sem = sem_open(REG_SEM_NAME, O_CREAT | O_EXCL, 0600, 1);
+    sem_t *sem = sem_open(name, O_CREAT | O_EXCL, 0600, 1);
     if (sem == SEM_FAILED)
     {
-        report(LOG_ERROR, "sem_open(%s): %s", REG_SEM_NAME, strerror(errno));
+        report(LOG_ERROR, "sem_open(%s): %s", name, strerror(errno));
         return -1;
     }
     sem_close(sem);
@@ -310,7 +314,8 @@ static int start(void)
         goto fail_locked;
     }
 
-    if (recreate_registration_semaphore() != 0)
+    if (recreate_semaphore(REG_SEM_NAME) != 0 ||
+        recreate_semaphore(HISTORY_SEM_NAME) != 0)
         goto fail_locked;
 
     if (tdb_ensure_table(opts.dir, TETRISAUTH_DB_TABLE, TETRISAUTH_DB_SCHEMA) !=
@@ -318,6 +323,13 @@ static int start(void)
     {
         report(LOG_ERROR, "could not provision table '%s' in %s",
                TETRISAUTH_DB_TABLE, opts.dir);
+        goto fail_locked;
+    }
+
+    if (tdb_ensure_table(opts.dir, HISTORY_DB_TABLE, HISTORY_DB_SCHEMA) != 0)
+    {
+        report(LOG_ERROR, "could not provision table '%s' in %s",
+               HISTORY_DB_TABLE, opts.dir);
         goto fail_locked;
     }
 

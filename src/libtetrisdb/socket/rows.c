@@ -50,6 +50,7 @@
 #include "libtetrisdb/socket/db.h"
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Start of the line after p, or NULL if p was the last one. */
@@ -190,4 +191,29 @@ int tdb_row_fields(const char *body, int row, const char *f[], size_t len[],
         p = tab + 1;
     }
     return n;
+}
+
+long long tdb_next_id(const char *body)
+{
+    int rows = tdb_row_count(body);
+    if (rows < 0)
+        return -1;
+    if (rows == 0)
+        return 1;
+
+    const char *f[1];
+    size_t len[1];
+    char text[32];
+
+    if (tdb_row_fields(body, 0, f, len, 1) < 1 || len[0] == 0 ||
+        len[0] >= sizeof text)
+        return -1;
+    memcpy(text, f[0], len[0]);
+    text[len[0]] = '\0';
+
+    char *end;
+    long long v = strtoll(text, &end, 10);
+    if (*end != '\0')
+        return -1;
+    return v < 0 ? 1 : v + 1;
 }
