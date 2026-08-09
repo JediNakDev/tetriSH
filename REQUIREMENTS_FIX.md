@@ -13,3 +13,9 @@
 - Kept hard drop immediate and soft drop delay-aware.
 - Removed engine logging so the library is pure.
 - Documented rotation, scoring, gravity, and locking rules.
+
+## tetrisctl
+
+- Added an end-to-end test with 64 flooded TCP connections.
+- Confirmed `tetrisctl shutdown` still works through local IPC.
+- Documented all extra commands and the control wire format.

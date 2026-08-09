@@ -288,10 +288,20 @@ tetrisctl rooms                    one line per active room
 tetrisctl players                  one line per connected session
 tetrisctl kick <room> <player>     disconnect one player
 tetrisctl reload                   accepted, not yet implemented (501)
+tetrisctl start <daemon>           start tetrisd or tetrislogd
+tetrisctl stop <daemon>            stop tetrisd or tetrislogd
+tetrisctl                          open the interactive console on a TTY
 
 --json          print the response body verbatim
 --socket PATH   override the resolved socket path
 ```
+
+The extra commands are intentionally small.
+`rooms` lists room phase, membership, and owner; `players` lists connected sessions and scores; `kick` disconnects one room-scoped player; and `reload` reserves the future control verb but currently returns `501`.
+`start` launches either daemon through the existing lifecycle helper, `stop` shuts one down, and running without a command opens the TTY admin console.
+
+`tests/test_ctl_saturation.c` opens 64 TCP connections without completing their handshakes, then sends `shutdown` over the Unix control socket.
+The test requires both `tetrisctl` and `tetrisd` to exit successfully, proving that public-listener load does not consume the control socket, thread, or queue.
 
 Exit codes: `0` success, `1` the daemon refused (4xx/5xx), `2` usage error,
 `3` could not connect.

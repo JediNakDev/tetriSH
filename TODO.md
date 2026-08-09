@@ -60,8 +60,8 @@
 - [x] Graceful shutdown trigger
 - [x] Real local IPC (Unix socket at `ctl_ipc`), not the public TCP port
 - [x] Wire format follows HTTTP
-- [ ] **Prove the control plane survives listener saturation**: flood the TCP port, then run `tetrisctl shutdown` and show it still works. This is an explicit Q&A question.
-- [ ] Document every extra subcommand added beyond `status`/`shutdown` in the README
+- [x] **Prove the control plane survives listener saturation**: `tests/test_ctl_saturation.c` floods the TCP port with 64 connections, runs `tetrisctl shutdown`, and requires clean CLI/daemon exits
+- [x] Document every extra subcommand added beyond `status`/`shutdown` in the README
 
 ## 6. `tetrisu` (client)
 
@@ -120,9 +120,9 @@
 ## 10. Control plane (cross-cutting)
 
 - [x] Real local-only IPC, not the public TCP socket, not function calls
-- [ ] Availability under listener congestion demonstrated (see §5)
+- [x] Availability under listener congestion demonstrated (see §5)
 - [x] Socket path lives in `.tetrishrc` (`ctl_ipc`)
-- [ ] Wire format documented in the README ("Control plane / Wire format")
+- [x] Wire format documented in the README ("Control plane / Wire format")
 
 ## 11. Logging (cross-cutting)
 
