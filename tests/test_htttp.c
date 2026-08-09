@@ -42,13 +42,13 @@ static int count_sub(const uint8_t *buf, size_t len, const char *needle)
 static int test_parse_request(void)
 {
     htttp_request_t req;
-    CHECK(htttp_parse_request(WIRE("MOVE /game/move HTTTP/1.0" CRLF
+    CHECK(htttp_parse_request(WIRE("MOVE /room/3/player/2 HTTTP/1.0" CRLF
                                    "Player-Id: 7" CRLF
                                    "Content-Length: 1" CRLF
                                    CRLF "1"),
                               &req) == HTTTP_OK, "parse");
     CHECK(strcmp(req.method, "MOVE") == 0, "method");
-    CHECK(strcmp(req.path, "/game/move") == 0, "path");
+    CHECK(strcmp(req.path, "/room/3/player/2") == 0, "path");
     CHECK(req.n_headers == 2, "header count");
     const char *pid = htttp_header_get(req.headers, req.n_headers, "Player-Id");
     CHECK(pid && strcmp(pid, "7") == 0, "Player-Id value");
@@ -95,13 +95,13 @@ static int test_roundtrip_methods(void)
 {
     static const struct { const char *method, *path; } table[] = {
         {"JOIN",        "/room/0"},
-        {"LEAVE",       "/room"},
-        {"START",       "/room"},
-        {"MOVE",        "/game/move"},
-        {"ROTATE",      "/game/rotate"},
-        {"DROP",        "/game/drop"},
-        {"HOLD",        "/game/hold"},
-        {"UPD_GAME",    "/game/state"},
+        {"LEAVE",       "/room/3"},
+        {"START",       "/room/3"},
+        {"MOVE",        "/room/3/player/2"},
+        {"ROTATE",      "/room/3/player/2"},
+        {"DROP",        "/room/3/player/2"},
+        {"HOLD",        "/room/3/player/2"},
+        {"STATE",       "/room/3"},
         {"UPD_SESSION", "/session/state"},
     };
 
@@ -203,7 +203,7 @@ static int test_generated_headers_replace_stale(void)
 static int test_duplicate_content_length(void)
 {
     htttp_request_t req;
-    CHECK(htttp_parse_request(WIRE("MOVE /game/move HTTTP/1.0" CRLF
+    CHECK(htttp_parse_request(WIRE("MOVE /room/3/player/2 HTTTP/1.0" CRLF
                                    "Content-Length: 1" CRLF
                                    "Content-Length: 1" CRLF
                                    CRLF "1"),
@@ -227,11 +227,11 @@ static int test_bodies(void)
     htttp_request_t req;
     memset(&req, 0, sizeof req);
     snprintf(req.method, sizeof req.method, "HOLD");
-    snprintf(req.path, sizeof req.path, "/game/hold");
+    snprintf(req.path, sizeof req.path, "/room/3/player/2");
     n = sizeof out;
     CHECK(htttp_serialize_request(&req, out, &n) == HTTTP_OK, "serialize");
     CHECK(count_sub(out, n, "Content-Length") == 0, "no Content-Length");
-    CHECK(n == sizeof("HOLD /game/hold HTTTP/1.0" CRLF CRLF) - 1,
+    CHECK(n == sizeof("HOLD /room/3/player/2 HTTTP/1.0" CRLF CRLF) - 1,
           "exact length");
     htttp_request_t back;
     CHECK(htttp_parse_request(out, n, &back) == HTTTP_OK, "reparse");
@@ -255,8 +255,8 @@ static int test_bodies(void)
 
     /* A body containing NULs must survive: length is carried, never strlen'd. */
     memset(&req, 0, sizeof req);
-    snprintf(req.method, sizeof req.method, "UPD_GAME");
-    snprintf(req.path, sizeof req.path, "/game/state");
+    snprintf(req.method, sizeof req.method, "STATE");
+    snprintf(req.path, sizeof req.path, "/room/3");
     req.body = (const uint8_t *)"a\0b\0c";
     req.body_len = 5;
     n = sizeof out;
@@ -336,7 +336,7 @@ static int test_boundary_parse_header_count(void)
     char wire[8192];
     size_t off = 0;
     off += (size_t)snprintf(wire + off, sizeof wire - off,
-                            "HOLD /game/hold HTTTP/1.0" CRLF);
+                            "HOLD /room/3/player/2 HTTTP/1.0" CRLF);
     for (size_t i = 0; i < HTTTP_MAX_HEADERS + 1; i++)
         off += (size_t)snprintf(wire + off, sizeof wire - off, "K%zu: v" CRLF,
                                 i);
@@ -355,7 +355,7 @@ static int test_boundary_nospace(void)
     htttp_request_t req;
     memset(&req, 0, sizeof req);
     snprintf(req.method, sizeof req.method, "MOVE");
-    snprintf(req.path, sizeof req.path, "/game/move");
+    snprintf(req.path, sizeof req.path, "/room/3/player/2");
     req.body = (const uint8_t *)"1";
     req.body_len = 1;
 
@@ -399,8 +399,8 @@ static int test_boundary_nospace(void)
 static int test_malformed_request(void)
 {
     struct { const uint8_t *buf; uint32_t len; const char *what; } cases[] = {
-        {WIRE("MOVE /game/move HTTTP/1.0"), "no CRLF at all"},
-        {WIRE("MOVE /game/move HTTTP/1.0\n\n"), "bare LF, not CRLF"},
+        {WIRE("MOVE /room/3/player/2 HTTTP/1.0"), "no CRLF at all"},
+        {WIRE("MOVE /room/3/player/2 HTTTP/1.0\n\n"), "bare LF, not CRLF"},
         {WIRE("MOVE /game/move" CRLF CRLF), "no version field"},
         {WIRE("MOVE /game/move HTTP/1.0" CRLF CRLF), "wrong version (HTTP)"},
         {WIRE("MOVE /game/move HTTTP/2.0" CRLF CRLF), "wrong version (2.0)"},
@@ -532,7 +532,7 @@ static int test_degenerate(void)
 
     memset(&req, 0, sizeof req);
     snprintf(req.method, sizeof req.method, "HOLD");
-    snprintf(req.path, sizeof req.path, "/game/hold");
+    snprintf(req.path, sizeof req.path, "/room/3/player/2");
     n = sizeof out;
     CHECK(htttp_serialize_request(NULL, out, &n) == HTTTP_ERR_MALFORMED,
           "NULL req");
@@ -605,7 +605,7 @@ static int test_injection_serialize(void)
      * is an independent gate rather than trusting its input. */
     memset(&req, 0, sizeof req);
     snprintf(req.method, sizeof req.method, "MO VE");
-    snprintf(req.path, sizeof req.path, "/game/move");
+    snprintf(req.path, sizeof req.path, "/room/3/player/2");
     n = sizeof out;
     CHECK(htttp_serialize_request(&req, out, &n) == HTTTP_ERR_MALFORMED,
           "space in method");
@@ -626,7 +626,7 @@ static int test_injection_serialize(void)
 
     memset(&req, 0, sizeof req);
     snprintf(req.method, sizeof req.method, "MOVE");
-    snprintf(req.path, sizeof req.path, "/game/move");
+    snprintf(req.path, sizeof req.path, "/room/3/player/2");
     req.n_headers = 1;
     snprintf(req.headers[0].key, sizeof req.headers[0].key, "Bad Key");
     snprintf(req.headers[0].value, sizeof req.headers[0].value, "v");
@@ -651,7 +651,7 @@ static int test_injection_serialize(void)
     /* n_headers larger than the array behind it must not be walked. */
     memset(&req, 0, sizeof req);
     snprintf(req.method, sizeof req.method, "MOVE");
-    snprintf(req.path, sizeof req.path, "/game/move");
+    snprintf(req.path, sizeof req.path, "/room/3/player/2");
     req.n_headers = HTTTP_MAX_HEADERS + 1;
     n = sizeof out;
     CHECK(htttp_serialize_request(&req, out, &n) == HTTTP_ERR_TOOLONG,

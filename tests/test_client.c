@@ -75,6 +75,42 @@ int main(int argc, char **argv)
     }
     printf("handshake OK\n");
 
+    /*
+     * Authenticate before anything else.
+     *
+     * The pre-auth gate (#50) refuses every game method with 401 until one of
+     * LOGIN/REGISTER/GUEST has succeeded, so a harness that skipped this got a
+     * 401 on JOIN and never saw a single frame. GUEST because it needs no
+     * fixture in the database.
+     */
+    if (client_guest(&c) != 0)
+    {
+        fprintf(stderr, "GUEST failed\n");
+        return 1;
+    }
+    long auth_deadline = now_ms() + 3000;
+    bool authed = false;
+    while (!authed && now_ms() < auth_deadline)
+    {
+        struct pollfd p = {client_fd(&c), POLLIN, 0};
+        if (poll(&p, 1, 100) <= 0)
+            continue;
+        ClientEvent ev = client_service(&c);
+        if (ev == CLI_EV_AUTH_OK)
+            authed = true;
+        else if (ev == CLI_EV_REJECT || ev == CLI_EV_DISCONNECT)
+        {
+            fprintf(stderr, "GUEST refused: status %d\n", c.last_reject);
+            return 1;
+        }
+    }
+    if (!authed)
+    {
+        fprintf(stderr, "GUEST got no reply\n");
+        return 1;
+    }
+    printf("GUEST ok\n");
+
     int sessions = 0, games = 0, rejects = 0;
     bool started = false;
     long deadline =

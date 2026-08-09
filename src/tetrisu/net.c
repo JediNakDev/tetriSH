@@ -26,7 +26,9 @@
  * session_dispatch). htttp still requires a syntactically valid one, so send
  * the shortest legal path rather than inventing routes the server would not
  * read. htttp.md documents richer paths; adopt them when tetrisd does. */
-#define CMD_PATH "/"
+/* Content-Type values fixed by the handout: commands one way, state the
+ * other. */
+#define CT_COMMAND "application/tetris-command"
 
 /* --- connect ------------------------------------------------------------- */
 
@@ -114,8 +116,8 @@ int client_fd(const Client *c)
 /* --- send ---------------------------------------------------------------- */
 
 /* Serialize one request and hand it to the session layer. */
-static int send_cmd(Client *c, const char *method, const uint8_t *body,
-                    uint32_t body_len)
+static int send_cmd(Client *c, const char *method, const char *path,
+                    const uint8_t *body, uint32_t body_len)
 {
     if (c->fd < 0)
         return -1;
@@ -123,7 +125,10 @@ static int send_cmd(Client *c, const char *method, const uint8_t *body,
     htttp_request_t req;
     memset(&req, 0, sizeof req);
     snprintf(req.method, sizeof req.method, "%s", method);
-    snprintf(req.path, sizeof req.path, "%s", CMD_PATH);
+    snprintf(req.path, sizeof req.path, "%s", path);
+    if (body_len > 0)
+        (void)htttp_header_set(req.headers, &req.n_headers, "Content-Type",
+                               CT_COMMAND);
     req.body = body;
     req.body_len = body_len;
 
@@ -134,19 +139,36 @@ static int send_cmd(Client *c, const char *method, const uint8_t *body,
     return session_send(&c->sh, out, out_len) == SESSION_OK ? 0 : -1;
 }
 
-/* One raw byte of argument. Matches body_byte() on the server: the value is
- * the byte itself, NOT its ASCII digit. Sending "1" instead of 0x01 would read
- * as 49 there. */
-static int send_flag(Client *c, const char *method, uint8_t v)
+/* The two path shapes the handout fixes. room_path takes an id because JOIN
+ * names the room it is ASKING for, before any UPD_SESSION has arrived;
+ * player_path is only used mid-round, when both ids are known. */
+static void room_path(char *out, size_t cap, int room)
 {
-    return send_cmd(c, method, &v, 1);
+    snprintf(out, cap, "/room/%d", room);
+}
+
+static void player_path(const Client *c, char *out, size_t cap)
+{
+    snprintf(out, cap, "/room/%d/player/%d", c->session.room_id,
+             c->session.player_id);
+}
+
+/* One word of argument: LEFT/RIGHT, CW/CCW, SOFT/HARD. See body_is(). */
+static int send_word(Client *c, const char *method, const char *word)
+{
+    char path[HTTTP_MAX_PATH];
+    player_path(c, path, sizeof path);
+    return send_cmd(c, method, path, (const uint8_t *)word,
+                    (uint32_t)strlen(word));
 }
 
 int client_join(Client *c, uint8_t room_id)
 {
     c->room_req = room_id;
     c->assume_owner = (room_id == 0); /* see client.h */
-    if (send_flag(c, "JOIN", room_id) != 0)
+    char path[HTTTP_MAX_PATH];
+    room_path(path, sizeof path, room_id);
+    if (send_cmd(c, "JOIN", path, NULL, 0) != 0)
         return -1;
     c->phase = CLI_WAITING; /* optimistic: no ack exists */
     return 0;
@@ -154,7 +176,13 @@ int client_join(Client *c, uint8_t room_id)
 
 int client_leave(Client *c)
 {
-    int rc = send_cmd(c, "LEAVE", NULL, 0);
+    /* Built first: the optimistic reset below clears the id the path needs.
+     * Falls back to the room we asked for if no UPD_SESSION has landed. */
+    char path[HTTTP_MAX_PATH];
+    room_path(path, sizeof path,
+              c->have_session ? c->session.room_id : c->room_req);
+
+    int rc = send_cmd(c, "LEAVE", path, NULL, 0);
     c->phase = CLI_CONNECTED;
     c->room_req = 0;
     c->assume_owner = false;
@@ -174,23 +202,28 @@ int client_leave(Client *c)
 
 int client_start(Client *c)
 {
-    return send_cmd(c, "START", NULL, 0);
+    char path[HTTTP_MAX_PATH];
+    room_path(path, sizeof path,
+              c->have_session ? c->session.room_id : c->room_req);
+    return send_cmd(c, "START", path, NULL, 0);
 }
 int client_move(Client *c, int right)
 {
-    return send_flag(c, "MOVE", right ? 1 : 0);
+    return send_word(c, "MOVE", right ? "RIGHT" : "LEFT");
 }
 int client_rotate(Client *c, int right)
 {
-    return send_flag(c, "ROTATE", right ? 1 : 0);
+    return send_word(c, "ROTATE", right ? "CW" : "CCW");
 }
 int client_drop(Client *c, int hard)
 {
-    return send_flag(c, "DROP", hard ? 1 : 0);
+    return send_word(c, "DROP", hard ? "HARD" : "SOFT");
 }
 int client_hold(Client *c)
 {
-    return send_cmd(c, "HOLD", NULL, 0);
+    char path[HTTTP_MAX_PATH];
+    player_path(c, path, sizeof path);
+    return send_cmd(c, "HOLD", path, NULL, 0);
 }
 
 /* --- auth ------------------------------------------------------------- */
@@ -211,7 +244,8 @@ static int send_auth(Client *c, AuthMethod method, const char *wire_method,
     int n = snprintf(body, sizeof body, "%s\n%s", username, password);
     int rc = (n < 0 || (size_t)n >= sizeof body)
                  ? -1
-                 : send_cmd(c, wire_method, (const uint8_t *)body, (uint32_t)n);
+                 : send_cmd(c, wire_method, "/auth", (const uint8_t *)body,
+                             (uint32_t)n);
     /* The typed password lived here, on our own stack, for exactly this
      * call - scrub it on every exit rather than let it wait for the frame
      * that reuses this stack slot to overwrite it. */
@@ -232,7 +266,7 @@ int client_register(Client *c, const char *username, const char *password)
 int client_guest(Client *c)
 {
     c->auth_pending = AUTH_GUEST;
-    return send_cmd(c, "GUEST", NULL, 0);
+    return send_cmd(c, "GUEST", "/auth", NULL, 0);
 }
 
 /* --- receive ------------------------------------------------------------- */
@@ -297,7 +331,7 @@ static ClientEvent net_service(Client *c)
     if (htttp_parse_request(c->rxbuf, len, &req) != HTTTP_OK)
         return CLI_EV_NONE;
 
-    if (strcmp(req.method, "UPD_GAME") == 0)
+    if (strcmp(req.method, "STATE") == 0)
     {
         /*
          * Exact-length check before the copy.
