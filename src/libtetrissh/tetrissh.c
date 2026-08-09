@@ -140,15 +140,24 @@ int session_connect(session_t *s, int fd, const char *ca_path)
         goto fail;
     }
 
+    /* Logged here rather than inside verify_server_cert: common.c is PA2's and
+     * may not be modified, so the record is emitted by its caller, which knows
+     * the same two facts - which CA was used, and whether it vouched. */
+    log_send(LOG_DEBUG, "verifying server certificate fd=%d ca=%s", fd,
+             ca_path);
     server_cert = load_cert_bytes(server_cert_buf, server_cert_len);
-    if (!server_cert || !verify_server_cert(server_cert, ca_path))
+    int cert_ok = server_cert && verify_server_cert(server_cert, ca_path);
+    (void)log_send(cert_ok ? LOG_INFO : LOG_WARN,
+                   "operation=verify_server_cert phase=complete fd=%d "
+                   "status=%d",
+                   fd, cert_ok);
+    if (!cert_ok)
     {
         TSSH_LOG("tetrissh: server cert not verified\n");
         rc = SESSION_ERR_AUTH;
         goto fail;
     }
     TSSH_LOG("tetrissh: verified server cert\n");
-    log_send(LOG_DEBUG, "secure session fd=%d server certificate verified", fd);
 
     if (!verify_message_pss(server_cert, signed_nonce, signed_nonce_len, nonce,
                             nonce_len))
