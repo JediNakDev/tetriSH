@@ -125,9 +125,16 @@ $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS) $(HEADERS)
 
 # Listed rather than wildcarded: src/tetrisctl also holds control_plane.c, the
 # daemon-side half, which links into bin/tetrisd and not here.
+#
+# src/tetrisd/history.c is the read seam the dashboard's history block and
+# BEST column query directly - see include/tetrisd/history.h. It has no
+# library of its own (one file, two binaries: bin/session and bin/tetrisctl),
+# so it is compiled straight into each, matching src/tetrisctl/control_plane.c's
+# own reverse case.
 $(BIN_DIR)/tetrisctl: LDLIBS += -ltetrisui -lncurses
 $(BIN_DIR)/tetrisctl: src/tetrisctl/tetrisctl.c src/tetrisctl/ctl_client.c \
-                      src/tetrisctl/ctl_lifecycle.c src/tetrisctl/ctl_tui.c \
+                      src/tetrisctl/ctl_lifecycle.c src/tetrisctl/ctl_logtail.c \
+                      src/tetrisctl/ctl_tui.c src/tetrisd/history.c \
                       $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
