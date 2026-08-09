@@ -361,6 +361,126 @@ static int test_rows_reports_extra_fields(void)
     return 0;
 }
 
+/*
+ * Four cases pinning the reply shapes src/tetrisd/history.c's read functions
+ * depend on (issue #79) - none of them exercise anything new in rows.c
+ * itself, since the wire has no notion of ORDER BY or GROUP BY. They exist
+ * so a reader looking for "why does history.c trust field position 0 to be
+ * the newest row" or "why does it never call read_scalar() before checking
+ * rows > 0" finds the answer pinned here, against literal strings, rather
+ * than only in a comment.
+ */
+
+#define REPLY_HISTORY_FIVE_ROWS                                               \
+    "Started a new transaction tid = 9\n"                                     \
+    "The query plan is:\n"                                                    \
+    "  \xcf\x80(history.user_name,history.score,history.lines,history.ts_start,history.ts_end),card:0\n" \
+    "  |\n"                                                                   \
+    "scan(history)\n"                                                         \
+    "\n"                                                                      \
+    "user_name\tscore\tlines\tts_start\tts_end\t\n"                           \
+    "----------------------------------------------\n"                       \
+    "carol\t300\t9\t1050\t1090\n"                                             \
+    "bob\t200\t6\t1030\t1055\n"                                               \
+    "alice\t100\t3\t1000\t1020\n"                                             \
+    "carol\t80\t2\t950\t965\n"                                                \
+    "bob\t50\t1\t900\t910\n"                                                  \
+    "\n"                                                                      \
+    " 5 rows.\n"                                                              \
+    "Transaction 9 committed."
+
+/* history_read_recent()/history_read_player() both trust the wire order to
+ * already be `order by id desc` - the reader has no id column to re-sort by,
+ * only field position, so row 0 must be whatever the wire sent first. */
+static int test_rows_preserve_order_across_several_rows(void)
+{
+    const char *f[5];
+    size_t len[5];
+
+    CHECK(tdb_row_count(REPLY_HISTORY_FIVE_ROWS) == 5, "wrong row count");
+    CHECK(tdb_row_fields(REPLY_HISTORY_FIVE_ROWS, 0, f, len, 5) == 5,
+          "wrong field count");
+    CHECK(len[0] == 5 && memcmp(f[0], "carol", 5) == 0,
+          "row 0 must be the first row the wire sent");
+    CHECK(tdb_row_fields(REPLY_HISTORY_FIVE_ROWS, 4, f, len, 5) == 5,
+          "wrong field count");
+    CHECK(len[0] == 3 && memcmp(f[0], "bob", 3) == 0,
+          "row 4 must be the last row the wire sent, not re-sorted");
+    return 0;
+}
+
+#define REPLY_BEST_SCORES_GROUPED                                             \
+    "Started a new transaction tid = 11\n"                                    \
+    "GROUP BY FIELD : history.user_name\n"                                    \
+    "\n"                                                                      \
+    "user_name\tmax (history.score)\t\n"                                      \
+    "--------------------------------\n"                                      \
+    "alice\t500\n"                                                            \
+    "bob\t90\n"                                                               \
+    "\n"                                                                      \
+    " 2 rows.\n"                                                              \
+    "Transaction 11 committed."
+
+/* history_read_best_scores()'s whole reply shape: one row per distinct
+ * account, two columns. Nothing in rows.c is GROUP BY-specific, but a reader
+ * should find this pinned rather than have to trust that by inference. */
+static int test_rows_group_by_two_columns(void)
+{
+    const char *f[2];
+    size_t len[2];
+
+    CHECK(tdb_row_count(REPLY_BEST_SCORES_GROUPED) == 2, "wrong row count");
+    CHECK(tdb_row_fields(REPLY_BEST_SCORES_GROUPED, 0, f, len, 2) == 2,
+          "wrong field count");
+    CHECK(len[0] == 5 && memcmp(f[0], "alice", 5) == 0, "group 0 name wrong");
+    CHECK(len[1] == 3 && memcmp(f[1], "500", 3) == 0, "group 0 max wrong");
+    CHECK(tdb_row_fields(REPLY_BEST_SCORES_GROUPED, 1, f, len, 2) == 2,
+          "wrong field count");
+    CHECK(len[0] == 3 && memcmp(f[0], "bob", 3) == 0, "group 1 name wrong");
+    return 0;
+}
+
+#define REPLY_AGGREGATE_EMPTY                                                 \
+    "Started a new transaction tid = 12\n"                                    \
+    "max (history.score)\t\n"                                                 \
+    "------------------------\n"                                              \
+    "\n"                                                                      \
+    " 0 rows.\n"                                                              \
+    "Transaction 12 committed."
+
+/*
+ * Whether SimpleDB prints zero rows or one row holding a sentinel for an
+ * aggregate over an empty group is exactly the ambiguity
+ * include/libtetrisdb/socket/db.h documents for tdb_next_id(). history.c's
+ * read_scalar() never has to resolve it: history_read_player() only ever
+ * calls it after an earlier query has already shown the group is non-empty.
+ * This pins the one shape that is documented (zero rows), not the other.
+ */
+static int test_rows_aggregate_over_empty_group(void)
+{
+    CHECK(tdb_row_count(REPLY_AGGREGATE_EMPTY) == 0,
+          "an aggregate over no rows must read as zero rows, not an error");
+    return 0;
+}
+
+/* What an undersized tdb_socket_exec() buffer leaves behind: rows, cut off
+ * before the blank line and trailer that prove the table is complete.
+ * history_read_recent()/history_read_best_scores() depend on this reading as
+ * -1 ("unavailable"), never as a truncated-but-believed row count. */
+static int test_rows_oversized_reply_is_not_a_table(void)
+{
+    static const char *cut_off =
+        "user_name\tscore\tlines\tts_start\tts_end\t\n"
+        "----------------------------------------------\n"
+        "carol\t300\t9\t1050\t1090\n"
+        "bob\t200\t6\t1030\t1055\n"
+        "alice\t100\t3\t1000\t1020";
+
+    CHECK(tdb_row_count(cut_off) == -1,
+          "a reply truncated before its trailer was read as a row count");
+    return 0;
+}
+
 /* === C. Scripted peer: deadlines, markers, and a runner that dies === */
 
 /* What the fake runner does after a client connects. */
@@ -995,6 +1115,13 @@ int main(void)
         test_rows_ignores_the_trailer);
     run("reports a row with more fields than expected",
         test_rows_reports_extra_fields);
+    run("preserves wire order across several rows",
+        test_rows_preserve_order_across_several_rows);
+    run("reads a two-column group-by reply", test_rows_group_by_two_columns);
+    run("reads an aggregate over an empty group as zero rows",
+        test_rows_aggregate_over_empty_group);
+    run("reports an oversized reply as unavailable, not truncated",
+        test_rows_oversized_reply_is_not_a_table);
 
     run("refuses to start a runner it cannot start",
         test_runner_refuses_before_forking);

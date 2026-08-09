@@ -160,6 +160,13 @@ $(BIN_DIR)/test_logd: tests/test_logd.c src/tetrisd/room.c $(BIN_DIR)/tetrisctl 
 $(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -ltetrisutil -lpthread
 
+# history.c pulls in libtetrissh (session_send, for history_offer()'s reply)
+# and libhtttp (the request/response it serializes) on top of what test_db.c
+# needs, so this uses the full $(LIBS)/$(LDLIBS) rather than a hand-picked
+# subset.
+$(BIN_DIR)/test_history: tests/test_history.c src/tetrisd/history.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_history.c src/tetrisd/history.c -o $@ $(LDFLAGS) $(LDLIBS)
+
 $(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
@@ -188,6 +195,11 @@ $(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/
 # no terminal, so unlike the GUI harnesses this one runs unattended.
 $(BIN_DIR)/test_ctl_client: tests/test_ctl_client.c src/tetrisctl/ctl_client.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp -ltetrisutil
+
+# The dashboard's log pane, file-in/lines-out. Pure libc: no tetriSH library
+# at all, so unlike every other tetrisctl test this one needs no LDLIBS.
+$(BIN_DIR)/test_ctl_logtail: tests/test_ctl_logtail.c src/tetrisctl/ctl_logtail.c $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
 $(BIN_DIR)/test_ctl_saturation: tests/test_ctl_saturation.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrisctl $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_ctl_saturation.c -o $@
@@ -228,7 +240,7 @@ TEST_BINS := $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd 
 	$(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
 	$(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input \
 	$(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_client \
-	$(BIN_DIR)/test_authbudget
+	$(BIN_DIR)/test_authbudget $(BIN_DIR)/test_history $(BIN_DIR)/test_ctl_logtail
 
 $(TEST_BINS): $(TEST_HEADERS)
 
@@ -238,6 +250,7 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
+      $(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
       $(BIN_DIR)/test_load \
       $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
@@ -245,6 +258,7 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
 		$(BIN_DIR)/test_shell $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp \
 		$(BIN_DIR)/test_logd $(BIN_DIR)/test_rc $(BIN_DIR)/test_tetrisdb \
 		$(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
+		$(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
 		$(BIN_DIR)/test_load $(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_db \
 		$(BIN_DIR)/test_jwt $(BIN_DIR)/test_auth $(BIN_DIR)/test_authbudget
 
@@ -253,11 +267,14 @@ test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
+      $(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
       $(BIN_DIR)/test_load \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
 	./tests/run_all.sh ci $(BIN_DIR)/test_board $(BIN_DIR)/test_room \
 		$(BIN_DIR)/test_shell $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp \
 		$(BIN_DIR)/test_logd $(BIN_DIR)/test_rc $(BIN_DIR)/test_ctl \
-		$(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_load \
+		$(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
+		$(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
+		$(BIN_DIR)/test_load \
 		$(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_db $(BIN_DIR)/test_jwt \
 		$(BIN_DIR)/test_auth $(BIN_DIR)/test_authbudget
