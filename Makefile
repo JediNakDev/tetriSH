@@ -114,6 +114,17 @@ tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(HEADERS)
 $(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
+# Overrides the pattern rule above: dspawn2 and dcheck are the two system
+# programs that read .tetrishrc's dspawn_pid_dir through libtetrisutil/rc.h's
+# rc_get() (dspawn2 to write its pidfile, dcheck to find it), so both need
+# -ltetrisutil where every other system program is self-contained in
+# TETRISH_LIB_SRCS.
+$(BIN_DIR)/dspawn2: src/tetrish/system_programs/dspawn2.c $(TETRISH_LIB_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) src/tetrish/system_programs/dspawn2.c $(TETRISH_LIB_SRCS) -o $@ $(LDFLAGS) -ltetrisutil
+
+$(BIN_DIR)/dcheck: src/tetrish/system_programs/dcheck.c $(TETRISH_LIB_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) src/tetrish/system_programs/dcheck.c $(TETRISH_LIB_SRCS) -o $@ $(LDFLAGS) -ltetrisutil
+
 $(BIN_DIR)/tetrisd: src/tetrisd/tetrisd.c src/tetrisd/room.c src/tetrisctl/control_plane.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
