@@ -37,13 +37,14 @@
 
 /** How to start a runner. Fixed buffers so an rc overlay can rewrite a field
  * in place, matching tdb_opts_t and tdb_socket_opts_t. */
-typedef struct {
+typedef struct
+{
     char dir[PATH_MAX];  /**< Data directory holding catalog.txt and *.dat. */
     char jar[PATH_MAX];  /**< simpledb.jar for the classpath. */
     char java[PATH_MAX]; /**< java binary, resolved through PATH. */
     char ipc[MAX_IPC_PATH]; /**< Unix socket to bind; the db_ipc rc key. */
-    int  sessions;       /**< Concurrent sessions served; 0 = the default. */
-    int  recover;        /**< Run the startup recovery pass; see below. */
+    int sessions;           /**< Concurrent sessions served; 0 = the default. */
+    int recover;            /**< Run the startup recovery pass; see below. */
 } tdb_runner_opts_t;
 
 /**

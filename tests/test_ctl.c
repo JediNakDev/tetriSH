@@ -12,6 +12,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include "test_output.h"
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -21,10 +22,11 @@
 #include "tetrisd/room.h"
 
 static int failures = 0;
+static int tests_run = 0;
 
-static void check(const char *what, int ok) {
-    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
-    if (!ok) failures++;
+static void check(const char *what, int ok)
+{
+    test_output_check(&tests_run, &failures, what, ok);
 }
 
 /*
@@ -35,20 +37,24 @@ static void check(const char *what, int ok) {
  * after dispatch has finished with the other.
  */
 static int run_verb(int verb, int room, int player, char *body, size_t cap,
-                    CtlAfter *after, int *kick_fd) {
+                    CtlAfter *after, int *kick_fd)
+{
     int sv[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 
-    CtlReq req = { .fd = sv[1], .verb = verb, .room = room, .player = player };
+    CtlReq req = {.fd = sv[1], .verb = verb, .room = room, .player = player};
 
     int local_kick = -1;
     CtlAfter a = ctl_dispatch(&req, &local_kick);
-    if (after)   *after = a;
-    if (kick_fd) *kick_fd = local_kick;
+    if (after)
+        *after = a;
+    if (kick_fd)
+        *kick_fd = local_kick;
 
     static uint8_t frame[CTL_MAX_FRAME];
     uint32_t len = 0;
-    if (ctl_frame_read(sv[0], frame, sizeof frame, &len) != 0) {
+    if (ctl_frame_read(sv[0], frame, sizeof frame, &len) != 0)
+    {
         close(sv[0]);
         return -1;
     }
@@ -59,13 +65,16 @@ static int run_verb(int verb, int room, int player, char *body, size_t cap,
         return -1;
 
     size_t n = res.body_len < cap - 1 ? res.body_len : cap - 1;
-    if (res.body && n > 0) memcpy(body, res.body, n);
+    if (res.body && n > 0)
+        memcpy(body, res.body, n);
     body[n] = '\0';
 
     return res.status;
 }
 
-int main(void) {
+int main(void)
+{
+    test_output_begin("test_ctl");
     /* Sets the start time ctl reports as uptime, and exercises bind + the
      * stale-socket guard on a path that is nobody else's. */
     int rc = ctl_open("/tmp/tetrisd-test.ctl", -1, -1, -1);
@@ -79,7 +88,7 @@ int main(void) {
     status = run_verb(CTL_VERB_STATUS, 0, 0, body, sizeof body, NULL, NULL);
     check("STATUS on empty server -> 200", status == 200);
     check("STATUS reports no sessions", strstr(body, "\"sessions\":0") != NULL);
-    check("STATUS reports no rooms",    strstr(body, "\"rooms\":0") != NULL);
+    check("STATUS reports no rooms", strstr(body, "\"rooms\":0") != NULL);
 
     status = run_verb(CTL_VERB_ROOMS, 0, 0, body, sizeof body, NULL, NULL);
     check("ROOMS on empty server -> 200", status == 200);
@@ -93,26 +102,28 @@ int main(void) {
     client_add(a[0], 4242);
     client_add(b[0], 4243);
 
-    AdminMsg join = { .type = ADMIN_JOIN, .room_id = 1 };
+    AdminMsg join = {.type = ADMIN_JOIN, .room_id = 1};
     client_handle(a[0], &join);
     client_handle(b[0], &join);
 
     status = run_verb(CTL_VERB_STATUS, 0, 0, body, sizeof body, NULL, NULL);
-    check("STATUS counts both sessions", strstr(body, "\"sessions\":2") != NULL);
-    check("STATUS counts the room",      strstr(body, "\"rooms\":1") != NULL);
+    check("STATUS counts both sessions",
+          strstr(body, "\"sessions\":2") != NULL);
+    check("STATUS counts the room", strstr(body, "\"rooms\":1") != NULL);
 
     status = run_verb(CTL_VERB_ROOMS, 0, 0, body, sizeof body, NULL, NULL);
     check("ROOMS -> 200", status == 200);
-    check("ROOMS names room 1",     strstr(body, "\"id\":1") != NULL);
+    check("ROOMS names room 1", strstr(body, "\"id\":1") != NULL);
     check("ROOMS counts 2 members", strstr(body, "\"members\":2") != NULL);
     check("ROOMS reports an owner", strstr(body, "\"owner\":0") != NULL);
 
     status = run_verb(CTL_VERB_PLAYERS, 0, 0, body, sizeof body, NULL, NULL);
     check("PLAYERS -> 200", status == 200);
-    check("PLAYERS shows the first pid",  strstr(body, "\"pid\":4242") != NULL);
+    check("PLAYERS shows the first pid", strstr(body, "\"pid\":4242") != NULL);
     check("PLAYERS shows the second pid", strstr(body, "\"pid\":4243") != NULL);
-    check("PLAYERS marks the owner",      strstr(body, "\"owner\":true") != NULL);
-    check("PLAYERS marks the non-owner",  strstr(body, "\"owner\":false") != NULL);
+    check("PLAYERS marks the owner", strstr(body, "\"owner\":true") != NULL);
+    check("PLAYERS marks the non-owner",
+          strstr(body, "\"owner\":false") != NULL);
 
     /* --- kick ------------------------------------------------------------ */
     CtlAfter after = CTL_AFTER_NONE;
@@ -128,8 +139,7 @@ int main(void) {
 
     status = run_verb(CTL_VERB_KICK, 1, 1, body, sizeof body, &after, &kicked);
     check("KICK -> 200", status == 200);
-    check("KICK asks the caller to drop the session",
-          after == CTL_AFTER_KICK);
+    check("KICK asks the caller to drop the session", after == CTL_AFTER_KICK);
     check("KICK names the victim's fd", kicked == b[0]);
 
     /*
@@ -139,8 +149,13 @@ int main(void) {
      */
     AdminMsg got;
     int drained = 0;
-    while (adminmsg_read(b[1], &got) == 1) {
-        if (got.type == ADMIN_REJECT && got.reason == 403) { drained = 1; break; }
+    while (adminmsg_read(b[1], &got) == 1)
+    {
+        if (got.type == ADMIN_REJECT && got.reason == 403)
+        {
+            drained = 1;
+            break;
+        }
     }
     check("victim receives a 403 reject", drained == 1);
 
@@ -151,12 +166,13 @@ int main(void) {
     /* --- shutdown replies before anything comes down --------------------- */
     status = run_verb(CTL_VERB_SHUTDOWN, 0, 0, body, sizeof body, &after, NULL);
     check("SHUTDOWN -> 200", status == 200);
-    check("SHUTDOWN asks the caller to tear down",
-          after == CTL_AFTER_SHUTDOWN);
+    check("SHUTDOWN asks the caller to tear down", after == CTL_AFTER_SHUTDOWN);
 
-    close(a[0]); close(a[1]);
-    close(b[0]); close(b[1]);
+    close(a[0]);
+    close(a[1]);
+    close(b[0]);
+    close(b[1]);
 
-    printf("\n%s\n", failures == 0 ? "all ctl tests passed" : "FAILURES");
+    test_output_summary(tests_run, failures, 0);
     return failures == 0 ? 0 : 1;
 }

@@ -245,7 +245,7 @@ static int send_auth(Client *c, AuthMethod method, const char *wire_method,
     int rc = (n < 0 || (size_t)n >= sizeof body)
                  ? -1
                  : send_cmd(c, wire_method, "/auth", (const uint8_t *)body,
-                             (uint32_t)n);
+                            (uint32_t)n);
     /* The typed password lived here, on our own stack, for exactly this
      * call - scrub it on every exit rather than let it wait for the frame
      * that reuses this stack slot to overwrite it. */

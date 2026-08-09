@@ -70,7 +70,7 @@ typedef enum
     CLI_EV_RESULT,     /* the round ended; see last_winner                  */
     CLI_EV_REJECT,     /* the server refused a command; see last_reject     */
     CLI_EV_DISCONNECT, /* transport is dead; the caller must stop           */
-    CLI_EV_AUTH_OK,    /* LOGIN/REGISTER/GUEST succeeded (2xx); see auth_reply */
+    CLI_EV_AUTH_OK, /* LOGIN/REGISTER/GUEST succeeded (2xx); see auth_reply */
     /* net_service() answered an in-flight auth request but has not yet
      * decided success/failure or counted it. client_service() folds this into
      * CLI_EV_AUTH_OK or CLI_EV_REJECT via fold_auth_reply() before returning,

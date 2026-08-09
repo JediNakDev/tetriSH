@@ -10,29 +10,30 @@
  */
 
 #include <stdbool.h>
-#include <stdio.h>    /* snprintf */
+#include <stdio.h> /* snprintf */
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "tetrisd/tetrisd.h"   /* MAX_SESSIONS / MAX_ROOMS / MAX_ROOM_MEMBERS */
+#include "tetrisd/tetrisd.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_ROOM_MEMBERS */
 #include "tetrisd/room.h"
 #include "libcommon/logmsg.h"
 
 /* Admin-side record of one connected session. */
-typedef struct {
-    int          fd;      /* socketpair to the session; -1 = free slot */
-    pid_t        pid;
-    SessionState state;   /* phase, room_id, player_id, is_owner       */
+typedef struct
+{
+    int fd; /* socketpair to the session; -1 = free slot */
+    pid_t pid;
+    SessionState state; /* phase, room_id, player_id, is_owner       */
 
     /*
      * Live scoreboard figures, updated by ADMIN_SCORE as the player clears
      * lines - not just the final total at game over. These are what the room
      * publishes to everyone so each client can watch the others' progress.
      */
-    int  score;
-    int  lines;
+    int score;
+    int lines;
 
     /*
      * Display name. Today the server assigns "Player N" on join, because no
@@ -44,33 +45,43 @@ typedef struct {
 } Client;
 
 /* One active room, owning the list of its members. */
-typedef struct {
-    int          id;                        /* room number; 0 = free slot   */
-    SessionPhase phase;                     /* WAITING, then PLAYING         */
-    unsigned     seed;                      /* shared piece-stream seed      */
-    int          next_player_id;            /* ids handed out in join order  */
-    int          members[MAX_ROOM_MEMBERS]; /* member session fds            */
-    int          count;                     /* number of members             */
+typedef struct
+{
+    int id;                        /* room number; 0 = free slot   */
+    SessionPhase phase;            /* WAITING, then PLAYING         */
+    unsigned seed;                 /* shared piece-stream seed      */
+    int next_player_id;            /* ids handed out in join order  */
+    int members[MAX_ROOM_MEMBERS]; /* member session fds            */
+    int count;                     /* number of members             */
 } Room;
 
 static Client g_clients[MAX_SESSIONS];
-static Room   g_rooms[MAX_ROOMS];
-static bool   g_inited = false;
-static bool   g_seeded = false;
+static Room g_rooms[MAX_ROOMS];
+static bool g_inited = false;
+static bool g_seeded = false;
 
 /* ---- setup -------------------------------------------------------------- */
 
-static void ensure_init(void) {
-    if (g_inited) return;
-    for (int i = 0; i < MAX_SESSIONS; i++) g_clients[i].fd = -1;  /* 0 is a valid fd */
-    for (int i = 0; i < MAX_ROOMS; i++)  { g_rooms[i].id = 0; g_rooms[i].count = 0; }
+static void ensure_init(void)
+{
+    if (g_inited)
+        return;
+    for (int i = 0; i < MAX_SESSIONS; i++)
+        g_clients[i].fd = -1; /* 0 is a valid fd */
+    for (int i = 0; i < MAX_ROOMS; i++)
+    {
+        g_rooms[i].id = 0;
+        g_rooms[i].count = 0;
+    }
     g_inited = true;
 }
 
 /* Fresh, well-distributed 32-bit seed. Seeded once from time + pid so every
  * server run - and every game - gets a different stream. */
-static unsigned gen_seed(void) {
-    if (!g_seeded) {
+static unsigned gen_seed(void)
+{
+    if (!g_seeded)
+    {
         srand((unsigned)time(NULL) ^ (unsigned)getpid());
         g_seeded = true;
     }
@@ -81,71 +92,93 @@ static unsigned gen_seed(void) {
 
 /* ---- lookups ------------------------------------------------------------ */
 
-static Client *client_find(int fd) {
+static Client *client_find(int fd)
+{
     for (int i = 0; i < MAX_SESSIONS; i++)
-        if (g_clients[i].fd == fd) return &g_clients[i];
+        if (g_clients[i].fd == fd)
+            return &g_clients[i];
     return NULL;
 }
 
-static Client *client_alloc(int fd, pid_t pid) {
-    for (int i = 0; i < MAX_SESSIONS; i++) {
-        if (g_clients[i].fd < 0) {
+static Client *client_alloc(int fd, pid_t pid)
+{
+    for (int i = 0; i < MAX_SESSIONS; i++)
+    {
+        if (g_clients[i].fd < 0)
+        {
             Client *c = &g_clients[i];
             c->fd = fd;
             c->pid = pid;
-            c->state.phase     = SESSION_IDLE;
-            c->state.room_id   = ROOM_NONE;
+            c->state.phase = SESSION_IDLE;
+            c->state.room_id = ROOM_NONE;
             c->state.player_id = 0;
-            c->state.is_owner  = false;
+            c->state.is_owner = false;
             /* Slots are recycled, so a fresh client would otherwise inherit
              * the previous occupant's final score and could win a round it
              * never played. */
-            c->score           = 0;
+            c->score = 0;
             return c;
         }
     }
-    return NULL;   /* table full */
+    return NULL; /* table full */
 }
 
-static Room *room_find(int id) {
-    if (id <= 0) return NULL;
+static Room *room_find(int id)
+{
+    if (id <= 0)
+        return NULL;
     for (int i = 0; i < MAX_ROOMS; i++)
-        if (g_rooms[i].id == id) return &g_rooms[i];
+        if (g_rooms[i].id == id)
+            return &g_rooms[i];
     return NULL;
 }
 
-/* Create a room. id > 0 uses that number; id == 0 picks the smallest free one. */
-static Room *room_create(int id) {
-    if (id == 0) {
-        for (int cand = 1; ; cand++)
-            if (!room_find(cand)) { id = cand; break; }
+/* Create a room. id > 0 uses that number; id == 0 picks the smallest free one.
+ */
+static Room *room_create(int id)
+{
+    if (id == 0)
+    {
+        for (int cand = 1;; cand++)
+            if (!room_find(cand))
+            {
+                id = cand;
+                break;
+            }
     }
-    for (int i = 0; i < MAX_ROOMS; i++) {
-        if (g_rooms[i].id == 0) {
+    for (int i = 0; i < MAX_ROOMS; i++)
+    {
+        if (g_rooms[i].id == 0)
+        {
             Room *r = &g_rooms[i];
-            r->id             = id;
-            r->phase          = SESSION_WAITING;
-            r->seed           = 0;
+            r->id = id;
+            r->phase = SESSION_WAITING;
+            r->seed = 0;
             r->next_player_id = 0;
-            r->count          = 0;
+            r->count = 0;
             return r;
         }
     }
-    return NULL;   /* room table full */
+    return NULL; /* room table full */
 }
 
 /* ---- room membership ---------------------------------------------------- */
 
-static bool room_add_member(Room *r, int fd) {
-    if (r->count >= MAX_ROOM_MEMBERS) return false;   /* room full */
+static bool room_add_member(Room *r, int fd)
+{
+    if (r->count >= MAX_ROOM_MEMBERS)
+        return false; /* room full */
     r->members[r->count++] = fd;
     return true;
 }
 
-static void room_del_member(Room *r, int fd) {
-    for (int i = 0; i < r->count; i++) {
-        if (r->members[i] == fd) {
-            r->members[i] = r->members[--(r->count)];   /* swap-remove */
+static void room_del_member(Room *r, int fd)
+{
+    for (int i = 0; i < r->count; i++)
+    {
+        if (r->members[i] == fd)
+        {
+            r->members[i] = r->members[--(r->count)]; /* swap-remove */
             return;
         }
     }
@@ -163,22 +196,28 @@ static int g_wedged[WEDGED_MAX];
 static int g_wedged_n = 0;
 
 /* Dedup: one broadcast can hit the same bad session several times. */
-static void mark_wedged(int fd) {
+static void mark_wedged(int fd)
+{
     for (int i = 0; i < g_wedged_n; i++)
-        if (g_wedged[i] == fd) return;
+        if (g_wedged[i] == fd)
+            return;
     if (g_wedged_n < WEDGED_MAX)
         g_wedged[g_wedged_n++] = fd;
 }
 
-int client_take_wedged(void) {
-    if (g_wedged_n == 0) return -1;
+int client_take_wedged(void)
+{
+    if (g_wedged_n == 0)
+        return -1;
     int fd = g_wedged[0];
-    for (int i = 1; i < g_wedged_n; i++) g_wedged[i - 1] = g_wedged[i];
+    for (int i = 1; i < g_wedged_n; i++)
+        g_wedged[i - 1] = g_wedged[i];
     g_wedged_n--;
     return fd;
 }
 
-static void send_msg(int fd, const AdminMsg *m) {
+static void send_msg(int fd, const AdminMsg *m)
+{
     /* A full socketpair means this session is finished, not merely slow. The
      * message cannot just be skipped - a partial write desyncs the stream - so
      * record the fd and let the admin close it. -1 is left alone: that fd is
@@ -188,10 +227,11 @@ static void send_msg(int fd, const AdminMsg *m) {
 }
 
 /* Push a session its current SessionState (phase / room / owner). */
-static void send_session(const Client *c) {
+static void send_session(const Client *c)
+{
     AdminMsg m;
     memset(&m, 0, sizeof m);
-    m.type    = ADMIN_SESSION;
+    m.type = ADMIN_SESSION;
     m.session = c->state;
     send_msg(c->fd, &m);
 }
@@ -204,15 +244,17 @@ static void send_session(const Client *c) {
  * successful one from the client's side - it sent a command and heard nothing
  * either way. `reason` is an htttp status; the session forwards it verbatim.
  */
-static void send_reject(const Client *c, int reason) {
+static void send_reject(const Client *c, int reason)
+{
     AdminMsg m;
     memset(&m, 0, sizeof m);
-    m.type   = ADMIN_REJECT;
+    m.type = ADMIN_REJECT;
     m.reason = reason;
     send_msg(c->fd, &m);
 }
 
-static void room_broadcast(const Room *r, const AdminMsg *m) {
+static void room_broadcast(const Room *r, const AdminMsg *m)
+{
     for (int i = 0; i < r->count; i++)
         send_msg(r->members[i], m);
 }
@@ -236,20 +278,24 @@ static void room_broadcast(const Room *r, const AdminMsg *m) {
  * id from the same fields, so the lobby and the scoreboard cannot disagree
  * about who is present or what they are called.
  */
-static void room_push_sessions(Room *r) {
-    if (!r || r->id == 0 || r->count == 0) return;
+static void room_push_sessions(Room *r)
+{
+    if (!r || r->id == 0 || r->count == 0)
+        return;
 
     RoomMember roster[MAX_STANDINGS];
     int n = 0;
 
-    for (int i = 0; i < r->count; i++) {
+    for (int i = 0; i < r->count; i++)
+    {
         const Client *c = client_find(r->members[i]);
-        if (!c) continue;
+        if (!c)
+            continue;
 
         RoomMember rm;
         memset(&rm, 0, sizeof rm);
         rm.player_id = c->state.player_id;
-        rm.is_owner  = c->state.is_owner;
+        rm.is_owner = c->state.is_owner;
         snprintf(rm.name, sizeof rm.name, "%s", c->name);
 
         /* Bounded insertion, so an over-large room keeps the lowest ids
@@ -257,20 +303,24 @@ static void room_push_sessions(Room *r) {
         int pos = 0;
         while (pos < n && roster[pos].player_id < rm.player_id)
             pos++;
-        if (pos >= MAX_STANDINGS) continue;
+        if (pos >= MAX_STANDINGS)
+            continue;
 
         int last = (n < MAX_STANDINGS) ? n : MAX_STANDINGS - 1;
         for (int k = last; k > pos; k--)
             roster[k] = roster[k - 1];
         roster[pos] = rm;
-        if (n < MAX_STANDINGS) n++;
+        if (n < MAX_STANDINGS)
+            n++;
     }
 
     /* Each member gets its OWN SessionState - phase and is_owner differ per
      * client - carrying the one shared roster. */
-    for (int i = 0; i < r->count; i++) {
+    for (int i = 0; i < r->count; i++)
+    {
         Client *c = client_find(r->members[i]);
-        if (!c) continue;
+        if (!c)
+            continue;
         memcpy(c->state.roster, roster, (size_t)n * sizeof roster[0]);
         c->state.roster_count = n;
         send_session(c);
@@ -287,8 +337,10 @@ static void room_push_sessions(Room *r) {
  * scoreboard is the version every player has been watching.
  */
 static bool standing_ranks_before(const PlayerStanding *a,
-                                  const PlayerStanding *b) {
-    if (a->score != b->score) return a->score > b->score;
+                                  const PlayerStanding *b)
+{
+    if (a->score != b->score)
+        return a->score > b->score;
     return a->player_id < b->player_id;
 }
 
@@ -307,22 +359,26 @@ static bool standing_ranks_before(const PlayerStanding *a,
  * over-large room still reports the genuine top eight rather than whoever
  * happened to join first.
  */
-static void room_push_standings(const Room *r) {
-    if (!r || r->id == 0 || r->count == 0) return;
+static void room_push_standings(const Room *r)
+{
+    if (!r || r->id == 0 || r->count == 0)
+        return;
 
     AdminMsg m;
     memset(&m, 0, sizeof m);
     m.type = ADMIN_STANDINGS;
 
-    for (int i = 0; i < r->count; i++) {
+    for (int i = 0; i < r->count; i++)
+    {
         const Client *c = client_find(r->members[i]);
-        if (!c) continue;
+        if (!c)
+            continue;
 
         PlayerStanding st;
         memset(&st, 0, sizeof st);
         st.player_id = c->state.player_id;
-        st.score     = c->score;
-        st.lines     = c->lines;
+        st.score = c->score;
+        st.lines = c->lines;
         st.game_over = (c->state.phase == SESSION_GAME_OVER);
         snprintf(st.name, sizeof st.name, "%s", c->name);
 
@@ -332,16 +388,18 @@ static void room_push_standings(const Room *r) {
                standing_ranks_before(&m.standings[pos], &st))
             pos++;
 
-        if (pos >= MAX_STANDINGS) continue;   /* outranked by a full board */
+        if (pos >= MAX_STANDINGS)
+            continue; /* outranked by a full board */
 
         /* Shift the tail down one, dropping the last if we are already full. */
-        int last = (m.standing_count < MAX_STANDINGS)
-                 ? m.standing_count : MAX_STANDINGS - 1;
+        int last = (m.standing_count < MAX_STANDINGS) ? m.standing_count
+                                                      : MAX_STANDINGS - 1;
         for (int k = last; k > pos; k--)
             m.standings[k] = m.standings[k - 1];
 
         m.standings[pos] = st;
-        if (m.standing_count < MAX_STANDINGS) m.standing_count++;
+        if (m.standing_count < MAX_STANDINGS)
+            m.standing_count++;
     }
 
     room_broadcast(r, &m);
@@ -355,8 +413,10 @@ static void room_check_round_end(Room *r);
 
 /* JOIN(room_id): 0 = create a new room, >0 = join that room (creating it if it
  * does not exist yet). First member of a room becomes its owner. */
-static int handle_join(Client *c, const AdminMsg *msg) {
-    if (c->state.room_id != ROOM_NONE) {         /* already in a room */
+static int handle_join(Client *c, const AdminMsg *msg)
+{
+    if (c->state.room_id != ROOM_NONE)
+    { /* already in a room */
         send_reject(c, REJECT_CONFLICT);
         return REJECT_CONFLICT;
     }
@@ -373,25 +433,29 @@ static int handle_join(Client *c, const AdminMsg *msg) {
      * others played, unable to do anything until the round ended. Rejecting is
      * honest; silently admitting them was not.
      */
-    if (r && r->phase == SESSION_PLAYING) {
+    if (r && r->phase == SESSION_PLAYING)
+    {
         send_reject(c, REJECT_CONFLICT);
         return REJECT_CONFLICT;
     }
 
-    if (!r) r = room_create(want);
-    if (!r) {                                    /* room table full */
+    if (!r)
+        r = room_create(want);
+    if (!r)
+    { /* room table full */
         send_reject(c, REJECT_FULL);
         return REJECT_FULL;
     }
-    if (!room_add_member(r, c->fd)) {             /* room full */
+    if (!room_add_member(r, c->fd))
+    { /* room full */
         send_reject(c, REJECT_FULL);
         return REJECT_FULL;
     }
 
-    c->state.room_id   = r->id;
+    c->state.room_id = r->id;
     c->state.player_id = r->next_player_id++;
-    c->state.is_owner  = (r->count == 1);        /* first member = owner */
-    c->state.phase     = SESSION_WAITING;
+    c->state.is_owner = (r->count == 1); /* first member = owner */
+    c->state.phase = SESSION_WAITING;
 
     /* Use the supplied name if non-empty, else Player %d. Empty is what
      * today's clients send and what a guest sends, so this is unchanged
@@ -423,41 +487,52 @@ static int handle_join(Client *c, const AdminMsg *msg) {
     return 0;
 }
 
-static void handle_leave(Client *c) {
-    int  room_id   = c->state.room_id;
-    int  player_id = c->state.player_id;
+static void handle_leave(Client *c)
+{
+    int room_id = c->state.room_id;
+    int player_id = c->state.player_id;
     bool was_owner = c->state.is_owner;
-    if (room_id == ROOM_NONE) { send_session(c); return; }
+    if (room_id == ROOM_NONE)
+    {
+        send_session(c);
+        return;
+    }
 
     Room *r = room_find(room_id);
-    if (r) room_del_member(r, c->fd);
+    if (r)
+        room_del_member(r, c->fd);
 
-    c->state.room_id   = ROOM_NONE;
+    c->state.room_id = ROOM_NONE;
     c->state.player_id = 0;
-    c->state.is_owner  = false;
-    c->state.phase     = SESSION_IDLE;
-    c->score           = 0;         /* not this room's business any more */
+    c->state.is_owner = false;
+    c->state.phase = SESSION_IDLE;
+    c->score = 0; /* not this room's business any more */
     /* The roster we were carrying belongs to a room we are no longer in; the
      * lobby must not keep showing it. */
     c->state.roster_count = 0;
-    send_session(c);                             /* now idle */
+    send_session(c); /* now idle */
     (void)log_send(LOG_INFO,
                    "operation=handle_leave phase=complete room=%d player=%d "
                    "pid=%ld owner=%d status=0",
                    room_id, player_id, (long)c->pid, was_owner);
 
-    if (r) {
-        if (r->count == 0) {
-            r->id = 0;                           /* free the empty room */
+    if (r)
+    {
+        if (r->count == 0)
+        {
+            r->id = 0; /* free the empty room */
             (void)log_send(LOG_INFO,
                            "operation=handle_leave event=room_removed room=%d "
                            "status=0",
                            room_id);
-        } else {
-            if (was_owner)                       /* promote a new owner */
+        }
+        else
+        {
+            if (was_owner) /* promote a new owner */
             {
                 Client *o = client_find(r->members[0]);
-                if (o) {
+                if (o)
+                {
                     o->state.is_owner = true;
                     (void)log_send(
                         LOG_INFO,
@@ -485,35 +560,41 @@ static void handle_leave(Client *c) {
 
 /* START: owner only. Roll a fresh seed and hand the SAME seed to every member
  * so all boards generate the identical piece stream. */
-static int handle_start(Client *c) {
-    if (c->state.room_id == ROOM_NONE) {         /* not in a room */
+static int handle_start(Client *c)
+{
+    if (c->state.room_id == ROOM_NONE)
+    { /* not in a room */
         send_reject(c, REJECT_CONFLICT);
         return REJECT_CONFLICT;
     }
-    if (!c->state.is_owner) {                    /* only the owner may start */
+    if (!c->state.is_owner)
+    { /* only the owner may start */
         send_reject(c, REJECT_NOT_OWNER);
         return REJECT_NOT_OWNER;
     }
 
     Room *r = room_find(c->state.room_id);
-    if (!r || r->phase == SESSION_PLAYING) {     /* already running */
+    if (!r || r->phase == SESSION_PLAYING)
+    { /* already running */
         send_reject(c, REJECT_CONFLICT);
         return REJECT_CONFLICT;
     }
 
-    r->seed  = gen_seed();
+    r->seed = gen_seed();
     r->phase = SESSION_PLAYING;
     (void)log_send(LOG_INFO,
                    "operation=handle_start phase=complete room=%d members=%d "
                    "seed=%u status=0",
                    r->id, r->count, r->seed);
 
-    for (int i = 0; i < r->count; i++) {         /* admin's own view */
+    for (int i = 0; i < r->count; i++)
+    { /* admin's own view */
         Client *m = client_find(r->members[i]);
-        if (m) m->state.phase = SESSION_PLAYING;
+        if (m)
+            m->state.phase = SESSION_PLAYING;
     }
 
-    AdminMsg m;                                  /* broadcast the shared seed */
+    AdminMsg m; /* broadcast the shared seed */
     memset(&m, 0, sizeof m);
     m.type = ADMIN_SEED;
     m.seed = r->seed;
@@ -527,29 +608,37 @@ static int handle_start(Client *c) {
 }
 
 /* GARBAGE(lines): forward as RECV_GARBAGE to one random other member. */
-static void handle_garbage(Client *c, const AdminMsg *msg) {
-    if (c->state.room_id == ROOM_NONE) return;
-    if (msg->lines <= 0)               return;
+static void handle_garbage(Client *c, const AdminMsg *msg)
+{
+    if (c->state.room_id == ROOM_NONE)
+        return;
+    if (msg->lines <= 0)
+        return;
 
     Room *r = room_find(c->state.room_id);
-    if (!r) return;
+    if (!r)
+        return;
 
     /* Gather the eligible targets before choosing. Picking an index into
      * r->members and re-rolling on a skip would bias toward whoever follows a
      * skipped slot. Players who already topped out are not targets. */
     int cand[MAX_ROOM_MEMBERS];
     int n = 0;
-    for (int i = 0; i < r->count; i++) {
-        if (r->members[i] == c->fd) continue;         /* never the sender */
+    for (int i = 0; i < r->count; i++)
+    {
+        if (r->members[i] == c->fd)
+            continue; /* never the sender */
         Client *t = client_find(r->members[i]);
-        if (!t || t->state.phase != SESSION_PLAYING) continue;
+        if (!t || t->state.phase != SESSION_PLAYING)
+            continue;
         cand[n++] = r->members[i];
     }
-    if (n == 0) return;                               /* nobody left to hit */
+    if (n == 0)
+        return; /* nobody left to hit */
 
     AdminMsg out;
     memset(&out, 0, sizeof out);
-    out.type  = ADMIN_RECV_GARBAGE;
+    out.type = ADMIN_RECV_GARBAGE;
     out.lines = msg->lines;
     send_msg(cand[gen_seed() % (unsigned)n], &out);
 }
@@ -569,12 +658,16 @@ static void handle_garbage(Client *c, const AdminMsg *msg) {
  * The room phase guard keeps it honest: a room in WAITING has no round to end,
  * so a departure from the lobby announces nothing.
  */
-static void room_check_round_end(Room *r) {
-    if (!r || r->phase != SESSION_PLAYING) return;
-    if (r->count == 0)                     return;   /* nobody left to tell */
+static void room_check_round_end(Room *r)
+{
+    if (!r || r->phase != SESSION_PLAYING)
+        return;
+    if (r->count == 0)
+        return; /* nobody left to tell */
 
     /* still someone playing? then the room is not over yet. */
-    for (int i = 0; i < r->count; i++) {
+    for (int i = 0; i < r->count; i++)
+    {
         Client *m = client_find(r->members[i]);
         if (m && m->state.phase != SESSION_GAME_OVER)
             return;
@@ -582,11 +675,13 @@ static void room_check_round_end(Room *r) {
 
     /* everyone finished -> highest score wins */
     int winner = -1, best = -1;
-    for (int i = 0; i < r->count; i++) {
+    for (int i = 0; i < r->count; i++)
+    {
         Client *m = client_find(r->members[i]);
         if (m && (m->score > best ||
-                  (m->score == best && m->state.player_id < winner))) {
-            best   = m->score;
+                  (m->score == best && m->state.player_id < winner)))
+        {
+            best = m->score;
             winner = m->state.player_id;
         }
     }
@@ -599,9 +694,9 @@ static void room_check_round_end(Room *r) {
      * explainable ("first to join wins a tie").
      */
 
-    AdminMsg res;                          /* announce the result */
+    AdminMsg res; /* announce the result */
     memset(&res, 0, sizeof res);
-    res.type   = ADMIN_RESULT;
+    res.type = ADMIN_RESULT;
     res.winner = winner;
     room_broadcast(r, &res);
     (void)log_send(
@@ -611,9 +706,11 @@ static void room_check_round_end(Room *r) {
         r->id, winner, best, r->count);
     /* reset the room so the owner can START another round */
     r->phase = SESSION_WAITING;
-    for (int i = 0; i < r->count; i++) {
+    for (int i = 0; i < r->count; i++)
+    {
         Client *m = client_find(r->members[i]);
-        if (m) {
+        if (m)
+        {
             m->state.phase = SESSION_WAITING;
             /* Stale figures must not decide the next round, nor linger on
              * anyone's scoreboard once it starts. */
@@ -640,12 +737,15 @@ static void room_check_round_end(Room *r) {
  * handful of times per round rather than per tick - which is what keeps this
  * fan-out (one message to every member, per change) affordable.
  */
-static void handle_score(Client *c, const AdminMsg *msg) {
-    if (c->state.room_id == ROOM_NONE) return;
+static void handle_score(Client *c, const AdminMsg *msg)
+{
+    if (c->state.room_id == ROOM_NONE)
+        return;
 
     /* Ignore a report that changes nothing: a duplicate would otherwise cost
      * a broadcast to the whole room for no visible difference. */
-    if (c->score == msg->score && c->lines == msg->lines) return;
+    if (c->score == msg->score && c->lines == msg->lines)
+        return;
 
     c->score = msg->score;
     c->lines = msg->lines;
@@ -656,11 +756,13 @@ static void handle_score(Client *c, const AdminMsg *msg) {
 /* GAMEOVER: a player topped out and reported its final score. The room is only
  * "over" once EVERY member has finished; the highest score then wins (this is a
  * score race, not last-survivor). */
-static void handle_gameover(Client *c, const AdminMsg *msg) {
-    if (c->state.room_id == ROOM_NONE) return;
+static void handle_gameover(Client *c, const AdminMsg *msg)
+{
+    if (c->state.room_id == ROOM_NONE)
+        return;
 
     c->state.phase = SESSION_GAME_OVER;
-    c->score       = msg->score;          /* remember the reported score */
+    c->score = msg->score; /* remember the reported score */
     (void)log_send(LOG_INFO,
                    "operation=handle_gameover phase=complete room=%d "
                    "player=%d score=%d status=0",
@@ -677,9 +779,11 @@ static void handle_gameover(Client *c, const AdminMsg *msg) {
 
 /* ---- public API --------------------------------------------------------- */
 
-void client_add(int fd, pid_t pid) {
+void client_add(int fd, pid_t pid)
+{
     ensure_init();
-    if (client_alloc(fd, pid) != NULL) { /* starts IDLE; the session knows */
+    if (client_alloc(fd, pid) != NULL)
+    { /* starts IDLE; the session knows */
         log_send(LOG_INFO,
                  "operation=client_add phase=complete session_pid=%ld status=0",
                  (long)pid);
@@ -699,7 +803,7 @@ void client_add(int fd, pid_t pid) {
      */
     AdminMsg m;
     memset(&m, 0, sizeof m);
-    m.type   = ADMIN_REJECT;
+    m.type = ADMIN_REJECT;
     m.reason = REJECT_FULL;
     send_msg(fd, &m);
     log_send(LOG_WARN,
@@ -707,57 +811,84 @@ void client_add(int fd, pid_t pid) {
              (long)pid, REJECT_FULL);
 }
 
-void client_handle(int fd, const AdminMsg *msg) {
+void client_handle(int fd, const AdminMsg *msg)
+{
     Client *c = client_find(fd);
-    if (!c) {
-        (void)log_send(
-            LOG_WARN, "operation=client_handle phase=complete status=404");
+    if (!c)
+    {
+        (void)log_send(LOG_WARN,
+                       "operation=client_handle phase=complete status=404");
         return;
     }
 
     int status = 0;
-    switch (msg->type) {
-        case ADMIN_JOIN:     status = handle_join(c, msg); break;
-        case ADMIN_LEAVE:    handle_leave(c);        break;
-        case ADMIN_START:    status = handle_start(c); break;
-        case ADMIN_GARBAGE:  handle_garbage(c, msg); break;
-        case ADMIN_GAMEOVER: handle_gameover(c, msg); break;
-        case ADMIN_SCORE:    handle_score(c, msg);   break;
-        default: status = 400; break; /* admin->session types shouldn't arrive here */
+    switch (msg->type)
+    {
+    case ADMIN_JOIN:
+        status = handle_join(c, msg);
+        break;
+    case ADMIN_LEAVE:
+        handle_leave(c);
+        break;
+    case ADMIN_START:
+        status = handle_start(c);
+        break;
+    case ADMIN_GARBAGE:
+        handle_garbage(c, msg);
+        break;
+    case ADMIN_GAMEOVER:
+        handle_gameover(c, msg);
+        break;
+    case ADMIN_SCORE:
+        handle_score(c, msg);
+        break;
+    default:
+        status = 400;
+        break; /* admin->session types shouldn't arrive here */
     }
-    if (status != 0) {
-        (void)log_send(
-            LOG_WARN, "operation=client_handle phase=complete status=%d",
-            status);
+    if (status != 0)
+    {
+        (void)log_send(LOG_WARN,
+                       "operation=client_handle phase=complete status=%d",
+                       status);
         return;
     }
 }
 
-void client_close(int fd) {
+void client_close(int fd)
+{
     Client *c = client_find(fd);
-    if (!c) {
+    if (!c)
+    {
         log_send(LOG_WARN, "operation=client_close phase=complete status=404");
         return;
     }
 
-    int  room_id   = c->state.room_id;
+    int room_id = c->state.room_id;
     bool was_owner = c->state.is_owner;
 
-    if (room_id != ROOM_NONE) {
+    if (room_id != ROOM_NONE)
+    {
         Room *r = room_find(room_id);
-        if (r) {
+        if (r)
+        {
             room_del_member(r, fd);
-            if (r->count == 0) {
-                r->id = 0;                       /* free the empty room */
+            if (r->count == 0)
+            {
+                r->id = 0; /* free the empty room */
                 (void)log_send(
                     LOG_INFO,
                     "operation=client_close event=room_removed room=%d "
                     "status=0",
                     room_id);
-            } else {
-                if (was_owner) {                 /* promote a new owner */
+            }
+            else
+            {
+                if (was_owner)
+                { /* promote a new owner */
                     Client *o = client_find(r->members[0]);
-                    if (o) {
+                    if (o)
+                    {
                         o->state.is_owner = true;
                         (void)log_send(
                             LOG_INFO,
@@ -781,7 +912,7 @@ void client_close(int fd) {
         }
     }
 
-    c->fd = -1;   /* free the slot (admin thread closes the fd) */
+    c->fd = -1; /* free the slot (admin thread closes the fd) */
     log_send(LOG_INFO,
              "operation=client_close phase=complete room_id=%d status=0",
              room_id);
@@ -789,19 +920,23 @@ void client_close(int fd) {
 
 /* ---- read-only views, for the control plane ----------------------------- */
 
-int client_count(void) {
+int client_count(void)
+{
     ensure_init();
     int n = 0;
     for (int i = 0; i < MAX_SESSIONS; i++)
-        if (g_clients[i].fd >= 0) n++;
+        if (g_clients[i].fd >= 0)
+            n++;
     return n;
 }
 
-int room_count(void) {
+int room_count(void)
+{
     ensure_init();
     int n = 0;
     for (int i = 0; i < MAX_ROOMS; i++)
-        if (g_rooms[i].id != 0) n++;
+        if (g_rooms[i].id != 0)
+            n++;
     return n;
 }
 
@@ -811,22 +946,27 @@ int room_count(void) {
  * with. r->members[0] is not the owner after a swap-remove reorders that
  * array, so the flag on the Client is the only trustworthy source.
  */
-int room_snapshot(RoomInfo *out, int max) {
+int room_snapshot(RoomInfo *out, int max)
+{
     ensure_init();
     int n = 0;
 
-    for (int i = 0; i < MAX_ROOMS && n < max; i++) {
+    for (int i = 0; i < MAX_ROOMS && n < max; i++)
+    {
         const Room *r = &g_rooms[i];
-        if (r->id == 0) continue;
+        if (r->id == 0)
+            continue;
 
-        out[n].id           = r->id;
-        out[n].phase        = (int)r->phase;
-        out[n].members      = r->count;
+        out[n].id = r->id;
+        out[n].phase = (int)r->phase;
+        out[n].members = r->count;
         out[n].owner_player = -1;
 
-        for (int m = 0; m < r->count; m++) {
+        for (int m = 0; m < r->count; m++)
+        {
             const Client *c = client_find(r->members[m]);
-            if (c && c->state.is_owner) {
+            if (c && c->state.is_owner)
+            {
                 out[n].owner_player = c->state.player_id;
                 break;
             }
@@ -836,30 +976,35 @@ int room_snapshot(RoomInfo *out, int max) {
     return n;
 }
 
-int player_snapshot(PlayerInfo *out, int max) {
+int player_snapshot(PlayerInfo *out, int max)
+{
     ensure_init();
     int n = 0;
 
-    for (int i = 0; i < MAX_SESSIONS && n < max; i++) {
+    for (int i = 0; i < MAX_SESSIONS && n < max; i++)
+    {
         const Client *c = &g_clients[i];
-        if (c->fd < 0) continue;
+        if (c->fd < 0)
+            continue;
 
-        out[n].room     = c->state.room_id;
-        out[n].player   = c->state.player_id;
-        out[n].pid      = c->pid;
+        out[n].room = c->state.room_id;
+        out[n].player = c->state.player_id;
+        out[n].pid = c->pid;
         out[n].is_owner = c->state.is_owner ? 1 : 0;
-        out[n].score    = c->score;
-        out[n].lines    = c->lines;
+        out[n].score = c->score;
+        out[n].lines = c->lines;
         snprintf(out[n].name, sizeof out[n].name, "%s", c->name);
         n++;
     }
     return n;
 }
 
-int client_fd_by_player(int room_id, int player_id) {
+int client_fd_by_player(int room_id, int player_id)
+{
     ensure_init();
 
-    for (int i = 0; i < MAX_SESSIONS; i++) {
+    for (int i = 0; i < MAX_SESSIONS; i++)
+    {
         const Client *c = &g_clients[i];
         if (c->fd >= 0 && c->state.room_id == room_id &&
             c->state.player_id == player_id)
@@ -868,7 +1013,8 @@ int client_fd_by_player(int room_id, int player_id) {
     return -1;
 }
 
-pid_t client_pid_of(int fd) {
+pid_t client_pid_of(int fd)
+{
     ensure_init();
     const Client *c = client_find(fd);
     return c ? c->pid : (pid_t)-1;

@@ -39,7 +39,7 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>   /* getenv */
+#include <stdlib.h> /* getenv */
 #include <string.h>
 #include <unistd.h>
 
@@ -71,21 +71,23 @@
  * struct: once written to the pipe, the ctl thread must not touch that fd
  * again, and the admin thread is responsible for replying and closing it.
  */
-typedef enum {
+typedef enum
+{
     CTL_VERB_STATUS = 0,
     CTL_VERB_SHUTDOWN,
     CTL_VERB_ROOMS,
     CTL_VERB_PLAYERS,
     CTL_VERB_KICK,
-    CTL_VERB_RELOAD,   /* accepted, answered 501 - not implemented yet */
-    CTL_VERB_BAD,      /* parsed fine, but not a verb we serve -> 400  */
+    CTL_VERB_RELOAD, /* accepted, answered 501 - not implemented yet */
+    CTL_VERB_BAD,    /* parsed fine, but not a verb we serve -> 400  */
 } CtlVerb;
 
-typedef struct {
-    int fd;      /* accepted control connection; admin owns it now */
-    int verb;    /* CtlVerb                                        */
-    int room;    /* CTL_VERB_KICK: target room id                  */
-    int player;  /* CTL_VERB_KICK: target player_id within room    */
+typedef struct
+{
+    int fd;     /* accepted control connection; admin owns it now */
+    int verb;   /* CtlVerb                                        */
+    int room;   /* CTL_VERB_KICK: target room id                  */
+    int player; /* CTL_VERB_KICK: target player_id within room    */
 } CtlReq;
 
 /* ---- path resolution ---------------------------------------------------- */
@@ -107,9 +109,11 @@ static inline void ctl_socket_path(char *out, size_t out_len)
 /* Loop until `len` bytes have moved. Returns 0, or -1 if the peer is gone. */
 static inline int ctl_write_all(int fd, const uint8_t *p, size_t len)
 {
-    while (len > 0) {
+    while (len > 0)
+    {
         ssize_t n = write(fd, p, len);
-        if (n > 0) {
+        if (n > 0)
+        {
             p += n;
             len -= (size_t)n;
             continue;
@@ -126,9 +130,11 @@ static inline int ctl_write_all(int fd, const uint8_t *p, size_t len)
 static inline int ctl_read_all(int fd, uint8_t *p, size_t len)
 {
     size_t want = len;
-    while (len > 0) {
+    while (len > 0)
+    {
         ssize_t n = read(fd, p, len);
-        if (n > 0) {
+        if (n > 0)
+        {
             p += n;
             len -= (size_t)n;
             continue;
@@ -136,7 +142,7 @@ static inline int ctl_read_all(int fd, uint8_t *p, size_t len)
         if (n == 0)
         {
             int status = len == want ? -2 : -1;
-            return status;   /* clean EOF vs torn frame */
+            return status; /* clean EOF vs torn frame */
         }
         if (errno == EINTR)
             continue;
@@ -149,11 +155,14 @@ static inline int ctl_read_all(int fd, uint8_t *p, size_t len)
 static inline int ctl_frame_write(int fd, const uint8_t *buf, uint32_t len)
 {
     uint8_t prefix[CTL_PREFIX_LEN] = {
-        (uint8_t)(len >> 24), (uint8_t)(len >> 16),
-        (uint8_t)(len >> 8),  (uint8_t)len,
+        (uint8_t)(len >> 24),
+        (uint8_t)(len >> 16),
+        (uint8_t)(len >> 8),
+        (uint8_t)len,
     };
 
-    if (ctl_write_all(fd, prefix, sizeof prefix) != 0) {
+    if (ctl_write_all(fd, prefix, sizeof prefix) != 0)
+    {
         return -1;
     }
     int status = ctl_write_all(fd, buf, len);
@@ -171,7 +180,8 @@ static inline int ctl_frame_read(int fd, uint8_t *buf, uint32_t cap,
 {
     uint8_t prefix[CTL_PREFIX_LEN];
     int rc = ctl_read_all(fd, prefix, sizeof prefix);
-    if (rc != 0) {
+    if (rc != 0)
+    {
         return rc;
     }
 
@@ -181,18 +191,19 @@ static inline int ctl_frame_read(int fd, uint8_t *buf, uint32_t cap,
     /* Bound before allocating attention to it: the length is attacker-supplied
      * even on a local socket, and 0 would leave the caller parsing stale bytes.
      */
-    if (n == 0 || n > cap) {
+    if (n == 0 || n > cap)
+    {
         return -1;
     }
 
-    if (ctl_read_all(fd, buf, n) != 0) {
+    if (ctl_read_all(fd, buf, n) != 0)
+    {
         return -1;
     }
 
     *len = n;
     return 0;
 }
-
 
 /* ---- daemon side (control_plane.c, linked into bin/tetrisd) -------------
  *
@@ -227,7 +238,8 @@ static inline int ctl_frame_read(int fd, uint8_t *buf, uint32_t cap,
  * process state. Keeping that line clean is what stops the poll set from
  * acquiring a second writer.
  */
-typedef enum {
+typedef enum
+{
     CTL_AFTER_NONE = 0,
     CTL_AFTER_SHUTDOWN, /* reply is out; begin graceful teardown */
     CTL_AFTER_KICK,     /* victim fd returned via kick_fd; drop it */

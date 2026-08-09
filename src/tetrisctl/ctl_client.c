@@ -77,9 +77,8 @@ static bool json_bool(const char *json, const char *key)
  * Brace-depth counted rather than split on commas: a player name containing a
  * comma would otherwise cut a row in half.
  */
-static void json_each(const char *json,
-                      void (*fn)(const char *, int, void *), void *ctx,
-                      int *count)
+static void json_each(const char *json, void (*fn)(const char *, int, void *),
+                      void *ctx, int *count)
 {
     const char *p = strchr(json, '[');
     if (!p)
@@ -188,8 +187,8 @@ int ctl_request(const char *sock, const char *method, const char *path,
         close(fd);
         /* Accepted, then silent: the one failure a wedged daemon produces and
          * the reason the TUI passes a shorter timeout than the CLI. */
-        int rc = (e == EAGAIN || e == EWOULDBLOCK) ? CTL_ERR_TIMEOUT
-                                                    : CTL_ERR_IO;
+        int rc =
+            (e == EAGAIN || e == EWOULDBLOCK) ? CTL_ERR_TIMEOUT : CTL_ERR_IO;
         log_send(LOG_ERROR,
                  "operation=ctl_request phase=complete method=%s status=%d",
                  method, rc);
@@ -208,17 +207,16 @@ int ctl_request(const char *sock, const char *method, const char *path,
 
     if (body != NULL && body_cap > 0)
     {
-        uint32_t n = res.body_len < body_cap - 1 ? res.body_len
-                                                 : (uint32_t)body_cap - 1;
+        uint32_t n =
+            res.body_len < body_cap - 1 ? res.body_len : (uint32_t)body_cap - 1;
         if (res.body != NULL && n > 0)
             memcpy(body, res.body, n);
         body[n] = '\0';
     }
-    log_level_t level = res.status >= 500 ? LOG_ERROR
-                          : res.status >= 400 ? LOG_WARN
-                                              : LOG_INFO;
-    log_send(level,
-             "operation=ctl_request phase=complete method=%s status=%d",
+    log_level_t level = res.status >= 500   ? LOG_ERROR
+                        : res.status >= 400 ? LOG_WARN
+                                            : LOG_INFO;
+    log_send(level, "operation=ctl_request phase=complete method=%s status=%d",
              method, res.status);
     return res.status;
 }
@@ -375,14 +373,13 @@ int ctl_refresh(const char *sock, int timeout_ms, CtlSnapshot *snap)
 
 decode_failed:
     snap->stale = true;
-    (void)log_send(LOG_ERROR,
-                   "operation=ctl_refresh phase=complete status=%d",
+    (void)log_send(LOG_ERROR, "operation=ctl_refresh phase=complete status=%d",
                    CTL_ERR_PROTO);
     return CTL_ERR_PROTO;
 
 request_failed:
     snap->stale = true;
-    (void)log_send(LOG_INFO,
-                   "operation=ctl_refresh phase=complete status=%d", rc);
+    (void)log_send(LOG_INFO, "operation=ctl_refresh phase=complete status=%d",
+                   rc);
     return rc;
 }

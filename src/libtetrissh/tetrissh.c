@@ -29,8 +29,7 @@ static int send_u32(int fd, uint32_t value)
 {
     unsigned char buf[FRAME_PREFIX_BYTES] = {
         (unsigned char)(value >> 24), (unsigned char)(value >> 16),
-        (unsigned char)(value >> 8), (unsigned char)value
-    };
+        (unsigned char)(value >> 8), (unsigned char)value};
     return send_all(fd, buf, FRAME_PREFIX_BYTES);
 }
 
@@ -68,10 +67,9 @@ int session_connect(session_t *s, int fd, const char *ca_path)
 
     if (RAND_bytes(nonce, sizeof(nonce)) != 1)
     {
-        (void)log_send(
-            LOG_INFO,
-            "operation=session_connect phase=complete status=%d",
-            SESSION_ERR_CRYPTO);
+        (void)log_send(LOG_INFO,
+                       "operation=session_connect phase=complete status=%d",
+                       SESSION_ERR_CRYPTO);
         return SESSION_ERR_CRYPTO;
     }
     size_t nonce_len = sizeof(nonce);
@@ -128,10 +126,10 @@ int session_connect(session_t *s, int fd, const char *ca_path)
         goto fail;
     }
     TSSH_LOG("tetrissh: verified server cert\n");
-    log_send(LOG_DEBUG, "secure session fd=%d server certificate verified",
-             fd);
+    log_send(LOG_DEBUG, "secure session fd=%d server certificate verified", fd);
 
-    if (!verify_message_pss(server_cert, signed_nonce, signed_nonce_len, nonce, nonce_len))
+    if (!verify_message_pss(server_cert, signed_nonce, signed_nonce_len, nonce,
+                            nonce_len))
     {
         TSSH_LOG("tetrissh: signed nonce not verified\n");
         rc = SESSION_ERR_AUTH;
@@ -152,7 +150,8 @@ int session_connect(session_t *s, int fd, const char *ca_path)
         goto fail;
     }
     size_t sym_key_len;
-    sym_key = rsa_encrypt_block(server_pub, session_key, sizeof(session_key), &sym_key_len, 1);
+    sym_key = rsa_encrypt_block(server_pub, session_key, sizeof(session_key),
+                                &sym_key_len, 1);
     if (!sym_key)
     {
         rc = SESSION_ERR_CRYPTO;
@@ -187,8 +186,7 @@ fail:
  * session_connect; the decrypted key buffer is cleansed before free. */
 int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
 {
-    log_send(LOG_DEBUG, "secure server handshake fd=%d cert=%s", fd,
-             cert_path);
+    log_send(LOG_DEBUG, "secure server handshake fd=%d cert=%s", fd, cert_path);
     int rc = SESSION_OK;
     unsigned char *nonce_len_buf = NULL;
     unsigned char *nonce = NULL;
@@ -229,7 +227,8 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
         goto fail;
     }
 
-    if (send_int(fd, signed_len) < 0 || send_all(fd, signed_nonce, signed_len) < 0)
+    if (send_int(fd, signed_len) < 0 ||
+        send_all(fd, signed_nonce, signed_len) < 0)
     {
         rc = SESSION_ERR_IO;
         goto fail;
@@ -295,7 +294,8 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path)
         rc = SESSION_ERR_IO;
         goto fail;
     }
-    key_buf = rsa_decrypt_block(priv, symkey_buf, symkey_len, &session_key_len, 1);
+    key_buf =
+        rsa_decrypt_block(priv, symkey_buf, symkey_len, &session_key_len, 1);
     if (!key_buf || session_key_len != SESSION_KEY_LEN)
     {
         TSSH_LOG("tetrissh: session key handshake failed\n");
@@ -328,8 +328,8 @@ fail:
 
 int session_send(session_t *s, const uint8_t *buf, uint32_t len)
 {
-    log_send(LOG_DEBUG, "sending encrypted frame fd=%d plaintext_len=%u",
-             s->fd, len);
+    log_send(LOG_DEBUG, "sending encrypted frame fd=%d plaintext_len=%u", s->fd,
+             len);
     if (!s->established)
     {
         TSSH_LOG("tetrissh: send before handshake\n");
@@ -349,7 +349,8 @@ int session_send(session_t *s, const uint8_t *buf, uint32_t len)
         return SESSION_ERR_TOOBIG;
     }
     int rc = SESSION_OK;
-    if (send_u32(s->fd, (uint32_t)enc_block) < 0 || send_all(s->fd, message, enc_block) < 0)
+    if (send_u32(s->fd, (uint32_t)enc_block) < 0 ||
+        send_all(s->fd, message, enc_block) < 0)
         rc = SESSION_ERR_IO;
     free(message);
     return rc;
@@ -381,7 +382,8 @@ int session_recv(session_t *s, uint8_t *buf, uint32_t *len)
     if (!token)
         return SESSION_ERR_IO;
     size_t plain_len;
-    unsigned char *plain = session_decrypt(s->key, token, token_len, &plain_len);
+    unsigned char *plain =
+        session_decrypt(s->key, token, token_len, &plain_len);
     free(token);
     if (!plain)
         return SESSION_ERR_CRYPTO;

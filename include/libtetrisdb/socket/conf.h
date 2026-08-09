@@ -32,9 +32,9 @@
  * minute. */
 #define TDB_TIMEOUT_MAX_MS 60000
 
-#define TDB_DEFAULT_DIR "var/db"                /**< db_dir default. */
-#define TDB_DEFAULT_JAR "db/dist/simpledb.jar"  /**< db_jar default. */
-#define TDB_DEFAULT_JAVA "java"                 /**< db_java default. */
+#define TDB_DEFAULT_DIR "var/db"               /**< db_dir default. */
+#define TDB_DEFAULT_JAR "db/dist/simpledb.jar" /**< db_jar default. */
+#define TDB_DEFAULT_JAVA "java"                /**< db_java default. */
 
 /** db_sessions default: connections the runner serves concurrently. 16 rather
  * than SocketRunner's own 8, because a session holds a connection only for one

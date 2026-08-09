@@ -92,9 +92,10 @@
 #include <stddef.h>
 
 /* The catalog line tetrisdb start creates before spawning the JVM. */
-#define TETRISAUTH_DB_TABLE  "user"
-#define TETRISAUTH_DB_SCHEMA \
-    "id int, name string, salt string, digest string, iters int, created_at int"
+#define TETRISAUTH_DB_TABLE "user"
+#define TETRISAUTH_DB_SCHEMA                                                   \
+    "id int, name string, salt string, digest string, iters int, created_at "  \
+    "int"
 
 /*
  * Create <root>/auth/jwt_secret if absent, validate it if present. Returns 0

@@ -43,12 +43,13 @@
  * the login path is the other end of them. Full tables and their owners are in
  * docs/libtetrisauth.md.
  */
-typedef struct {
-  int max_attempts;       /**< auth_max_attempts, 1..100. */
-  int token_ttl;          /**< auth_token_ttl, 60..31536000 seconds. */
-  int pbkdf2_iters;       /**< auth_pbkdf2_iters, 1..10000000. */
-  int db_timeout_ms;      /**< db_timeout, in milliseconds. */
-  char db_sock[MAX_IPC_PATH]; /**< db_ipc, used as written. */
+typedef struct
+{
+    int max_attempts;           /**< auth_max_attempts, 1..100. */
+    int token_ttl;              /**< auth_token_ttl, 60..31536000 seconds. */
+    int pbkdf2_iters;           /**< auth_pbkdf2_iters, 1..10000000. */
+    int db_timeout_ms;          /**< db_timeout, in milliseconds. */
+    char db_sock[MAX_IPC_PATH]; /**< db_ipc, used as written. */
 } auth_conf_t;
 
 /** The configuration in force. NEVER NULL: before any successful load it holds
@@ -77,11 +78,12 @@ int auth_conf_load(void);
 /** The two fields of a LOGIN or REGISTER body, as pointers INTO the received
  * frame. Nothing is copied and nothing is NUL-terminated, which is what lets
  * one explicit scrub of the frame cover the plaintext (#48 decision 7). */
-typedef struct {
-  const char *user;
-  size_t user_len;
-  const char *pass;
-  size_t pass_len;
+typedef struct
+{
+    const char *user;
+    size_t user_len;
+    const char *pass;
+    size_t pass_len;
 } cred_t;
 
 /**
@@ -150,12 +152,13 @@ int cred_new_salt(char *out_hex, size_t cap);
  * because they are one thing to the client ("the account service is
  * unreachable"), answered with 500 and a guest fallback.
  */
-typedef enum {
-  ACCT_OK = 0,
-  ACCT_NO_USER,      /**< LOGIN: no row with that name. 404. */
-  ACCT_BAD_PASSWORD, /**< LOGIN: row found, digest mismatch. 401. */
-  ACCT_TAKEN,        /**< REGISTER: the name is already registered. 409. */
-  ACCT_UNAVAILABLE   /**< No answer within the deadline. 500. */
+typedef enum
+{
+    ACCT_OK = 0,
+    ACCT_NO_USER,      /**< LOGIN: no row with that name. 404. */
+    ACCT_BAD_PASSWORD, /**< LOGIN: row found, digest mismatch. 401. */
+    ACCT_TAKEN,        /**< REGISTER: the name is already registered. 409. */
+    ACCT_UNAVAILABLE   /**< No answer within the deadline. 500. */
 } acct_status_t;
 
 /**

@@ -15,11 +15,12 @@
 #include "libcommon/gamestate.h"
 
 /* Everything one session owns. */
-typedef struct {
-    SessionState session;    /* phase, room, owner                        */
-    GameState    game;       /* this player's board                       */
-    int          client_fd;  /* htttp socket to the client                */
-    int          admin_fd;   /* socketpair end to the admin thread        */
+typedef struct
+{
+    SessionState session; /* phase, room, owner                        */
+    GameState game;       /* this player's board                       */
+    int client_fd;        /* htttp socket to the client                */
+    int admin_fd;         /* socketpair end to the admin thread        */
 } Session;
 
 /*

@@ -9,28 +9,29 @@
  */
 
 #include "libtetrisbrain/tetrisbrain.h"
-#include "libtetrisbrain/action.h"    /* action_*, spawn_next */
-#include "libtetrisbrain/rng.h"       /* rng_piece            */
+#include "libtetrisbrain/action.h" /* action_*, spawn_next */
+#include "libtetrisbrain/rng.h"    /* rng_piece            */
 #include "libcommon/logmsg.h"
 
 /* Ticks between auto-falls. Constant for now (constant speed). */
 #define GRAVITY_TICKS 20
 
-void tetrisbrain_init(GameState *g, unsigned seed) {
+void tetrisbrain_init(GameState *g, unsigned seed)
+{
     /* Empty the board. */
     for (int r = 0; r < BOARD_HEIGHT; r++)
         for (int c = 0; c < BOARD_WIDTH; c++)
             g->board[r][c] = PIECE_NONE;
 
     /* Reset all game state. */
-    g->hold      = PIECE_NONE;
+    g->hold = PIECE_NONE;
     g->hold_used = false;
-    g->score     = 0;
-    g->lines     = 0;
-    g->level     = 0;
-    g->tick_count   = 0;
+    g->score = 0;
+    g->lines = 0;
+    g->level = 0;
+    g->tick_count = 0;
     g->tick_trigger = GRAVITY_TICKS;
-    g->seed      = seed;
+    g->seed = seed;
     g->game_over = false;
     g->garbage_out = 0;
 
@@ -54,14 +55,16 @@ void tetrisbrain_init(GameState *g, unsigned seed) {
      * libtetrisbrain should ever read or write these two fields.
      */
 
-    spawn_next(g);   /* pop the first piece as active; refills the queue tail */
+    spawn_next(g); /* pop the first piece as active; refills the queue tail */
     log_send(LOG_INFO,
              "operation=tetrisbrain_init phase=complete seed=%u status=0",
              seed);
 }
 
-void tetrisbrain_tick(GameState *g) {
-    if (g->game_over) {
+void tetrisbrain_tick(GameState *g)
+{
+    if (g->game_over)
+    {
         return;
     }
 
@@ -70,29 +73,49 @@ void tetrisbrain_tick(GameState *g) {
         action_softdrop(g);
 }
 
-void tetrisbrain_input(GameState *g, Move m) {
-    if (g->game_over) {
+void tetrisbrain_input(GameState *g, Move m)
+{
+    if (g->game_over)
+    {
         return;
     }
 
-    switch (m) {
-        case MOVE_LEFT:      action_lmove(g);    break;
-        case MOVE_RIGHT:     action_rmove(g);    break;
-        case MOVE_ROT_RIGHT: action_rrot(g);     break;
-        case MOVE_ROT_LEFT:  action_lrot(g);     break;
-        case MOVE_SOFT_DROP: action_softdrop(g); break;
-        case MOVE_HARD_DROP: action_harddrop(g); break;
-        case HOLD:           action_hold(g);     break;
-        default: break;
+    switch (m)
+    {
+    case MOVE_LEFT:
+        action_lmove(g);
+        break;
+    case MOVE_RIGHT:
+        action_rmove(g);
+        break;
+    case MOVE_ROT_RIGHT:
+        action_rrot(g);
+        break;
+    case MOVE_ROT_LEFT:
+        action_lrot(g);
+        break;
+    case MOVE_SOFT_DROP:
+        action_softdrop(g);
+        break;
+    case MOVE_HARD_DROP:
+        action_harddrop(g);
+        break;
+    case HOLD:
+        action_hold(g);
+        break;
+    default:
+        break;
     }
 }
 
-bool tetrisbrain_game_over(const GameState *g) {
+bool tetrisbrain_game_over(const GameState *g)
+{
     return g->game_over;
 }
 
 /* Forwarded rather than reimplemented: the landing rule lives beside
  * action_harddrop so the two cannot drift apart. See action_ghost. */
-Piece tetrisbrain_ghost(const GameState *g) {
+Piece tetrisbrain_ghost(const GameState *g)
+{
     return action_ghost(g);
 }

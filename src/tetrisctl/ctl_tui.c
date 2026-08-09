@@ -51,9 +51,9 @@ typedef enum
 } Action;
 
 static const char *const action_label[ACT_COUNT] = {
-    "Start all",       "Stop all",         "Start tetrisd", "Stop tetrisd",
+    "Start all",        "Stop all",        "Start tetrisd", "Stop tetrisd",
     "Start tetrislogd", "Stop tetrislogd", "Start DB",      "Stop DB",
-    "Kick a player",   "Reload config",    "Quit",
+    "Kick a player",    "Reload config",   "Quit",
 };
 
 /* Everything the screen knows between ticks. */
@@ -148,8 +148,8 @@ static void build_dashboard(const Console *c, Lines *l)
          (long)c->tetrisd_pid, c->tetrisd_up && c->snap.have ? up : "-");
     emit(l, "%-12s %-6s %-7ld %s", "tetrislogd", c->logd_up ? "up" : "down",
          (long)c->logd_pid, "-");
-    emit(l, "%-12s %-6s %-7s %s", "tetrisdb", c->db_up ? "up" : "down",
-         "-", "-");
+    emit(l, "%-12s %-6s %-7s %s", "tetrisdb", c->db_up ? "up" : "down", "-",
+         "-");
     emit(l, " ");
 
     if (!c->snap.have)
@@ -217,8 +217,8 @@ static int windows_build(void)
         return -1;
 
     windows_free();
-    int act_h = ACT_COUNT + 3;         /* entries, two borders, one pad */
-    int dash_h = rows - 1 - act_h;     /* last row belongs to the status bar */
+    int act_h = ACT_COUNT + 3;     /* entries, two borders, one pad */
+    int dash_h = rows - 1 - act_h; /* last row belongs to the status bar */
     w_dash = newwin(dash_h, cols, 0, 0);
     w_act = newwin(act_h, cols, dash_h, 0);
     if (!w_dash || !w_act)
@@ -293,8 +293,9 @@ static void draw(const Console *c, int sel)
     if (c->snap.have)
     {
         long age = (long)(time(NULL) - c->snap.taken);
-        snprintf(hint, sizeof hint, "Up/Down move  Enter select  q quit    "
-                                    "refreshed %lds ago",
+        snprintf(hint, sizeof hint,
+                 "Up/Down move  Enter select  q quit    "
+                 "refreshed %lds ago",
                  age);
     }
     else
@@ -311,7 +312,8 @@ static void draw(const Console *c, int sel)
     doupdate();
 }
 
-/* A libtetrisui page has just cleared and repainted the screen; take it back. */
+/* A libtetrisui page has just cleared and repainted the screen; take it back.
+ */
 static void after_page(void)
 {
     clear();
@@ -341,8 +343,7 @@ static void tui_step(int index, int ok, void *ctx)
 static int do_start(Console *c, Daemon d)
 {
     char err[512];
-    tetrisui_progress_begin("Starting", ctl_start_step_names,
-                            CTL_START_STEPS);
+    tetrisui_progress_begin("Starting", ctl_start_step_names, CTL_START_STEPS);
     int rc = ctl_start(d, c->sock, tui_step, NULL, err, sizeof err);
     tetrisui_progress_end();
     after_page();
@@ -468,8 +469,7 @@ static void do_kick(Console *c)
     }
 
     char q[128];
-    snprintf(q, sizeof q, "Disconnect player %ld from room %ld?", player,
-             room);
+    snprintf(q, sizeof q, "Disconnect player %ld from room %ld?", player, room);
     if (!tetrisui_confirm("Confirm", q))
     {
         after_page();
@@ -518,8 +518,8 @@ static void refresh_all(Console *c)
              "dashboard refresh status=%d tetrisd_up=%d logd_up=%d db_up=%d "
              "backoff_ms=%d",
              rc, c->tetrisd_up, c->logd_up, c->db_up, c->backoff_ms);
-    (void)log_send(LOG_INFO,
-                   "operation=refresh_all phase=complete status=%d", rc);
+    (void)log_send(LOG_INFO, "operation=refresh_all phase=complete status=%d",
+                   rc);
 }
 
 /*
@@ -579,7 +579,7 @@ int ctl_tui_run(const char *sock)
         if (ch == KEY_RESIZE)
         {
             /* Too small mid-session is reported in place, not exited on -
-            * the terminal may well grow again. */
+             * the terminal may well grow again. */
             if (windows_build() != 0)
             {
                 clear();
@@ -668,7 +668,6 @@ int ctl_tui_run(const char *sock)
 done:
     windows_free();
     tetrisui_shutdown();
-    (void)log_send(LOG_INFO,
-                   "operation=ctl_tui_run phase=complete status=0");
+    (void)log_send(LOG_INFO, "operation=ctl_tui_run phase=complete status=0");
     return 0;
 }

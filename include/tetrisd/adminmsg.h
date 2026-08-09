@@ -31,9 +31,8 @@
 #include <errno.h>
 #include <unistd.h>
 
-
 #include "libcommon/sessionstate.h"
-#include "libcommon/gamestate.h"   /* PlayerStanding / MAX_STANDINGS */
+#include "libcommon/gamestate.h" /* PlayerStanding / MAX_STANDINGS */
 
 typedef enum
 {
@@ -53,15 +52,15 @@ typedef enum
                          * htttp status the client should be told       */
 
     /* --- session -> admin --- */
-    ADMIN_SCORE,        /* my score/lines changed; `score` and `lines` are
-                         * the new totals. Sent only when they actually
-                         * change - both move solely on a line clear, so this
-                         * is a few messages per round, not per tick.      */
+    ADMIN_SCORE, /* my score/lines changed; `score` and `lines` are
+                  * the new totals. Sent only when they actually
+                  * change - both move solely on a line clear, so this
+                  * is a few messages per round, not per tick.      */
 
     /* --- admin -> session --- */
-    ADMIN_STANDINGS,    /* the room's scoreboard: `standings` / `standing_count`.
-                         * Broadcast whenever any member's score changes, or
-                         * the membership does.                            */
+    ADMIN_STANDINGS, /* the room's scoreboard: `standings` / `standing_count`.
+                      * Broadcast whenever any member's score changes, or
+                      * the membership does.                            */
 } AdminMsgType;
 
 /*
@@ -80,11 +79,11 @@ typedef enum
 typedef struct
 {
     AdminMsgType type;
-    int room_id;          /* ADMIN_JOIN                          */
+    int room_id;                /* ADMIN_JOIN                          */
     char name[MAX_PLAYER_NAME]; /* ADMIN_JOIN: logged-in display name, or ""
-                                  * for a guest (libtetrisauth's tauth_name) */
-    int lines;            /* ADMIN_GARBAGE / ADMIN_RECV_GARBAGE  */
-    unsigned seed;        /* ADMIN_SEED                          */
+                                 * for a guest (libtetrisauth's tauth_name) */
+    int lines;                  /* ADMIN_GARBAGE / ADMIN_RECV_GARBAGE  */
+    unsigned seed;              /* ADMIN_SEED                          */
     int score;            /* ADMIN_GAMEOVER: reporting player's final score */
     int winner;           /* ADMIN_RESULT: winning player_id     */
     int reason;           /* ADMIN_REJECT: one of REJECT_* above  */
@@ -104,7 +103,7 @@ typedef struct
      * bytes.
      */
     PlayerStanding standings[MAX_STANDINGS];
-    int            standing_count;
+    int standing_count;
 } AdminMsg;
 
 /*

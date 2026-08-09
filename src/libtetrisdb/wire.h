@@ -41,16 +41,18 @@ long long tdb_now_ms(void);
 /** Line-buffered reader over one fd. The protocol is line-oriented and a
  * response terminator is only recognisable on a line boundary, so reads are
  * buffered here rather than by each caller. */
-typedef struct {
-    int    fd;
-    char   buf[4096];
+typedef struct
+{
+    int fd;
+    char buf[4096];
     size_t len; /**< Bytes held in buf. */
     size_t pos; /**< Next unread byte in buf. */
 } tdb_wire_t;
 
 /** What a read attempt did. Deliberately distinct from tdb_status_t: these are
  * facts about the fd, that one is a fact about a statement. */
-enum {
+enum
+{
     TDB_WIRE_LINE = 1, /**< A line was read. */
     TDB_WIRE_EOF = 0,  /**< The peer closed cleanly. */
     TDB_WIRE_IO = -1,  /**< The fd broke. */

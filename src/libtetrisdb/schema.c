@@ -18,8 +18,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-void tdb_catalog_path(char *dst, size_t cap, const char *dir) {
-  snprintf(dst, cap, "%s/catalog.txt", dir != NULL ? dir : "");
+void tdb_catalog_path(char *dst, size_t cap, const char *dir)
+{
+    snprintf(dst, cap, "%s/catalog.txt", dir != NULL ? dir : "");
 }
 
 /*
@@ -30,65 +31,72 @@ void tdb_catalog_path(char *dst, size_t cap, const char *dir) {
  * than a substring search) keeps a table called "log" from being found inside
  * a line for "logmeta".
  */
-static int catalog_has(const char *catalog, const char *name) {
-  FILE *f = fopen(catalog, "r");
-  if (f == NULL)
-    return 0; /* no catalog yet: nothing is defined */
+static int catalog_has(const char *catalog, const char *name)
+{
+    FILE *f = fopen(catalog, "r");
+    if (f == NULL)
+        return 0; /* no catalog yet: nothing is defined */
 
-  char line[1024];
-  size_t want = strlen(name);
-  int found = 0;
+    char line[1024];
+    size_t want = strlen(name);
+    int found = 0;
 
-  while (!found && fgets(line, sizeof(line), f) != NULL) {
-    char *paren = strchr(line, '(');
-    if (paren == NULL)
-      continue;
+    while (!found && fgets(line, sizeof(line), f) != NULL)
+    {
+        char *paren = strchr(line, '(');
+        if (paren == NULL)
+            continue;
 
-    char *start = line;
-    while (*start == ' ' || *start == '\t')
-      start++;
-    char *end = paren;
-    while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
-      end--;
+        char *start = line;
+        while (*start == ' ' || *start == '\t')
+            start++;
+        char *end = paren;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
+            end--;
 
-    found = (size_t)(end - start) == want && strncmp(start, name, want) == 0;
-  }
+        found =
+            (size_t)(end - start) == want && strncmp(start, name, want) == 0;
+    }
 
-  fclose(f);
-  return found;
+    fclose(f);
+    return found;
 }
 
 /* Create every missing component of a directory path, like mkdir -p. Returns
  * 0 if the directory exists on return. */
-int tdb_mkdir_p(const char *path) {
-  char buf[PATH_MAX];
-  struct stat st;
+int tdb_mkdir_p(const char *path)
+{
+    char buf[PATH_MAX];
+    struct stat st;
 
-  if (snprintf(buf, sizeof(buf), "%s", path) >= (int)sizeof(buf)) {
-    fprintf(stderr, "tetrisdb: path too long: %s\n", path);
-    return -1;
-  }
+    if (snprintf(buf, sizeof(buf), "%s", path) >= (int)sizeof(buf))
+    {
+        fprintf(stderr, "tetrisdb: path too long: %s\n", path);
+        return -1;
+    }
 
-  for (char *p = buf + 1; *p != '\0'; p++) {
-    if (*p != '/')
-      continue;
-    *p = '\0';
+    for (char *p = buf + 1; *p != '\0'; p++)
+    {
+        if (*p != '/')
+            continue;
+        *p = '\0';
+        if (mkdir(buf, 0755) < 0 && errno != EEXIST)
+            goto fail;
+        *p = '/';
+    }
     if (mkdir(buf, 0755) < 0 && errno != EEXIST)
-      goto fail;
-    *p = '/';
-  }
-  if (mkdir(buf, 0755) < 0 && errno != EEXIST)
-    goto fail;
+        goto fail;
 
-  if (stat(buf, &st) < 0 || !S_ISDIR(st.st_mode)) {
-    fprintf(stderr, "tetrisdb: not a directory: %s\n", buf);
-    return -1;
-  }
-  return 0;
+    if (stat(buf, &st) < 0 || !S_ISDIR(st.st_mode))
+    {
+        fprintf(stderr, "tetrisdb: not a directory: %s\n", buf);
+        return -1;
+    }
+    return 0;
 
 fail:
-  fprintf(stderr, "tetrisdb: mkdir %s: %s\n", buf, strerror(errno));
-  return -1;
+    fprintf(stderr, "tetrisdb: mkdir %s: %s\n", buf, strerror(errno));
+    return -1;
 }
 
 /*
@@ -106,100 +114,115 @@ fail:
  */
 #define TDB_PAGE_SIZE 4096
 
-static int write_empty_page(int fd, const char *path) {
-  static const char zeros[TDB_PAGE_SIZE];
-  size_t left = sizeof(zeros);
-  const char *p = zeros;
+static int write_empty_page(int fd, const char *path)
+{
+    static const char zeros[TDB_PAGE_SIZE];
+    size_t left = sizeof(zeros);
+    const char *p = zeros;
 
-  while (left > 0) {
-    ssize_t w = write(fd, p, left);
-    if (w < 0) {
-      if (errno == EINTR)
-        continue;
-      fprintf(stderr, "tetrisdb: write %s: %s\n", path, strerror(errno));
-      return -1;
+    while (left > 0)
+    {
+        ssize_t w = write(fd, p, left);
+        if (w < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            fprintf(stderr, "tetrisdb: write %s: %s\n", path, strerror(errno));
+            return -1;
+        }
+        p += (size_t)w;
+        left -= (size_t)w;
     }
-    p += (size_t)w;
-    left -= (size_t)w;
-  }
-  return 0;
+    return 0;
 }
 
-int tdb_ensure_table(const char *dir, const char *name, const char *schema) {
-  char catalog[PATH_MAX + 16];
-  char dat[PATH_MAX + 16];
+int tdb_ensure_table(const char *dir, const char *name, const char *schema)
+{
+    char catalog[PATH_MAX + 16];
+    char dat[PATH_MAX + 16];
 
-  if (dir == NULL || dir[0] == '\0') {
-    fprintf(stderr, "tetrisdb: no data directory set for table '%s'"
-                    " (each daemon must own one)\n",
-            name);
-    return -1;
-  }
-
-  if (tdb_mkdir_p(dir) < 0)
-    return -1;
-
-  tdb_catalog_path(catalog, sizeof(catalog), dir);
-  snprintf(dat, sizeof(dat), "%s/%s.dat", dir, name);
-
-  /* The heap file first: a catalog line naming a .dat that does not exist
-   * makes PipeRunner fail at startup, so never leave that window open.
-   * O_CREAT|O_EXCL means an existing table's data is never truncated. */
-  int fd = open(dat, O_WRONLY | O_CREAT | O_EXCL, 0640);
-  if (fd >= 0) {
-    int rc = write_empty_page(fd, dat);
-    close(fd);
-    if (rc < 0) {
-      unlink(dat); /* half a page is worse than no table at all */
-      return -1;
+    if (dir == NULL || dir[0] == '\0')
+    {
+        fprintf(stderr,
+                "tetrisdb: no data directory set for table '%s'"
+                " (each daemon must own one)\n",
+                name);
+        return -1;
     }
-  } else if (errno != EEXIST) {
-    fprintf(stderr, "tetrisdb: create %s: %s\n", dat, strerror(errno));
-    return -1;
-  }
 
-  if (catalog_has(catalog, name))
-    return 0; /* already declared - leave the existing schema alone */
+    if (tdb_mkdir_p(dir) < 0)
+        return -1;
 
-  FILE *f = fopen(catalog, "a");
-  if (f == NULL) {
-    fprintf(stderr, "tetrisdb: open %s: %s\n", catalog, strerror(errno));
-    return -1;
-  }
-  if (fprintf(f, "%s (%s)\n", name, schema) < 0 || fclose(f) != 0) {
-    fprintf(stderr, "tetrisdb: write %s: %s\n", catalog, strerror(errno));
-    return -1;
-  }
-  return 0;
+    tdb_catalog_path(catalog, sizeof(catalog), dir);
+    snprintf(dat, sizeof(dat), "%s/%s.dat", dir, name);
+
+    /* The heap file first: a catalog line naming a .dat that does not exist
+     * makes PipeRunner fail at startup, so never leave that window open.
+     * O_CREAT|O_EXCL means an existing table's data is never truncated. */
+    int fd = open(dat, O_WRONLY | O_CREAT | O_EXCL, 0640);
+    if (fd >= 0)
+    {
+        int rc = write_empty_page(fd, dat);
+        close(fd);
+        if (rc < 0)
+        {
+            unlink(dat); /* half a page is worse than no table at all */
+            return -1;
+        }
+    }
+    else if (errno != EEXIST)
+    {
+        fprintf(stderr, "tetrisdb: create %s: %s\n", dat, strerror(errno));
+        return -1;
+    }
+
+    if (catalog_has(catalog, name))
+        return 0; /* already declared - leave the existing schema alone */
+
+    FILE *f = fopen(catalog, "a");
+    if (f == NULL)
+    {
+        fprintf(stderr, "tetrisdb: open %s: %s\n", catalog, strerror(errno));
+        return -1;
+    }
+    if (fprintf(f, "%s (%s)\n", name, schema) < 0 || fclose(f) != 0)
+    {
+        fprintf(stderr, "tetrisdb: write %s: %s\n", catalog, strerror(errno));
+        return -1;
+    }
+    return 0;
 }
 
-char *tdb_quote(char *dst, size_t cap, const char *src) {
-  size_t w = 0;
+char *tdb_quote(char *dst, size_t cap, const char *src)
+{
+    size_t w = 0;
 
-  if (cap == 0)
+    if (cap == 0)
+        return dst;
+
+    /* Reserve room for the closing quote and NUL up front, so truncation can
+     * never leave an unterminated literal - which would swallow the rest of
+     * the statement rather than merely losing characters. */
+    if (cap < 3)
+    {
+        snprintf(dst, cap, "%s", "");
+        return dst;
+    }
+
+    dst[w++] = '\'';
+    for (const char *s = src; *s != '\0'; s++)
+    {
+        /* A quote inside the text is doubled: SimpleDB's parser reads '' as
+         * one literal quote and keeps scanning, so text can never terminate
+         * the literal early and inject SQL of its own. */
+        size_t need = (*s == '\'') ? 2 : 1;
+        if (w + need + 2 > cap)
+            break; /* truncate rather than emit half an escape */
+        if (*s == '\'')
+            dst[w++] = '\'';
+        dst[w++] = *s;
+    }
+    dst[w++] = '\'';
+    dst[w] = '\0';
     return dst;
-
-  /* Reserve room for the closing quote and NUL up front, so truncation can
-   * never leave an unterminated literal - which would swallow the rest of
-   * the statement rather than merely losing characters. */
-  if (cap < 3) {
-    snprintf(dst, cap, "%s", "");
-    return dst;
-  }
-
-  dst[w++] = '\'';
-  for (const char *s = src; *s != '\0'; s++) {
-    /* A quote inside the text is doubled: SimpleDB's parser reads '' as
-     * one literal quote and keeps scanning, so text can never terminate
-     * the literal early and inject SQL of its own. */
-    size_t need = (*s == '\'') ? 2 : 1;
-    if (w + need + 2 > cap)
-      break; /* truncate rather than emit half an escape */
-    if (*s == '\'')
-      dst[w++] = '\'';
-    dst[w++] = *s;
-  }
-  dst[w++] = '\'';
-  dst[w] = '\0';
-  return dst;
 }

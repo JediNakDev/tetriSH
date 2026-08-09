@@ -35,25 +35,27 @@ bool action_try_move(GameState *g, int dx, int dy);
 
 /* Try to rotate the active piece one step, with horizontal wall kicks:
  * if the rotation collides, retry shifted right then left by 1..box-size.
- * Applies the first legal candidate. Returns true if applied, false if blocked. */
+ * Applies the first legal candidate. Returns true if applied, false if blocked.
+ */
 bool action_try_rotate(GameState *g, int dir);
 
 /* ---- named input actions (one per game input) ----
  * Thin operations the input layer calls. The return value reports whether the
  * input had any effect. */
 
-bool action_lmove(GameState *g);       /* move left                          */
-bool action_rmove(GameState *g);       /* move right                         */
-bool action_rrot(GameState *g);        /* rotate clockwise                   */
-bool action_lrot(GameState *g);        /* rotate counter-clockwise           */
+bool action_lmove(GameState *g); /* move left                          */
+bool action_rmove(GameState *g); /* move right                         */
+bool action_rrot(GameState *g);  /* rotate clockwise                   */
+bool action_lrot(GameState *g);  /* rotate counter-clockwise           */
 
-bool action_softdrop(GameState *g);    /* fall one row; locks on landing (cannot fall)     */
+bool action_softdrop(
+    GameState *g); /* fall one row; locks on landing (cannot fall)     */
 /* Where action_harddrop would leave the active piece, without moving it.
  * Pure query: g is not modified. PIECE_NONE in, PIECE_NONE out. */
 Piece action_ghost(const GameState *g);
 
-int  action_harddrop(GameState *g);    /* drop to landing (locks); returns
-                                          cells dropped                       */
+int action_harddrop(GameState *g); /* drop to landing (locks); returns
+                                      cells dropped                       */
 
 /* Spawn next[0] as the active piece and advance the queue, refilling the tail
  * from the deterministic stream (rng_piece + piece_generated_counter). Returns

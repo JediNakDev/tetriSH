@@ -10,13 +10,14 @@
 
 #include <stddef.h>
 
-typedef enum {
+typedef enum
+{
     RC_VALUE_FOUND = 1,
     RC_VALUE_ABSENT = 0,
     RC_VALUE_INVALID = -1,
     RC_NO_FILE = -2,
     RC_OUT_NULL_POINTER = -3
-  } rc_get_status_t;
+} rc_get_status_t;
 
 /**
  * Reads one directive as a string, with the caller's default applied.
@@ -29,7 +30,8 @@ typedef enum {
  * @param cap       sizeof out.
  * @returns rc get status
  */
-rc_get_status_t rc_get(const char *key, const char *fallback, char *out, size_t cap);
+rc_get_status_t rc_get(const char *key, const char *fallback, char *out,
+                       size_t cap);
 
 /**
  * Reads one directive as a whole number and check if inside [lo, hi].
@@ -45,8 +47,8 @@ rc_get_status_t rc_get(const char *key, const char *fallback, char *out, size_t 
  *             reader owns but does not consume.
  * @returns rc get status
  */
-rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi, int *out)
-    __attribute__((warn_unused_result));
+rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi,
+                           int *out) __attribute__((warn_unused_result));
 
 /**
  * Reads one directive as on/yes/true/1 or off/no/false/0, case-insensitively.
@@ -59,7 +61,8 @@ rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi, int 
  *             it with is the default.
  * @returns rc get status
  */
-rc_get_status_t rc_get_bool(const char *key, int fallback, int *out) __attribute__((warn_unused_result));
+rc_get_status_t rc_get_bool(const char *key, int fallback, int *out)
+    __attribute__((warn_unused_result));
 
 /**
  * Drops the snapshot, so the next rc_get* call reads the file again.

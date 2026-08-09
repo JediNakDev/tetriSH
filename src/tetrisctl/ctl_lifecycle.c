@@ -138,7 +138,8 @@ bool ctl_probe(Daemon d, const char *sock, pid_t *pid_out)
     if (d == DAEMON_TETRISD)
     {
         if (ctl_request(sock, "STATUS", "/", CTL_TIMEOUT_TUI_MS, NULL, 0) !=
-            200) {
+            200)
+        {
             (void)log_send(LOG_INFO,
                            "operation=ctl_probe phase=complete daemon=%s "
                            "status=0",
@@ -157,13 +158,15 @@ bool ctl_probe(Daemon d, const char *sock, pid_t *pid_out)
     /* Neither signal alone is enough: the pidfile outlives the process, and
      * the socket does not name who owns it. */
     pid_t pid = read_pidfile(d);
-    if (pid <= 0 || !logd_socket_alive()) {
+    if (pid <= 0 || !logd_socket_alive())
+    {
         (void)log_send(LOG_INFO,
                        "operation=ctl_probe phase=complete daemon=%s status=0",
                        ctl_daemon_name(d));
         return false;
     }
-    if (kill(pid, 0) != 0 && errno != EPERM) {
+    if (kill(pid, 0) != 0 && errno != EPERM)
+    {
         (void)log_send(LOG_INFO,
                        "operation=ctl_probe phase=complete daemon=%s status=0",
                        ctl_daemon_name(d));
@@ -425,9 +428,8 @@ int ctl_stop_logd(CtlStepFn step, void *ctx, char *err, size_t err_cap)
                      (long)claimed);
         else
             snprintf(err, err_cap, "tetrislogd does not appear to be running");
-        (void)log_send(
-            LOG_INFO,
-            "operation=ctl_stop_logd phase=complete status=-1");
+        (void)log_send(LOG_INFO,
+                       "operation=ctl_stop_logd phase=complete status=-1");
         return -1;
     }
     if (step)
@@ -439,9 +441,8 @@ int ctl_stop_logd(CtlStepFn step, void *ctx, char *err, size_t err_cap)
             step(1, 0, ctx);
         snprintf(err, err_cap, "SIGTERM to pid %ld: %s", (long)pid,
                  strerror(errno));
-        (void)log_send(
-            LOG_INFO,
-            "operation=ctl_stop_logd phase=complete status=-1");
+        (void)log_send(LOG_INFO,
+                       "operation=ctl_stop_logd phase=complete status=-1");
         return -1;
     }
     if (step)
@@ -470,18 +471,16 @@ int ctl_stop_logd(CtlStepFn step, void *ctx, char *err, size_t err_cap)
             char pid_path[PATH_MAX];
             if (pidfile_path(DAEMON_TETRISLOGD, pid_path, sizeof pid_path) == 0)
                 unlink(pid_path); /* nobody else cleans it */
-            (void)log_send(
-                LOG_INFO,
-                "operation=ctl_stop_logd phase=complete status=0");
+            (void)log_send(LOG_INFO,
+                           "operation=ctl_stop_logd phase=complete status=0");
             return 0;
         }
     }
 
     if (step)
         step(2, 0, ctx);
-    snprintf(err, err_cap,
-             "signalled pid %ld but %s is still there after %ds", (long)pid,
-             LOGD_SOCK_REL, CONFIRM_TIMEOUT_MS / 1000);
+    snprintf(err, err_cap, "signalled pid %ld but %s is still there after %ds",
+             (long)pid, LOGD_SOCK_REL, CONFIRM_TIMEOUT_MS / 1000);
     (void)log_send(LOG_INFO,
                    "operation=ctl_stop_logd phase=complete status=-1");
     return -1;

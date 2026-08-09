@@ -22,11 +22,12 @@
  * the rest of your assignment.
  */
 
-typedef enum {
-    RC_LINE_EMPTY,    /* blank, whitespace-only, or a '#' comment */
-    RC_LINE_PATH,     /* starts with literal "PATH=" */
-    RC_LINE_DIRECTIVE,/* "key = value" belonging to some other reader */
-    RC_LINE_COMMAND   /* anything else, after trimming leading whitespace */
+typedef enum
+{
+    RC_LINE_EMPTY,     /* blank, whitespace-only, or a '#' comment */
+    RC_LINE_PATH,      /* starts with literal "PATH=" */
+    RC_LINE_DIRECTIVE, /* "key = value" belonging to some other reader */
+    RC_LINE_COMMAND    /* anything else, after trimming leading whitespace */
 } rc_line_type_t;
 
 /*

@@ -35,9 +35,9 @@
  * Lower MAX_ROOM_MEMBERS if you want a real per-room cap - that is the whole
  * reason these three now sit three lines apart instead of in two files.
  */
-#define MAX_SESSIONS     254   /* concurrent client sessions        */
-#define MAX_ROOMS        254   /* concurrent rooms                  */
-#define MAX_ROOM_MEMBERS 254   /* players per room (raise to scale) */
+#define MAX_SESSIONS 254     /* concurrent client sessions        */
+#define MAX_ROOMS 254        /* concurrent rooms                  */
+#define MAX_ROOM_MEMBERS 254 /* players per room (raise to scale) */
 
 /* ---- what travels to a client ------------------------------------------- */
 /*

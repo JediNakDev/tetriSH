@@ -191,11 +191,10 @@ static void ctl_reply(int fd, int status, const char *body)
     {
         int write_rc = ctl_frame_write(fd, out, len);
         if (serialize_status != HTTTP_OK)
-            (void)log_send(
-                LOG_ERROR,
-                "operation=ctl_reply phase=complete status=%d "
-                "serialize_status=%d write_status=%d",
-                final_status, serialize_status, write_rc);
+            (void)log_send(LOG_ERROR,
+                           "operation=ctl_reply phase=complete status=%d "
+                           "serialize_status=%d write_status=%d",
+                           final_status, serialize_status, write_rc);
         else if (write_rc != 0)
             (void)log_send(
                 LOG_ERROR,
@@ -204,9 +203,10 @@ static void ctl_reply(int fd, int status, const char *body)
     }
     else
     {
-        log_send(LOG_ERROR,
-                 "operation=ctl_reply phase=complete status=%d serialize_status=%d",
-                 final_status, rc);
+        log_send(
+            LOG_ERROR,
+            "operation=ctl_reply phase=complete status=%d serialize_status=%d",
+            final_status, rc);
     }
 
     close(fd);
@@ -335,8 +335,7 @@ int ctl_open(const char *path, int quit_rd, int quit_wr, int notify_wr)
     }
 
     g_lfd = fd;
-    (void)log_send(LOG_INFO,
-                   "operation=ctl_open phase=complete status=0");
+    (void)log_send(LOG_INFO, "operation=ctl_open phase=complete status=0");
     return 0;
 }
 
@@ -392,8 +391,9 @@ static void handle_conn(int cfd)
     uint32_t len = 0;
     if (ctl_frame_read(cfd, frame, sizeof frame, &len) != 0)
     {
-        log_send(LOG_WARN,
-                 "operation=handle_conn phase=complete status=400 reason=frame");
+        log_send(
+            LOG_WARN,
+            "operation=handle_conn phase=complete status=400 reason=frame");
         close(cfd); /* truncated, oversized, or just hung up */
         return;
     }
@@ -445,7 +445,8 @@ static void handle_conn(int cfd)
 
 void *ctl_thread(void *arg)
 {
-    log_send(LOG_DEBUG, "control listener thread running socket=%s", g_sock_path);
+    log_send(LOG_DEBUG, "control listener thread running socket=%s",
+             g_sock_path);
     (void)arg;
 
     /*

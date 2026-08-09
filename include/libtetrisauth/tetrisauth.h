@@ -59,9 +59,10 @@
 /** tauth_login()'s two outcomes. An anonymous enum rather than a typedef: this
  * header exports three functions and no types, so nothing of ours can end up
  * as a member of one of session.c's structs. */
-enum {
-    TAUTH_OK   = 0, /**< The client is an account or an accepted guest. */
-    TAUTH_DROP = 1  /**< Hung up, or burned auth_max_attempts. */
+enum
+{
+    TAUTH_OK = 0,  /**< The client is an account or an accepted guest. */
+    TAUTH_DROP = 1 /**< Hung up, or burned auth_max_attempts. */
 };
 
 /**

@@ -38,10 +38,10 @@
  * copy of this arithmetic, which silently went stale the moment the layout
  * changed.
  */
-#define RENDER_STATS_COLS     14
-#define RENDER_STANDINGS_COLS 24   /* id, name, score, lines */
-#define RENDER_MIN_COLS (RENDER_BOARD_COLS + 4 + \
-                         RENDER_STATS_COLS + RENDER_STANDINGS_COLS)
+#define RENDER_STATS_COLS 14
+#define RENDER_STANDINGS_COLS 24 /* id, name, score, lines */
+#define RENDER_MIN_COLS                                                        \
+    (RENDER_BOARD_COLS + 4 + RENDER_STATS_COLS + RENDER_STANDINGS_COLS)
 
 /* Board rows, plus the origin, the floor, a gap and the GAME OVER banner. */
 #define RENDER_MIN_ROWS (BOARD_HEIGHT + 5)

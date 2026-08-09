@@ -24,8 +24,9 @@
 #include "libtetrisui/tetrisui.h"
 #include "tetrisu/screens.h"
 
-#define AUTH_POLL_MS 250 /* redraw/idle cadence of the "checking..." wait -
-                          * see WAIT_POLL_MS in screens.c */
+#define AUTH_POLL_MS                                                           \
+    250 /* redraw/idle cadence of the "checking..." wait -                     \
+         * see WAIT_POLL_MS in screens.c */
 
 static void say(const char *title, const char *line)
 {
@@ -180,8 +181,9 @@ static ScreenResult credential_flow(Client *c, bool registering)
 
         if (!valid_username(values[0]))
         {
-            snprintf(err_buf, sizeof err_buf,
-                     "Username: 1-15 characters, letters, digits, _ or - only.");
+            snprintf(
+                err_buf, sizeof err_buf,
+                "Username: 1-15 characters, letters, digits, _ or - only.");
             error = err_buf;
             start_field = 0;
             continue;
@@ -190,7 +192,7 @@ static ScreenResult credential_flow(Client *c, bool registering)
         {
             snprintf(err_buf, sizeof err_buf,
                      registering ? "Password: 8-128 characters."
-                                : "Enter your password.");
+                                 : "Enter your password.");
             error = err_buf;
             start_field = 1;
             continue;
