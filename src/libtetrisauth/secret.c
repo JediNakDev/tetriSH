@@ -4,7 +4,7 @@
  *
  * Phase 4d (#58). Contract in include/libtetrisauth/provision.h.
  *
- * A separate pair from tauth.c because two binaries need it: bin/tetrisdb
+ * A separate pair from auth.c because two binaries need it: bin/tetrisdb
  * creates, bin/session reads. #55's file-statics are private to the entry
  * point by design, and this cannot be.
  *
@@ -12,7 +12,7 @@
  * The arrow points only inward, into jwt_mint()'s injected (pointer, length):
  * jwt.c never includes this header.
  *
- * NO O_CREAT ANYWHERE IN tauth_secret_load(). The retry was deleted rather
+ * NO O_CREAT ANYWHERE IN auth_secret_load(). The retry was deleted rather
  * than written, because O_EXCL does not make create-and-fill atomic and a
  * creator that dies in that window leaves a zero-length file the length rule
  * then refuses forever. The header carries the full argument; do not helpfully
@@ -21,7 +21,7 @@
  * No file-static and no cached failure, so chmod 0600 fixes live sessions on
  * their next attempt.
  *
- * tauth_secret_provision() has exactly one caller (bin/tetrisdb start, inside
+ * auth_secret_provision() has exactly one caller (bin/tetrisdb start, inside
  * its flock) and therefore exactly one writer at a time - that precondition
  * is the caller's to hold, not this file's to re-derive, so a link() failure
  * here is treated as a real error rather than a race to retry around.
@@ -43,14 +43,14 @@
 #include "libtetrisutil/logmsg.h"
 #include "libtetrisauth/provision.h"
 
-#define TAUTH_SECRET_REL "auth/jwt_secret"
-#define TAUTH_SECRET_MIN 32
-#define TAUTH_SECRET_MAX 64
-#define TAUTH_SECRET_CREATE 32
+#define AUTH_SECRET_REL "auth/jwt_secret"
+#define AUTH_SECRET_MIN 32
+#define AUTH_SECRET_MAX 64
+#define AUTH_SECRET_CREATE 32
 
 static int build_path(const char *root, char *buf, size_t buflen)
 {
-    int n = snprintf(buf, buflen, "%s/" TAUTH_SECRET_REL, root);
+    int n = snprintf(buf, buflen, "%s/" AUTH_SECRET_REL, root);
     return (n > 0 && (size_t)n < buflen) ? 0 : -1;
 }
 
@@ -101,10 +101,10 @@ static int validate_fd(int fd, long *out_len, char *defect, size_t defectlen)
                  (unsigned)st.st_uid);
         return -1;
     }
-    if (st.st_size < TAUTH_SECRET_MIN || st.st_size > TAUTH_SECRET_MAX)
+    if (st.st_size < AUTH_SECRET_MIN || st.st_size > AUTH_SECRET_MAX)
     {
         snprintf(defect, defectlen, "wrong size (%lld bytes, want %d..%d)",
-                 (long long)st.st_size, TAUTH_SECRET_MIN, TAUTH_SECRET_MAX);
+                 (long long)st.st_size, AUTH_SECRET_MIN, AUTH_SECRET_MAX);
         return -1;
     }
 
@@ -150,7 +150,7 @@ static int open_validated(const char *path, long *len, char *defect,
     return fd;
 }
 
-int tauth_secret_load(const char *root, unsigned char *out, size_t outlen)
+int auth_secret_load(const char *root, unsigned char *out, size_t outlen)
 {
     char path[PATH_MAX];
     char defect[128];
@@ -205,7 +205,7 @@ int tauth_secret_load(const char *root, unsigned char *out, size_t outlen)
     return (int)total;
 }
 
-int tauth_secret_provision(const char *root, char *err, size_t errlen)
+int auth_secret_provision(const char *root, char *err, size_t errlen)
 {
     log_send(LOG_DEBUG, "provisioning authentication secret root=%s", root);
     char path[PATH_MAX];
@@ -219,7 +219,7 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen)
         set_err(err, errlen, "path too long for root '%s'", root);
         (void)log_send(
             LOG_INFO,
-            "operation=tauth_secret_provision phase=complete status=-1");
+            "operation=auth_secret_provision phase=complete status=-1");
         return -1;
     }
 
@@ -235,7 +235,7 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen)
         close(fd);
         (void)log_send(
             LOG_INFO,
-            "operation=tauth_secret_provision phase=complete status=0");
+            "operation=auth_secret_provision phase=complete status=0");
         return 0;
     }
     if (!absent)
@@ -243,7 +243,7 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen)
         set_err(err, errlen, "%s: %s", path, defect);
         (void)log_send(
             LOG_INFO,
-            "operation=tauth_secret_provision phase=complete status=-1");
+            "operation=auth_secret_provision phase=complete status=-1");
         return -1;
     }
 
@@ -256,7 +256,7 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen)
         set_err(err, errlen, "path too long for root '%s'", root);
         (void)log_send(
             LOG_INFO,
-            "operation=tauth_secret_provision phase=complete status=-1");
+            "operation=auth_secret_provision phase=complete status=-1");
         return -1;
     }
 
@@ -266,13 +266,13 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen)
         set_err(err, errlen, "%s: mkstemp: %s", tmp, strerror(errno));
         (void)log_send(
             LOG_INFO,
-            "operation=tauth_secret_provision phase=complete status=-1");
+            "operation=auth_secret_provision phase=complete status=-1");
         return -1;
     }
 
     /* One unwind from here down: the temp file must not survive any failure,
      * or the next start trips over a stray 0-byte sibling of the real key. */
-    unsigned char key[TAUTH_SECRET_CREATE];
+    unsigned char key[AUTH_SECRET_CREATE];
     memset(key, 0, sizeof key);
 
     if (fchmod(tfd, 0600) != 0)
@@ -329,12 +329,12 @@ int tauth_secret_provision(const char *root, char *err, size_t errlen)
         set_err(err, errlen, "%s: %s", path, defect);
         (void)log_send(
             LOG_INFO,
-            "operation=tauth_secret_provision phase=complete status=-1");
+            "operation=auth_secret_provision phase=complete status=-1");
         return -1;
     }
     close(fd);
     (void)log_send(LOG_INFO,
-                   "operation=tauth_secret_provision phase=complete status=0");
+                   "operation=auth_secret_provision phase=complete status=0");
     return 0;
 
 fail:
@@ -343,6 +343,6 @@ fail:
         close(tfd);
     unlink(tmp);
     (void)log_send(LOG_INFO,
-                   "operation=tauth_secret_provision phase=complete status=-1");
+                   "operation=auth_secret_provision phase=complete status=-1");
     return -1;
 }

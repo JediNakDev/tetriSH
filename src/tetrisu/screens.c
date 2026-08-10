@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "libtetrisui/tetrisui.h"
+#include "libtetrisutil/historyview.h"
 #include "tetrisd/adminmsg.h" /* REJECT_* status codes, shared with the server */
 #include "tetrisu/screens.h"
 
@@ -24,6 +25,10 @@
  * soon as a key or a frame arrives; this only bounds how long the spinner can
  * sit still when nothing is happening. */
 #define WAIT_POLL_MS 250
+
+#define HISTORY_POLL_MS 250 /* matches AUTH_POLL_MS's reasoning */
+#define HISTORY_LINES_MAX (HISTORY_VIEW_ROUNDS + 4)
+#define HISTORY_LINE_LEN 96
 
 /* --- helpers ------------------------------------------------------------- */
 
@@ -119,10 +124,12 @@ ScreenResult screen_main_menu(Client *c)
 {
     for (;;)
     {
-        const char *items[3];
+        const char *items[4];
         int n = 0;
         items[n++] = "Create a new room  (JOIN 0)";
         items[n++] = "Join a room by id";
+        int history_idx = n;
+        items[n++] = "See my history";
         int quit_idx = n;
         items[n++] = "Quit";
 
@@ -141,7 +148,142 @@ ScreenResult screen_main_menu(Client *c)
         }
         if (sel == 1)
             return screen_join_room(c) == SCR_OK ? SCR_OK : SCR_BACK;
+        if (sel == history_idx)
+        {
+            if (screen_history(c) == SCR_DISCONNECTED)
+                return SCR_DISCONNECTED;
+            continue; /* redraw the lobby menu */
+        }
     }
+}
+
+static ClientEvent wait_history_reply(Client *c)
+{
+    const char *steps[] = {"Waiting for your history"};
+    tetrisui_progress_begin("Checking", steps, 1);
+
+    for (;;)
+    {
+        struct pollfd pfd;
+        pfd.fd = client_fd(c);
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+
+        int pr = poll(&pfd, 1, HISTORY_POLL_MS);
+        if (pr < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            tetrisui_progress_step(0, 0);
+            tetrisui_progress_end();
+            return CLI_EV_DISCONNECT;
+        }
+
+        if (pfd.revents & (POLLIN | POLLHUP | POLLERR))
+        {
+            ClientEvent ev = client_service(c);
+            if (ev == CLI_EV_HISTORY || ev == CLI_EV_REJECT ||
+                ev == CLI_EV_DISCONNECT)
+            {
+                tetrisui_progress_step(0, ev == CLI_EV_HISTORY);
+                tetrisui_progress_end();
+                return ev;
+            }
+            /* CLI_EV_NONE and the room events are not possible pre-JOIN,
+             * but nothing here assumes that - just keep waiting. */
+        }
+    }
+}
+
+/* Renders h into buf/lines, and sets *n to how many of them are used. buf
+ * backs lines - tetrisui_list_view takes pointers, and nothing else here
+ * outlives this call, so the two must be sized and passed together. */
+static void build_history_lines(const player_history_t *h,
+                                char buf[][HISTORY_LINE_LEN],
+                                const char *lines[], int *n)
+{
+    int i = 0;
+
+    switch (h->status)
+    {
+    case HISTORY_VIEW_GUEST:
+        snprintf(buf[i], HISTORY_LINE_LEN, "History is kept per account.");
+        lines[i] = buf[i];
+        i++;
+        snprintf(buf[i], HISTORY_LINE_LEN, "Log in or register to start one.");
+        lines[i] = buf[i];
+        i++;
+        break;
+
+    case HISTORY_VIEW_UNAVAILABLE:
+        snprintf(buf[i], HISTORY_LINE_LEN,
+                 "Could not reach the history service.");
+        lines[i] = buf[i];
+        i++;
+        snprintf(buf[i], HISTORY_LINE_LEN, "Try again in a moment.");
+        lines[i] = buf[i];
+        i++;
+        break;
+
+    case HISTORY_VIEW_EMPTY:
+        snprintf(buf[i], HISTORY_LINE_LEN,
+                 "You have not finished a round yet.");
+        lines[i] = buf[i];
+        i++;
+        break;
+
+    case HISTORY_VIEW_OK:
+        snprintf(buf[i], HISTORY_LINE_LEN,
+                 "Best score %-6d  Best lines %-4d  Games played %d",
+                 (int)h->best_score, (int)h->best_lines, (int)h->games_played);
+        lines[i] = buf[i];
+        i++;
+        snprintf(buf[i], HISTORY_LINE_LEN, " ");
+        lines[i] = buf[i];
+        i++;
+        snprintf(buf[i], HISTORY_LINE_LEN, "Recent games (newest first):");
+        lines[i] = buf[i];
+        i++;
+        for (int r = 0; r < h->recent_count && i < HISTORY_LINES_MAX; r++)
+        {
+            const history_round_t *rd = &h->recent[r];
+            long survived = history_survived_secs(rd->ts_start, rd->ts_end);
+            snprintf(buf[i], HISTORY_LINE_LEN,
+                     "  %d. score %-6d  lines %-4d  survived %lds", r + 1,
+                     (int)rd->score, (int)rd->lines, survived);
+            lines[i] = buf[i];
+            i++;
+        }
+        break;
+    }
+
+    *n = i;
+}
+
+ScreenResult screen_history(Client *c)
+{
+    if (client_history(c) != 0)
+    {
+        say("History unavailable", "Could not send the request.");
+        return SCR_OK;
+    }
+
+    ClientEvent ev = wait_history_reply(c);
+    if (ev == CLI_EV_DISCONNECT)
+        return SCR_DISCONNECTED;
+    if (ev != CLI_EV_HISTORY)
+    {
+        say("History unavailable", "Unexpected server state. Try again.");
+        return SCR_OK;
+    }
+
+    char buf[HISTORY_LINES_MAX][HISTORY_LINE_LEN];
+    const char *lines[HISTORY_LINES_MAX];
+    int n = 0;
+    build_history_lines(&c->history, buf, lines, &n);
+
+    tetrisui_list_view("tetrisu - my history", lines, n);
+    return SCR_OK;
 }
 
 /* --- join by id ---------------------------------------------------------- */

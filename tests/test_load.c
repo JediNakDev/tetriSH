@@ -23,7 +23,7 @@
 #include "tetrisu/client.h"
 
 #define DEFAULT_SETTLE_MS 5000
-#define DEFAULT_LOAD_MS 2000
+#define DEFAULT_LOAD_IN_S 2000
 #define DEFAULT_COMMAND_INTERVAL_MS 100
 #define DEFAULT_ONE_ROOM_ID 42
 
@@ -59,14 +59,14 @@ typedef struct
 typedef struct
 {
     int settle_ms;
-    int load_ms;
+    int load_in_s;
     int command_interval_ms;
     int one_room_id;
 } TestConfig;
 
 static TestConfig config = {
     .settle_ms = DEFAULT_SETTLE_MS,
-    .load_ms = DEFAULT_LOAD_MS,
+    .load_in_s = DEFAULT_LOAD_IN_S,
     .command_interval_ms = DEFAULT_COMMAND_INTERVAL_MS,
     .one_room_id = DEFAULT_ONE_ROOM_ID,
 };
@@ -99,8 +99,8 @@ static int read_config(void)
 {
     return read_config_int("SETTLE_MS", config.settle_ms, 1, INT_MAX,
                            &config.settle_ms) == 0 &&
-                   read_config_int("LOAD_MS", config.load_ms, 1, INT_MAX,
-                                   &config.load_ms) == 0 &&
+                   read_config_int("LOAD_IN_S", config.load_in_s, 1, INT_MAX,
+                                   &config.load_in_s) == 0 &&
                    read_config_int("COMMAND_INTERVAL_MS",
                                    config.command_interval_ms, 1, INT_MAX,
                                    &config.command_interval_ms) == 0 &&
@@ -324,7 +324,7 @@ static int start_rooms(Client clients[], ScenarioLayout layout)
 static int apply_command_load(Client clients[], bool joined[], int games[],
                               ScenarioLayout layout)
 {
-    long load_end = now_ms() + config.load_ms;
+    long load_end = now_ms() + config.load_in_s * 1000;
     long next_commands = now_ms();
     int command = 0;
 
@@ -358,8 +358,7 @@ static int silence_stdout(void)
     fflush(stdout);
     int saved_stdout = dup(STDOUT_FILENO);
     int nullfd = open("/dev/null", O_WRONLY);
-    if (saved_stdout < 0 || nullfd < 0 ||
-        dup2(nullfd, STDOUT_FILENO) < 0)
+    if (saved_stdout < 0 || nullfd < 0 || dup2(nullfd, STDOUT_FILENO) < 0)
     {
         if (saved_stdout >= 0)
             close(saved_stdout);
@@ -415,16 +414,14 @@ static int run_scenario(const Scenario *scenario)
 
     stage = "join acknowledgements";
     if (service_until(clients, joined, games, scenario->layout,
-                      config.settle_ms,
-                      false) != 0)
+                      config.settle_ms, false) != 0)
         goto fail_clients;
     stage = "start rooms";
     if (start_rooms(clients, scenario->layout) != 0)
         goto fail_clients;
     stage = "initial game state";
     if (service_until(clients, joined, games, scenario->layout,
-                      config.settle_ms,
-                      true) != 0)
+                      config.settle_ms, true) != 0)
         goto fail_clients;
 
     memset(games, 0, sizeof games);
@@ -433,8 +430,7 @@ static int run_scenario(const Scenario *scenario)
         goto fail_clients;
     stage = "state broadcast";
     if (service_until(clients, joined, games, scenario->layout,
-                      config.settle_ms,
-                      true) != 0)
+                      config.settle_ms, true) != 0)
         goto fail_clients;
 
     for (int i = 0; i < MAX_SESSIONS; i++)
@@ -471,8 +467,8 @@ int main(void)
         test_output_summary(1, 1, 0);
         return 1;
     }
-    printf("SETTLE_MS=%d LOAD_MS=%d COMMAND_INTERVAL_MS=%d ONE_ROOM_ID=%d\n",
-           config.settle_ms, config.load_ms, config.command_interval_ms,
+    printf("SETTLE_MS=%d LOAD_IN_S=%d COMMAND_INTERVAL_MS=%d ONE_ROOM_ID=%d\n",
+           config.settle_ms, config.load_in_s, config.command_interval_ms,
            config.one_room_id);
     for (size_t i = 0; i < sizeof scenarios / sizeof scenarios[0]; i++)
     {

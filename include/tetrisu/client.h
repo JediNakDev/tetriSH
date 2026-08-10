@@ -32,6 +32,7 @@
 #include "libtetrissh/tetrissh.h"
 #include "libtetrisutil/authbudget.h"
 #include "libtetrisutil/gamestate.h"
+#include "libtetrisutil/historyview.h"
 #include "libtetrisutil/sessionstate.h"
 
 /* Where this client believes it is. Distinct from SessionPhase, which is the
@@ -70,6 +71,7 @@ typedef enum
     CLI_EV_RESULT,     /* the round ended; see last_winner                  */
     CLI_EV_REJECT,     /* the server refused a command; see last_reject     */
     CLI_EV_DISCONNECT, /* transport is dead; the caller must stop           */
+    CLI_EV_HISTORY,    /* UPD_HISTORY arrived; see Client.history           */
     CLI_EV_AUTH_OK, /* LOGIN/REGISTER/GUEST succeeded (2xx); see auth_reply */
     /* net_service() answered an in-flight auth request but has not yet
      * decided success/failure or counted it. client_service() folds this into
@@ -109,7 +111,15 @@ typedef struct
      * Refusals arrive as RESPONSES, not pushed requests - they answer a
      * specific command - so client_service parses both shapes. */
     int last_reject;
-    int last_winner;      /* player_id from UPD_RESULT; -1 = none yet */
+    int last_winner; /* player_id from UPD_RESULT; -1 = none yet */
+
+    /* The reply to the most recent client_history(), from UPD_HISTORY.
+     * have_history is false until the first reply arrives, so screen_history()
+     * can tell "no reply yet" from "the reply says EMPTY" - the latter is a
+     * real answer, the former is still waiting on the network. */
+    player_history_t history;
+    bool have_history;
+
     unsigned frames_seen; /* diagnostic: proves pushes are flowing, and
                            * separates "the network is dead" from "the
                            * renderer is slow" without a debugger      */
@@ -191,6 +201,14 @@ int client_move(Client *c, int right);   /* 0 left,  1 right      */
 int client_rotate(Client *c, int right); /* 0 left,  1 right      */
 int client_drop(Client *c, int hard);    /* 0 soft,  1 hard       */
 int client_hold(Client *c);
+
+/*
+ * Asks for the connected player's own history. 0 = sent, -1 = could not send.
+ * The reply arrives later as CLI_EV_HISTORY from client_service() (see
+ * Client.history) - poll for it, never block on it, so a server that never
+ * answers cannot hang the screen that asked.
+ */
+int client_history(Client *c);
 
 /* --- auth (client -> server, pre-gate) ----------------------------------- */
 /*

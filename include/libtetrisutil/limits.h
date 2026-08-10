@@ -1,6 +1,8 @@
 #ifndef LIBTETRISUTIL_LIMITS_H
 #define LIBTETRISUTIL_LIMITS_H
 
+#include <sys/un.h>
+
 /*
  * limits.h - every capacity in tetriSH, in one place.
  *
@@ -61,10 +63,10 @@
  * Every ipc directive lands in a buffer this size rather than PATH_MAX, so
  * "too long to bind" is caught by the ordinary "too long for out" check in
  * rc_get() instead of by a second length rule each reader carries. sun_path is
- * 104 bytes on macOS and 108 on Linux, and the shorter one is the limit that
- * matters: a path that works on one and not the other is worse than one that
- * is refused on both.
+ * The capacity is taken from this platform's sockaddr_un. Configuration is
+ * validated where it is consumed, so Linux can use all 107 pathname bytes
+ * without making a Linux-only valid configuration fail to load.
  */
-#define MAX_IPC_PATH 104
+#define MAX_IPC_PATH sizeof(((struct sockaddr_un *)0)->sun_path)
 
 #endif /* LIBTETRISUTIL_LIMITS_H */

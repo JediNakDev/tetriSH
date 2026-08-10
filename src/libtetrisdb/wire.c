@@ -24,11 +24,11 @@
 #include <unistd.h>
 
 /* Response markers, exactly as the runners write them. */
-#define TDB_MARK_END "<<END "
-#define TDB_MARK_OK "<<END ok>>"
-#define TDB_MARK_RETRY "<<END retry>>"
+#define DB_MARK_END "<<END "
+#define DB_MARK_OK "<<END ok>>"
+#define DB_MARK_RETRY "<<END retry>>"
 
-long long tdb_now_ms(void)
+long long db_now_ms(void)
 {
     struct timespec ts;
 
@@ -42,7 +42,7 @@ long long tdb_now_ms(void)
 /*
  * Wait until fd is ready for events, or the deadline passes.
  *
- * Returns 0 when ready, TDB_WIRE_LATE when the deadline passed, TDB_WIRE_IO on
+ * Returns 0 when ready, DB_WIRE_LATE when the deadline passed, DB_WIRE_IO on
  * a broken poll. An interrupted wait is resumed against the same deadline, so
  * a signal cannot extend it.
  */
@@ -52,11 +52,11 @@ static int wait_ready(int fd, short events, long long deadline)
     {
         int timeout = -1;
 
-        if (deadline != TDB_NO_DEADLINE)
+        if (deadline != DB_NO_DEADLINE)
         {
-            long long left = deadline - tdb_now_ms();
+            long long left = deadline - db_now_ms();
             if (left <= 0)
-                return TDB_WIRE_LATE;
+                return DB_WIRE_LATE;
             timeout = (int)left;
         }
 
@@ -69,14 +69,14 @@ static int wait_ready(int fd, short events, long long deadline)
         if (r > 0)
             return 0;
         if (r == 0)
-            return TDB_WIRE_LATE;
+            return DB_WIRE_LATE;
         if (errno == EINTR)
             continue;
-        return TDB_WIRE_IO;
+        return DB_WIRE_IO;
     }
 }
 
-int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline)
+int db_wire_line(db_wire_t *w, char *out, size_t cap, long long deadline)
 {
     size_t n = 0;
 
@@ -96,7 +96,7 @@ int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline)
                  * spurious one there is nothing to do but wait again. */
                 if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                     continue;
-                return TDB_WIRE_IO;
+                return DB_WIRE_IO;
             }
             if (r == 0)
             {
@@ -104,9 +104,9 @@ int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline)
                 if (n > 0)
                 {
                     out[n] = '\0';
-                    return TDB_WIRE_LINE;
+                    return DB_WIRE_LINE;
                 }
-                return TDB_WIRE_EOF;
+                return DB_WIRE_EOF;
             }
             w->len = (size_t)r;
             w->pos = 0;
@@ -118,7 +118,7 @@ int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline)
             if (c == '\n')
             {
                 out[n] = '\0';
-                return TDB_WIRE_LINE;
+                return DB_WIRE_LINE;
             }
             if (n + 1 < cap)
                 out[n++] = c;
@@ -126,7 +126,7 @@ int tdb_wire_line(tdb_wire_t *w, char *out, size_t cap, long long deadline)
     }
 }
 
-int tdb_wire_write(int fd, const char *data, size_t len, long long deadline)
+int db_wire_write(int fd, const char *data, size_t len, long long deadline)
 {
     while (len > 0)
     {
@@ -142,7 +142,7 @@ int tdb_wire_write(int fd, const char *data, size_t len, long long deadline)
                     return ready;
                 continue;
             }
-            return TDB_WIRE_IO;
+            return DB_WIRE_IO;
         }
         data += (size_t)w;
         len -= (size_t)w;
@@ -152,19 +152,19 @@ int tdb_wire_write(int fd, const char *data, size_t len, long long deadline)
 
 /* Which marker is this line? Called only on a line already known to start with
  * "<<END ", so anything unrecognised is a failure the caller must not retry. */
-static tdb_status_t classify(const char *line)
+static db_status_t classify(const char *line)
 {
-    if (strcmp(line, TDB_MARK_OK) == 0)
-        return TDB_OK;
-    if (strcmp(line, TDB_MARK_RETRY) == 0)
-        return TDB_RETRY;
-    return TDB_ERROR;
+    if (strcmp(line, DB_MARK_OK) == 0)
+        return DB_OK;
+    if (strcmp(line, DB_MARK_RETRY) == 0)
+        return DB_RETRY;
+    return DB_ERROR;
 }
 
-tdb_status_t tdb_wire_response(tdb_wire_t *w, char *body, size_t cap,
-                               long long deadline)
+db_status_t db_wire_response(db_wire_t *w, char *body, size_t cap,
+                             long long deadline)
 {
-    char line[TDB_BODY_MAX];
+    char line[DB_BODY_MAX];
     size_t used = 0;
 
     if (body != NULL && cap > 0)
@@ -172,17 +172,17 @@ tdb_status_t tdb_wire_response(tdb_wire_t *w, char *body, size_t cap,
 
     for (;;)
     {
-        int r = tdb_wire_line(w, line, sizeof(line), deadline);
-        if (r == TDB_WIRE_LATE)
-            return TDB_TIMEOUT;
-        if (r != TDB_WIRE_LINE)
-            return TDB_IO; /* the runner died mid-statement */
+        int r = db_wire_line(w, line, sizeof(line), deadline);
+        if (r == DB_WIRE_LATE)
+            return DB_TIMEOUT;
+        if (r != DB_WIRE_LINE)
+            return DB_IO; /* the runner died mid-statement */
 
-        if (strncmp(line, TDB_MARK_END, sizeof(TDB_MARK_END) - 1) == 0)
+        if (strncmp(line, DB_MARK_END, sizeof(DB_MARK_END) - 1) == 0)
             return classify(line);
 
         /* Lines are kept as lines: a select reply's row structure is what
-         * tdb_row_fields() reads, and flattening would destroy it. */
+         * db_row_fields() reads, and flattening would destroy it. */
         if (body != NULL && used + 1 < cap)
         {
             size_t room = cap - used;

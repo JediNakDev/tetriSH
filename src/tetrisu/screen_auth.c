@@ -271,7 +271,7 @@ static ScreenResult credential_flow(Client *c, bool registering)
                 start_field = 0;
                 continue;
             }
-            /* LOGIN, first auth: tauth_login() runs before any state exists
+            /* LOGIN, first auth: auth_login() runs before any state exists
              * to conflict with, so this status is unreachable except as a
              * client/server desync (#57 section 2). */
             snprintf(err_buf, sizeof err_buf,

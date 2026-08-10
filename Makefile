@@ -3,9 +3,22 @@ CFLAGS  := -Wall -Wextra -Werror=unused-result -O2 -Iinclude
 LDFLAGS := -Llib
 LDLIBS  := -ltetrisauth -ltetrissh -lhtttp -ltetrisbrain -ltetrisdb -ltetrisutil -lssl -lcrypto -lpthread
 CLIENT_LDLIBS := -ltetrissh -lhtttp -ltetrisbrain -ltetrisui -ltetrisutil -lssl -lcrypto -lncurses
-OPENSSL := $(shell brew --prefix openssl)
+
+IS_CLANG := $(shell $(CC) -dM -E - </dev/null | grep -c __clang__)
+ifeq ($(IS_CLANG),0)
+CFLAGS += -Wno-format-truncation
+endif
+
+# Homebrew OpenSSL, when brew is on PATH (macOS). Elsewhere - Linux, where
+# apt's libssl-dev already puts headers and libs on the compiler's and
+# linker's default search paths - this stays empty rather than injecting
+# -I/include -L/lib, which name real but irrelevant directories on most Linux
+# systems and would shadow the actual OpenSSL install with nothing.
+OPENSSL := $(shell command -v brew >/dev/null 2>&1 && brew --prefix openssl)
+ifneq ($(OPENSSL),)
 CFLAGS  += -I$(OPENSSL)/include
 LDFLAGS += -L$(OPENSSL)/lib
+endif
 
 BIN_DIR := bin
 LIB_DIR := lib
@@ -29,10 +42,10 @@ SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisdb $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
 .PHONY: all client clean dirs rc start
+all: dirs rc $(LIBS) $(BINS)
+
 start: clean all
 	./tetrish
-
-all: dirs rc $(LIBS) $(BINS)
 
 client: dirs rc tetrish $(BIN_DIR)/tetrisu
 
@@ -114,10 +127,21 @@ tetrish: $(wildcard src/tetrish/*.c) $(TETRISH_LIB_SRCS) $(HEADERS)
 $(BIN_DIR)/%: src/tetrish/system_programs/%.c $(TETRISH_LIB_SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
+# Overrides the pattern rule above: dspawn2 and dcheck are the two system
+# programs that read .tetrishrc's dspawn_pid_dir through libtetrisutil/rc.h's
+# rc_get() (dspawn2 to write its pidfile, dcheck to find it), so both need
+# -ltetrisutil where every other system program is self-contained in
+# TETRISH_LIB_SRCS.
+$(BIN_DIR)/dspawn2: src/tetrish/system_programs/dspawn2.c $(TETRISH_LIB_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) src/tetrish/system_programs/dspawn2.c $(TETRISH_LIB_SRCS) -o $@ $(LDFLAGS) -ltetrisutil
+
+$(BIN_DIR)/dcheck: src/tetrish/system_programs/dcheck.c $(TETRISH_LIB_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) src/tetrish/system_programs/dcheck.c $(TETRISH_LIB_SRCS) -o $@ $(LDFLAGS) -ltetrisutil
+
 $(BIN_DIR)/tetrisd: src/tetrisd/tetrisd.c src/tetrisd/room.c src/tetrisctl/control_plane.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/session: src/tetrisd/session.c $(LIBS) $(HEADERS)
+$(BIN_DIR)/session: src/tetrisd/session.c src/tetrisd/history.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS) $(HEADERS)
@@ -125,9 +149,16 @@ $(BIN_DIR)/tetrislogd: $(wildcard src/tetrislogd/*.c) $(LIBS) $(HEADERS)
 
 # Listed rather than wildcarded: src/tetrisctl also holds control_plane.c, the
 # daemon-side half, which links into bin/tetrisd and not here.
+#
+# src/tetrisd/history.c is the read seam the dashboard's history block and
+# BEST column query directly - see include/tetrisd/history.h. It has no
+# library of its own (one file, two binaries: bin/session and bin/tetrisctl),
+# so it is compiled straight into each, matching src/tetrisctl/control_plane.c's
+# own reverse case.
 $(BIN_DIR)/tetrisctl: LDLIBS += -ltetrisui -lncurses
 $(BIN_DIR)/tetrisctl: src/tetrisctl/tetrisctl.c src/tetrisctl/ctl_client.c \
-                      src/tetrisctl/ctl_lifecycle.c src/tetrisctl/ctl_tui.c \
+                      src/tetrisctl/ctl_lifecycle.c src/tetrisctl/ctl_logtail.c \
+                      src/tetrisctl/ctl_tui.c src/tetrisd/history.c \
                       $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
@@ -152,6 +183,13 @@ $(BIN_DIR)/test_logd: tests/test_logd.c src/tetrisd/room.c $(BIN_DIR)/tetrisctl 
 
 $(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -ltetrisutil -lpthread
+
+# history.c pulls in libtetrissh (session_send, for history_offer()'s reply)
+# and libhtttp (the request/response it serializes) on top of what test_db.c
+# needs, so this uses the full $(LIBS)/$(LDLIBS) rather than a hand-picked
+# subset.
+$(BIN_DIR)/test_history: tests/test_history.c src/tetrisd/history.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_history.c src/tetrisd/history.c -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
@@ -181,6 +219,11 @@ $(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/
 # no terminal, so unlike the GUI harnesses this one runs unattended.
 $(BIN_DIR)/test_ctl_client: tests/test_ctl_client.c src/tetrisctl/ctl_client.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp -ltetrisutil
+
+# The dashboard's log pane, file-in/lines-out. Production initialization reads
+# log_path through libtetrisutil; tests use logtail_init_at() with scratch files.
+$(BIN_DIR)/test_ctl_logtail: tests/test_ctl_logtail.c src/tetrisctl/ctl_logtail.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil
 
 $(BIN_DIR)/test_ctl_saturation: tests/test_ctl_saturation.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrisctl $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_ctl_saturation.c -o $@
@@ -221,7 +264,7 @@ TEST_BINS := $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd 
 	$(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
 	$(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input \
 	$(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_client \
-	$(BIN_DIR)/test_authbudget
+	$(BIN_DIR)/test_authbudget $(BIN_DIR)/test_history $(BIN_DIR)/test_ctl_logtail
 
 $(TEST_BINS): $(TEST_HEADERS)
 
@@ -231,13 +274,16 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
-      $(BIN_DIR)/test_load \
+      $(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
+      $(BIN_DIR)/test_load $(BIN_DIR)/test_client \
       $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
+	./$(BIN_DIR)/test_client --history-frames
 	./tests/run_all.sh local $(BIN_DIR)/test_board $(BIN_DIR)/test_room \
 		$(BIN_DIR)/test_shell $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp \
 		$(BIN_DIR)/test_logd $(BIN_DIR)/test_rc $(BIN_DIR)/test_tetrisdb \
 		$(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
+		$(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
 		$(BIN_DIR)/test_load $(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_db \
 		$(BIN_DIR)/test_jwt $(BIN_DIR)/test_auth $(BIN_DIR)/test_authbudget
 
@@ -246,11 +292,15 @@ test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd
       $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
-      $(BIN_DIR)/test_load \
+      $(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
+      $(BIN_DIR)/test_load $(BIN_DIR)/test_client \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
+	./$(BIN_DIR)/test_client --history-frames
 	./tests/run_all.sh ci $(BIN_DIR)/test_board $(BIN_DIR)/test_room \
 		$(BIN_DIR)/test_shell $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp \
 		$(BIN_DIR)/test_logd $(BIN_DIR)/test_rc $(BIN_DIR)/test_ctl \
-		$(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_load \
+		$(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
+		$(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
+		$(BIN_DIR)/test_load \
 		$(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_db $(BIN_DIR)/test_jwt \
 		$(BIN_DIR)/test_auth $(BIN_DIR)/test_authbudget

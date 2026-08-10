@@ -16,19 +16,19 @@
 /**
  * The outcome of one statement.
  *
- * TDB_TIMEOUT and TDB_IO are terminal for the connection: the exchange was
+ * DB_TIMEOUT and DB_IO are terminal for the connection: the exchange was
  * abandoned mid-response, so the next statement's reply cannot be told from
- * this one's leftovers. Once either is returned, every later tdb_socket_exec()
+ * this one's leftovers. Once either is returned, every later db_socket_exec()
  * returns the same value without touching the socket, and the only thing left
- * to do is tdb_socket_close().
+ * to do is db_socket_close().
  */
 typedef enum
 {
-    TDB_OK = 0,  /**< <<END ok>>: the statement succeeded. */
-    TDB_RETRY,   /**< <<END retry>>: deadlock victim, resubmit it. */
-    TDB_ERROR,   /**< <<END error>>: the statement is wrong; do not retry. */
-    TDB_TIMEOUT, /**< The deadline passed with the exchange unfinished. */
-    TDB_IO       /**< The runner died, or the socket broke. */
-} tdb_status_t;
+    DB_OK = 0,  /**< <<END ok>>: the statement succeeded. */
+    DB_RETRY,   /**< <<END retry>>: deadlock victim, resubmit it. */
+    DB_ERROR,   /**< <<END error>>: the statement is wrong; do not retry. */
+    DB_TIMEOUT, /**< The deadline passed with the exchange unfinished. */
+    DB_IO       /**< The runner died, or the socket broke. */
+} db_status_t;
 
 #endif /* LIBTETRISDB_STATUS_H */

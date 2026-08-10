@@ -373,7 +373,8 @@ static void *listener_thread(void *arg)
             /* write() and _exit() are async-signal-safe. Avoid stdio,
              * allocation, strerror(), or logging in this failed-exec window. */
             static const char msg[] = "tetrisd: session exec failed\n";
-            (void)write(STDERR_FILENO, msg, sizeof msg - 1);
+            ssize_t _long = write(STDERR_FILENO, msg, sizeof msg - 1);
+            (void)_long;
             _exit(1);
         }
 

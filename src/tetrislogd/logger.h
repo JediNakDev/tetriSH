@@ -32,7 +32,7 @@ typedef struct
     int echo;
     int summary_secs;
     int db_enable;
-    tdb_opts_t db;
+    db_opts_t db;
 } logd_opts_t;
 
 typedef struct
@@ -48,7 +48,7 @@ typedef struct
 
 typedef struct
 {
-    tdb_t *db;
+    db_t *db;
     long next_id;
 } logd_mirror_t;
 

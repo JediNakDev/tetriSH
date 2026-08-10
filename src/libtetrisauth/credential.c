@@ -2,7 +2,7 @@
  * @file credential.c
  * @brief The body split, #47's username rules, and PBKDF2.
  *
- * Phase 4e (#55). Contract in tauth_priv.h; the rules themselves are #47's and
+ * Phase 4e (#55). Contract in auth.h; the rules themselves are #47's and
  * are tabulated in docs/libtetrisauth.md.
  *
  * Everything here is pure: no socket, no file, no clock, no state. That is
@@ -30,7 +30,7 @@
 #include "libtetrisutil/limits.h"
 #include "libtetrisutil/playername.h"
 
-#include "tauth_priv.h"
+#include "auth.h"
 
 #define CRED_NAME_MAX 15  /* #47 decision 2, and MAX_PLAYER_NAME - 1 */
 #define CRED_PASS_MIN 8   /* #47 decision 8, REGISTER only           */
@@ -69,9 +69,9 @@ int cred_split(const uint8_t *body, uint32_t body_len, cred_t *out)
 
 int cred_name(const cred_t *c, char *dst, size_t cap)
 {
-    /* The allowlist, the length and the fold are libtetrisutil/playername.h's, so
-     * this reader and the client's form validator cannot disagree about what a
-     * legal name is. */
+    /* The allowlist, the length and the fold are libtetrisutil/playername.h's,
+     * so this reader and the client's form validator cannot disagree about what
+     * a legal name is. */
     return player_name_fold(dst, cap, c->user, c->user_len);
 }
 

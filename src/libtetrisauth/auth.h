@@ -1,17 +1,17 @@
-#ifndef LIBTETRISAUTH_TAUTH_PRIV_H
-#define LIBTETRISAUTH_TAUTH_PRIV_H
+#ifndef LIBTETRISAUTH_AUTH_PRIV_H
+#define LIBTETRISAUTH_AUTH_PRIV_H
 
 /**
- * @file tauth_priv.h
- * @brief The entry point's own parts, split out of tauth.c.
+ * @fileauth.h
+ * @brief The entry point's own parts, split out ofauth.c.
  *
  * Beside its .c files and NOT in include/, for the reason
  * src/libtetrissh/common.h is: nothing outside this library may call any of
- * it. tetrisauth.h stays exactly #55's three functions.
+ * it. auth.h stays exactly #55's three functions.
  *
  * The split is by what a reader is looking for, not by layer:
  *
- *   tauth.c       the seam: the file-static block, the recv/reply loop, the
+ *  auth.c       the seam: the file-static block, the recv/reply loop, the
  *                 method arms, both scrubs, the attempt counter.
  *   authconf.c    the .tetrishrc read: which keys, their ranges, the
  *                 load-until-it-works rule.
@@ -190,4 +190,4 @@ acct_status_t account_login(const char *name, const cred_t *c, long long *id);
 acct_status_t account_register(const char *name, const cred_t *c,
                                long long *id);
 
-#endif /* LIBTETRISAUTH_TAUTH_PRIV_H */
+#endif /* LIBTETRISAUTH_AUTH_PRIV_H */

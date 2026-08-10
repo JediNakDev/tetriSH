@@ -248,6 +248,11 @@ int client_hold(Client *c)
     return send_cmd(c, "HOLD", path, NULL, 0);
 }
 
+int client_history(Client *c)
+{
+    return send_cmd(c, "HISTORY", "/player/history", NULL, 0);
+}
+
 /* --- auth ------------------------------------------------------------- */
 
 /* LOGIN/REGISTER body, per libtetrisauth's contract: "username\npassword",
@@ -352,7 +357,8 @@ static ClientEvent net_service(Client *c)
          * is the UPD_SESSION right behind it; there is nothing to do but not
          * mistake it for a refusal.
          */
-        if (res.status >= 200 && res.status < 300 && c->auth_pending == AUTH_NONE)
+        if (res.status >= 200 && res.status < 300 &&
+            c->auth_pending == AUTH_NONE)
             return CLI_EV_NONE;
 
         c->last_reject = res.status;
@@ -457,6 +463,18 @@ static ClientEvent net_service(Client *c)
         memcpy(&winner, req.body, sizeof winner);
         c->last_winner = (int)winner;
         return CLI_EV_RESULT;
+    }
+
+    if (strcmp(req.method, "UPD_HISTORY") == 0)
+    {
+        /* Same exact-length discipline as STATE/UPD_SESSION above: htttp
+         * guarantees body_len equals what it declared, not what a
+         * player_history_t is. */
+        if (req.body == NULL || req.body_len != sizeof c->history)
+            return CLI_EV_NONE;
+        memcpy(&c->history, req.body, sizeof c->history);
+        c->have_history = true;
+        return CLI_EV_HISTORY;
     }
 
     return CLI_EV_NONE; /* unknown method: not ours to judge */

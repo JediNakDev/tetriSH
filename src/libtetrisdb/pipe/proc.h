@@ -25,8 +25,8 @@ typedef struct
 {
     pid_t pid;      /**< Child, or -1 when not running. */
     int in_fd;      /**< Statements are written here, to the child's stdin. */
-    tdb_wire_t out; /**< Responses are read here, from the child's stdout. */
-} tdb_proc_t;
+    db_wire_t out; /**< Responses are read here, from the child's stdout. */
+} db_proc_t;
 
 /*
  * Fork and exec "java -cp <jar> simpledb.PipeRunner <dir>/catalog.txt", then
@@ -38,25 +38,25 @@ typedef struct
  * Returns 0 with *p populated, or -1 (message on stderr) with no child left
  * running.
  */
-int tdb_proc_spawn(tdb_proc_t *p, const tdb_opts_t *opts);
+int db_proc_spawn(db_proc_t *p, const db_opts_t *opts);
 
 /*
  * Send one statement and consume its whole response, up to and including the
  * "<<END ...>>" marker line.
  *
  * Returns 1 if the statement succeeded, 0 if the child reported an error (its
- * body is copied into body, capped at TDB_BODY_MAX), or -1 if the child died
+ * body is copied into body, capped at DB_BODY_MAX), or -1 if the child died
  * or the pipe broke - in which case the caller must stop using *p until it
  * has been respawned.
  */
-int tdb_proc_exec(tdb_proc_t *p, const char *sql, char *body, size_t body_cap);
+int db_proc_exec(db_proc_t *p, const char *sql, char *body, size_t body_cap);
 
 /* Close the child's stdin so it flushes and exits, then reap it. Waits for
  * the child; safe to call on an already-closed proc. */
-void tdb_proc_close(tdb_proc_t *p);
+void db_proc_close(db_proc_t *p);
 
 /* Kill and reap the child without the clean flush. Only for a child that is
  * already unusable (failed handshake), never for normal shutdown. */
-void tdb_proc_kill(tdb_proc_t *p);
+void db_proc_kill(db_proc_t *p);
 
 #endif /* LIBTETRISDB_PIPE_PROC_H */

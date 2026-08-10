@@ -710,22 +710,25 @@ rule, and `libtetrisauth` and `libtetrisdb`.
 
 Anything needing a live runner - the `tdb_start`/`tdb_submit`/`tdb_stop` path,
 `tdb_wire_response` against real markers, every `tdb_socket_exec`, and
-`test_auth`'s and `test_tetrisdb`'s runner sections - **skips itself unless
-`db/dist/simpledb.jar` exists**, and CI cannot build that jar: `javac` needs
-`zql.jar` and `jline` on its classpath, and those are third-party binaries
-this repository does not carry.
+`test_auth`'s, `test_history`'s and `test_tetrisdb`'s runner sections -
+**skips itself unless `db/dist/simpledb.jar` exists**, and CI cannot build
+that jar: `javac` needs `zql.jar` and `jline` on its classpath, and those are
+third-party binaries this repository does not carry.
 
-CI therefore runs `make test-ci`, not `make test`: it drops `test_tetrisdb`
-whole and sets `TETRISH_NO_RUNNER=1`, so `test_db` and `test_auth` skip their
-runner sections without even probing for java. `test_tetrisdb` goes entirely
-because every one of its cases forks `bin/tetrisdb` and waits on a real
-timeout - the shutdown-timeout case alone spends `STOP_WAIT_MS`, ten seconds -
-and on a shared runner that wall-clock tripped the suite's own 20-second
-watchdog and killed the job with `SIGALRM`.
+CI runs plain `make test`, same as locally. `make test-ci` still exists as a
+narrower fallback - it drops `test_tetrisdb` whole and sets
+`TETRISH_NO_RUNNER=1` so `test_db`, `test_auth` and `test_history` skip their
+runner sections without even probing for java - because `test_tetrisdb`'s
+cases each fork `bin/tetrisdb` and wait on a real timeout (the
+shutdown-timeout case alone spends `STOP_WAIT_MS`, ten seconds), which once
+tripped the suite's own 20-second watchdog on a shared macOS runner and
+killed the job with `SIGALRM` (commit `628d3bf`). If that reappears on the
+current Linux runner, CI goes back to `make test-ci`.
 
-That is a deliberate trade - no binaries in git - and it means **those cases
-are covered on your machine and nowhere else**. Run them before merging
-anything that touches `libtetrisdb` or `libtetrisauth`:
+That jar gap is a deliberate trade - no binaries in git - and it means **those
+cases are covered on your machine and nowhere else**. Run them before merging
+anything that touches `libtetrisdb`, `libtetrisauth` or
+`src/tetrisd/history.c`:
 
 ```sh
 ant -f db/build.xml dist

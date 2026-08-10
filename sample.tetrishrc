@@ -11,7 +11,7 @@ dspawn_err_dir = var/log
 
 ctl_ipc = var/run/tetrisd.ctl
 
-log_path  = var/log/tetrisd.log
+log_path  = var/log/tetris.log
 log_ipc   = var/run/tetrislogd.sock
 log_level = info
 log_send_attempts = 2

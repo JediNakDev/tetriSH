@@ -18,13 +18,13 @@
  * Writes dir's catalog path into dst, truncating to cap.
  *
  * Exported because it had three copies: both runners take the catalog as an
- * argv entry, and tdb_ensure_table() writes to it.
+ * argv entry, and db_ensure_table() writes to it.
  *
  * @param dst  Receives the path.
  * @param cap  Capacity of dst.
  * @param dir  Data directory; NULL is treated as "".
  */
-void tdb_catalog_path(char *dst, size_t cap, const char *dir);
+void db_catalog_path(char *dst, size_t cap, const char *dir);
 
 /**
  * Creates path and every missing parent, like `mkdir -p`.
@@ -36,7 +36,7 @@ void tdb_catalog_path(char *dst, size_t cap, const char *dir);
  * @returns 0 if the directory exists on return, -1 otherwise (message on
  *          stderr).
  */
-int tdb_mkdir_p(const char *path);
+int db_mkdir_p(const char *path);
 
 /**
  * Ensures a table exists, creating it if it does not.
@@ -56,7 +56,7 @@ int tdb_mkdir_p(const char *path);
  *                e.g. "id int, pid int, ts int, status string, msg string".
  * @returns 0 if the table exists on return, -1 on failure (message on stderr).
  */
-int tdb_ensure_table(const char *dir, const char *name, const char *schema);
+int db_ensure_table(const char *dir, const char *name, const char *schema);
 
 /**
  * Quotes a string for use as a SQL literal.
@@ -72,6 +72,6 @@ int tdb_ensure_table(const char *dir, const char *name, const char *schema);
  * @param src  Text to quote.
  * @returns dst.
  */
-char *tdb_quote(char *dst, size_t cap, const char *src);
+char *db_quote(char *dst, size_t cap, const char *src);
 
 #endif /* LIBTETRISDB_SCHEMA_H */

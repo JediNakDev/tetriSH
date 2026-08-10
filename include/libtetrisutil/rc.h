@@ -48,7 +48,7 @@ rc_get_status_t rc_get(const char *key, const char *fallback, char *out,
  * @returns rc get status
  */
 rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi,
-                           int *out) __attribute__((warn_unused_result));
+                           int *out);
 
 /**
  * Reads one directive as on/yes/true/1 or off/no/false/0, case-insensitively.
@@ -61,8 +61,7 @@ rc_get_status_t rc_get_int(const char *key, int fallback, long lo, long hi,
  *             it with is the default.
  * @returns rc get status
  */
-rc_get_status_t rc_get_bool(const char *key, int fallback, int *out)
-    __attribute__((warn_unused_result));
+rc_get_status_t rc_get_bool(const char *key, int fallback, int *out);
 
 /**
  * Drops the snapshot, so the next rc_get* call reads the file again.

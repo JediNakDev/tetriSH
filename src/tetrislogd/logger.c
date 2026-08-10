@@ -171,14 +171,14 @@ static void open_db(logd_mirror_t *mirror, const logd_opts_t *opts)
     if (!opts->db_enable)
         return;
 
-    if (tdb_ensure_table(opts->db.dir, LOGD_DB_TABLE, LOGD_DB_SCHEMA) < 0)
+    if (db_ensure_table(opts->db.dir, LOGD_DB_TABLE, LOGD_DB_SCHEMA) < 0)
     {
         fprintf(stderr, "tetrislogd: database mirroring disabled\n");
         return;
     }
 
-    mirror->db = tdb_start(&opts->db, "select max(id) from " LOGD_DB_TABLE ";",
-                           body, sizeof(body));
+    mirror->db = db_start(&opts->db, "select max(id) from " LOGD_DB_TABLE ";",
+                          body, sizeof(body));
     if (mirror->db == NULL)
     {
         fprintf(stderr, "tetrislogd: database mirroring disabled\n");
@@ -225,15 +225,15 @@ static void mirror_log_to_db(logd_mirror_t *mirror, const log_msg_t *m,
     /* Worst case every character is a quote and doubles. */
     char q_status[sizeof(status) * 2 + 3];
     char q_text[sizeof(text) * 2 + 3];
-    tdb_quote(q_status, sizeof(q_status), status);
-    tdb_quote(q_text, sizeof(q_text), text);
+    db_quote(q_status, sizeof(q_status), status);
+    db_quote(q_text, sizeof(q_text), text);
 
     char sql[LOGD_DB_STRING_MAX * 2 + 256];
     snprintf(sql, sizeof(sql),
              "insert into " LOGD_DB_TABLE " values (%ld, %d, %ld, %s, %s);",
              mirror->next_id, (int)m->pid, (long)now, q_status, q_text);
 
-    (void)tdb_submit(mirror->db, sql);
+    (void)db_submit(mirror->db, sql);
     mirror->next_id++;
 }
 
@@ -354,8 +354,8 @@ static logd_stats_t db_snapshot(const logd_mirror_t *mirror,
                                 const logd_stats_t *st)
 {
     logd_stats_t s = *st;
-    s.db_dropped = tdb_dropped(mirror->db);
-    s.db_errors = tdb_errors(mirror->db);
+    s.db_dropped = db_dropped(mirror->db);
+    s.db_errors = db_errors(mirror->db);
     return s;
 }
 
@@ -478,8 +478,8 @@ int logd_run(const logd_opts_t *opts, logd_stats_t *stats)
     }
 
 out:
-    local.db_dropped = tdb_dropped(mirror.db);
-    local.db_errors = tdb_errors(mirror.db);
+    local.db_dropped = db_dropped(mirror.db);
+    local.db_errors = db_errors(mirror.db);
 
     snprintf(banner, sizeof(banner),
              "tetrislogd stopping: received=%lu filtered=%lu malformed=%lu "
@@ -488,7 +488,7 @@ out:
              local.dropped, local.db_dropped, local.db_errors);
     emit_self(log, opts, &mirror, LOG_INFO, banner);
 
-    tdb_stop(mirror.db, &local.db_dropped, &local.db_errors);
+    db_stop(mirror.db, &local.db_dropped, &local.db_errors);
     close_log_file(log);
     close(fd);
     unlink(opts->socket_path);

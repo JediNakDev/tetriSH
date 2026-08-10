@@ -28,11 +28,12 @@
 
 #include "libtetrisutil/rc.h"
 #include "libhtttp/htttp.h"
-#include "libtetrisauth/tetrisauth.h"
+#include "libtetrisauth/auth.h"
 #include "libtetrisbrain/board.h" /* board_add_garbage */
 #include "libtetrisbrain/tetrisbrain.h"
 #include "libtetrissh/tetrissh.h"
 #include "tetrisd/adminmsg.h"
+#include "tetrisd/history.h"
 #include "tetrisd/logpath.h"
 #include "tetrisd/session.h"
 
@@ -101,6 +102,9 @@ static void session_reset(Session *s, int client_fd, int admin_fd)
      */
     memset(&s->game, 0, sizeof s->game);
     s->game.my_player_id = -1; /* not in a room yet */
+
+    s->player_name[0] = '\0';
+    s->ts_start = 0;
 }
 
 /* The room started: seed comes from the admin thread, shared by all players. */
@@ -108,6 +112,7 @@ static void session_start_game(Session *s, unsigned seed)
 {
     tetrisbrain_init(&s->game, seed);
     s->session.phase = SESSION_PLAYING;
+    s->ts_start = (long long)time(NULL);
 }
 
 /*
@@ -228,7 +233,8 @@ static int route_join(Session *s, const htttp_request_t *req, int room)
     /* roomid 0=new, >0=that room (htttp.md). The one id the dispatcher does
      * NOT validate: a JOIN asks for a room, it does not claim to be in one. */
     AdminMsg out = {.type = ADMIN_JOIN, .room_id = room};
-    tauth_name(out.name, sizeof out.name);
+    auth_name(out.name, sizeof out.name);
+    snprintf(s->player_name, sizeof s->player_name, "%s", out.name);
     /* admin replies with ADMIN_SESSION; handled in the main loop. */
     return admin_send(s->admin_fd, &out) == 0 ? 200 : 500;
 }
@@ -299,8 +305,14 @@ static void session_dispatch(Session *s, session_t *sh,
 {
     /* Guest -> account upgrade (LOGIN/REGISTER/GUEST, pre-auth gate already
      * passed). Ahead of the table: it owns its methods and answers them
-     * itself. See include/libtetrisauth/tetrisauth.h. */
-    if (tauth_offer(req, &s->session))
+     * itself. See include/libtetrisauth/auth.h. */
+    if (auth_offer(req, &s->session))
+        return;
+
+    /* HISTORY, same shape as auth_offer() above: it owns its method end to
+     * end (query, guest handling, the 409-while-playing refusal) and answers
+     * on the wire itself. See include/tetrisd/history.h. */
+    if (history_offer(req, sh, s->player_name, s->session.phase))
         return;
 
     int status = 501; /* no row matched: the method does not exist here */
@@ -320,7 +332,7 @@ static void session_dispatch(Session *s, session_t *sh,
         }
 
         /* Player-Id is required on every authenticated request, and every row
-         * here is one: the auth methods are answered by tauth_offer above.
+         * here is one: the auth methods are answered by auth_offer above.
          * Absent means the request cannot say who it is - 401.
          *
          * Only presence is checked before a room exists, because the server
@@ -473,7 +485,7 @@ static void session_push_reject(session_t *sh, int status)
 
     /* Responses are one of the five categories the brief requires logged, and
      * this is the only place one is sent. */
-    (void)log_send(rc != 0        ? LOG_ERROR
+    (void)log_send(rc != 0         ? LOG_ERROR
                    : status >= 400 ? LOG_WARN
                                    : LOG_INFO,
                    "operation=push_response phase=complete status=%d rc=%d",
@@ -665,14 +677,15 @@ void session_main(int client_fd, int admin_fd)
 
     /* Pre-auth gate: owns sh until the client is an account or an accepted
      * guest. Must run before the poll loop starts - see
-     * include/libtetrisauth/tetrisauth.h ("THE SEAM"). */
-    if (tauth_login(&sh) != TAUTH_OK)
+     * include/libtetrisauth/auth.h ("THE SEAM"). */
+    if (auth_login(&sh) != AUTH_OK)
     {
         session_close(&sh);
         close(client_fd);
         close(admin_fd);
         return;
     }
+    auth_name(s.player_name, sizeof s.player_name);
     (void)log_send(LOG_INFO,
                    "operation=session_main event=authenticated client_fd=%d "
                    "status=0",
@@ -803,6 +816,9 @@ void session_main(int client_fd, int admin_fd)
                     AdminMsg go = {.type = ADMIN_GAMEOVER,
                                    .score = s.game.score};
                     admin_send(admin_fd, &go);
+                    history_db_insert(s.session.player_id, s.player_name,
+                                      s.game.score, s.game.lines, s.ts_start,
+                                      (long long)time(NULL));
                 }
             }
         }

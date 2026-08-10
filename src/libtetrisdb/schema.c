@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-void tdb_catalog_path(char *dst, size_t cap, const char *dir)
+void db_catalog_path(char *dst, size_t cap, const char *dir)
 {
     snprintf(dst, cap, "%s/catalog.txt", dir != NULL ? dir : "");
 }
@@ -64,7 +64,7 @@ static int catalog_has(const char *catalog, const char *name)
 
 /* Create every missing component of a directory path, like mkdir -p. Returns
  * 0 if the directory exists on return. */
-int tdb_mkdir_p(const char *path)
+int db_mkdir_p(const char *path)
 {
     char buf[PATH_MAX];
     struct stat st;
@@ -109,14 +109,14 @@ fail:
  * All-zero bytes is exactly what HeapPage.createEmptyPageData() produces: an
  * empty slot header, so the page reads as zero tuples.
  *
- * TDB_PAGE_SIZE must match SimpleDB's BufferPool.PAGE_SIZE (4096, and nothing
+ * DB_PAGE_SIZE must match SimpleDB's BufferPool.PAGE_SIZE (4096, and nothing
  * in this project calls setPageSize).
  */
-#define TDB_PAGE_SIZE 4096
+#define DB_PAGE_SIZE 4096
 
 static int write_empty_page(int fd, const char *path)
 {
-    static const char zeros[TDB_PAGE_SIZE];
+    static const char zeros[DB_PAGE_SIZE];
     size_t left = sizeof(zeros);
     const char *p = zeros;
 
@@ -136,7 +136,7 @@ static int write_empty_page(int fd, const char *path)
     return 0;
 }
 
-int tdb_ensure_table(const char *dir, const char *name, const char *schema)
+int db_ensure_table(const char *dir, const char *name, const char *schema)
 {
     char catalog[PATH_MAX + 16];
     char dat[PATH_MAX + 16];
@@ -150,10 +150,10 @@ int tdb_ensure_table(const char *dir, const char *name, const char *schema)
         return -1;
     }
 
-    if (tdb_mkdir_p(dir) < 0)
+    if (db_mkdir_p(dir) < 0)
         return -1;
 
-    tdb_catalog_path(catalog, sizeof(catalog), dir);
+    db_catalog_path(catalog, sizeof(catalog), dir);
     snprintf(dat, sizeof(dat), "%s/%s.dat", dir, name);
 
     /* The heap file first: a catalog line naming a .dat that does not exist
@@ -193,7 +193,7 @@ int tdb_ensure_table(const char *dir, const char *name, const char *schema)
     return 0;
 }
 
-char *tdb_quote(char *dst, size_t cap, const char *src)
+char *db_quote(char *dst, size_t cap, const char *src)
 {
     size_t w = 0;
 
