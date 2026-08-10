@@ -1,7 +1,7 @@
 /* Tests for libtetrisauth's entry point.
  *
  * Phase 4 (#54). One file, three sections, split at #55's line rather than at
- * "unit vs integration", following tests/test_db.c's macro and driver shape:
+ * "unit vs integration", following tests/integration/test_db.c's macro and driver shape:
  *
  *   A. No socket, no server   #58's jwt_secret fixtures, which are pure
  *                             return-value checks against
@@ -381,7 +381,7 @@ static int test_provision_never_repairs(void)
  * over a socketpair speak exactly the frames a real session speaks. Running a
  * real session_accept() here would add an RSA handshake, a certificate on
  * disk and a second fork to every case in this section, and would test
- * libtetrissh, which tests/test_session.c already does.
+ * libtetrissh, which tests/integration/test_session.c already does.
  */
 static void fake_session(session_t *s, int fd)
 {
@@ -1027,7 +1027,7 @@ static void stop_runner(void)
 
 /*
  * recover = 0 is load-bearing rather than tuning, for the reason
- * tests/test_db.c records: SimpleDB's write-ahead log is a file called "log"
+ * tests/integration/test_db.c records: SimpleDB's write-ahead log is a file called "log"
  * in the CURRENT DIRECTORY, shared by every runner ever started from the repo
  * root, while this table is created fresh for each run - so the startup
  * recovery pass would replay a previous run's records onto a brand new heap

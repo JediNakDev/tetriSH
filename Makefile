@@ -1,5 +1,5 @@
 CC      := cc
-CFLAGS  := -Wall -Wextra -Werror=unused-result -O2 -Iinclude
+CFLAGS  := -Wall -Wextra -Werror=unused-result -O2 -Iinclude -Itests/support
 LDFLAGS := -Llib
 LDLIBS  := -ltetrisauth -ltetrissh -lhtttp -ltetrisbrain -ltetrisdb -ltetrisutil -lssl -lcrypto -lpthread
 CLIENT_LDLIBS := -ltetrissh -lhtttp -ltetrisbrain -ltetrisui -ltetrisutil -lssl -lcrypto -lncurses
@@ -24,7 +24,7 @@ BIN_DIR := bin
 LIB_DIR := lib
 
 HEADERS := $(shell find include src -name '*.h' 2>/dev/null)
-TEST_HEADERS := $(wildcard tests/*.h)
+TEST_HEADERS := $(shell find tests/support -name '*.h' 2>/dev/null)
 
 LIBS := $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libhtttp.a \
         $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a \
@@ -172,135 +172,154 @@ $(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(CLIENT_LIBS) $(HEADERS)
 clean:
 	rm -rf $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o src/*/*/*.o
 # === Tests ===
-$(BIN_DIR)/test_session: tests/test_session.c $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_session.c -o $(BIN_DIR)/test_session $(LDFLAGS) -ltetrissh -ltetrisutil -lssl -lcrypto
+$(BIN_DIR)/test_session: tests/integration/test_session.c $(LIB_DIR)/libtetrissh.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/integration/test_session.c -o $(BIN_DIR)/test_session $(LDFLAGS) -ltetrissh -ltetrisutil -lssl -lcrypto
 
-$(BIN_DIR)/test_htttp: tests/test_htttp.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_htttp.c -o $(BIN_DIR)/test_htttp $(LDFLAGS) -lhtttp -ltetrisutil
+$(BIN_DIR)/test_htttp: tests/unit/test_htttp.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/unit/test_htttp.c -o $(BIN_DIR)/test_htttp $(LDFLAGS) -lhtttp -ltetrisutil
 
-$(BIN_DIR)/test_logd: tests/test_logd.c src/tetrisd/room.c $(BIN_DIR)/tetrisctl $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_logd.c src/tetrisd/room.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -lhtttp -ltetrisbrain -ltetrisutil
+$(BIN_DIR)/test_logd: tests/integration/test_logd.c src/tetrisd/room.c $(BIN_DIR)/tetrisctl $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/integration/test_logd.c src/tetrisd/room.c -o $(BIN_DIR)/test_logd $(LDFLAGS) -lhtttp -ltetrisbrain -ltetrisutil
 
-$(BIN_DIR)/test_db: tests/test_db.c $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -ltetrisutil -lpthread
+$(BIN_DIR)/test_db: tests/integration/test_db.c $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/integration/test_db.c -o $(BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -ltetrisutil -lpthread
 
 # history.c pulls in libtetrissh (session_send, for history_offer()'s reply)
 # and libhtttp (the request/response it serializes) on top of what test_db.c
 # needs, so this uses the full $(LIBS)/$(LDLIBS) rather than a hand-picked
 # subset.
-$(BIN_DIR)/test_history: tests/test_history.c src/tetrisd/history.c $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_history.c src/tetrisd/history.c -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/test_history: tests/integration/test_history.c src/tetrisd/history.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) tests/integration/test_history.c src/tetrisd/history.c -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/test_auth: tests/test_auth.c $(LIBS) $(HEADERS)
+$(BIN_DIR)/test_auth: tests/integration/test_auth.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/test_jwt: tests/test_jwt.c src/libtetrisauth/jwt.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_race_cond: tests/stress/test_race_cond.c src/tetrisd/history.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) tests/stress/test_race_cond.c src/tetrisd/history.c -o $@ $(LDFLAGS) $(LDLIBS)
+
+$(BIN_DIR)/test_jwt: tests/unit/test_jwt.c src/libtetrisauth/jwt.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lcrypto
 
-$(BIN_DIR)/test_rc: tests/test_rc.c src/tetrislogd/config.c $(BIN_DIR)/tetrislogd $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_rc.c src/tetrislogd/config.c -o $@ $(LDFLAGS) -ltetrisauth -ltetrisdb -ltetrisutil
+$(BIN_DIR)/test_rc: tests/integration/test_rc.c src/tetrislogd/config.c $(BIN_DIR)/tetrislogd $(LIB_DIR)/libtetrisauth.a $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/integration/test_rc.c src/tetrislogd/config.c -o $@ $(LDFLAGS) -ltetrisauth -ltetrisdb -ltetrisutil
 
-$(BIN_DIR)/test_tetrisdb: tests/test_tetrisdb.c $(BIN_DIR)/tetrisdb $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_tetrisdb.c -o $@ -lpthread
+$(BIN_DIR)/test_tetrisdb: tests/integration/test_tetrisdb.c $(BIN_DIR)/tetrisdb $(HEADERS)
+	$(CC) $(CFLAGS) tests/integration/test_tetrisdb.c -o $@ -lpthread
 
-$(BIN_DIR)/test_board: tests/test_board.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_board: tests/unit/test_board.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil
 
-$(BIN_DIR)/test_room: tests/test_room.c src/tetrisd/room.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_room: tests/integration/test_room.c src/tetrisd/room.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil
 
-$(BIN_DIR)/test_shell: tests/test_shell.c tetrish $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_shell.c -o $@
+$(BIN_DIR)/test_shell: tests/e2e/test_shell.c tetrish $(HEADERS)
+	$(CC) $(CFLAGS) tests/e2e/test_shell.c -o $@
 
-$(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/room.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_ctl: tests/integration/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/room.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp -ltetrisutil
 
 # The client half: JSON bodies decoded into structs. No socket, no daemon and
 # no terminal, so unlike the GUI harnesses this one runs unattended.
-$(BIN_DIR)/test_ctl_client: tests/test_ctl_client.c src/tetrisctl/ctl_client.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_ctl_client: tests/unit/test_ctl_client.c src/tetrisctl/ctl_client.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp -ltetrisutil
 
 # The dashboard's log pane, file-in/lines-out. Production initialization reads
 # log_path through libtetrisutil; tests use logtail_init_at() with scratch files.
-$(BIN_DIR)/test_ctl_logtail: tests/test_ctl_logtail.c src/tetrisctl/ctl_logtail.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_ctl_logtail: tests/unit/test_ctl_logtail.c src/tetrisctl/ctl_logtail.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil
 
-$(BIN_DIR)/test_ctl_saturation: tests/test_ctl_saturation.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrisctl $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_ctl_saturation.c -o $@
+$(BIN_DIR)/test_ctl_saturation: tests/stress/test_ctl_saturation.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrisctl $(HEADERS)
+	$(CC) $(CFLAGS) tests/stress/test_ctl_saturation.c -o $@
 
-$(BIN_DIR)/test_load: tests/test_load.c src/tetrisu/net.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_load.c src/tetrisu/net.c -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN_DIR)/test_load: tests/stress/test_load.c src/tetrisu/net.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) tests/stress/test_load.c src/tetrisu/net.c -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/test_render_fixtures: tests/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_render_fixtures: tests/manual/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lncurses
 
-$(BIN_DIR)/test_gameui: tests/test_gameui.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_gameui: tests/manual/test_gameui.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lncurses
 
-$(BIN_DIR)/test_render_playthrough: tests/test_render_playthrough.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_render_playthrough: tests/manual/test_render_playthrough.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lncurses
 
-$(BIN_DIR)/test_render_input: tests/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+$(BIN_DIR)/test_render_input: tests/manual/test_render_input.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lncurses
 
-$(BIN_DIR)/test_tetrisu_terminal: tests/test_tetrisu_terminal.c $(BIN_DIR)/tetrisu $(LIB_DIR)/libtetrisui.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/test_tetrisu_terminal.c -o $@ $(LDFLAGS) -ltetrisui -lncurses
+$(BIN_DIR)/test_tetrisu_terminal: tests/e2e/test_tetrisu_terminal.c $(BIN_DIR)/tetrisu $(LIB_DIR)/libtetrisui.a $(HEADERS)
+	$(CC) $(CFLAGS) tests/e2e/test_tetrisu_terminal.c -o $@ $(LDFLAGS) -ltetrisui -lncurses
 
-.PHONY: gui
-gui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
+.PHONY: gui test-ui
+gui test-ui: dirs $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
           $(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input
 
-$(BIN_DIR)/test_client: tests/test_client.c src/tetrisu/net.c $(LIBS) $(HEADERS)
+$(BIN_DIR)/test_client: tests/unit/test_client.c src/tetrisu/net.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(BIN_DIR)/test_authbudget: tests/test_authbudget.c src/libtetrisutil/authbudget.c $(HEADERS)
+$(BIN_DIR)/test_authbudget: tests/unit/test_authbudget.c src/libtetrisutil/authbudget.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
-TEST_BINS := $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
-	$(BIN_DIR)/test_db $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-	$(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_board $(BIN_DIR)/test_room \
-	$(BIN_DIR)/test_shell $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client \
-	$(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_load \
-	$(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
-	$(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input \
-	$(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_client \
-	$(BIN_DIR)/test_authbudget $(BIN_DIR)/test_history $(BIN_DIR)/test_ctl_logtail
+UNIT_TEST_BINS := $(BIN_DIR)/test_board $(BIN_DIR)/test_htttp \
+	$(BIN_DIR)/test_jwt $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_client \
+	$(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_logtail
+
+INTEGRATION_TEST_BINS := $(BIN_DIR)/test_session $(BIN_DIR)/test_logd \
+	$(BIN_DIR)/test_db $(BIN_DIR)/test_auth $(BIN_DIR)/test_rc \
+	$(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_room $(BIN_DIR)/test_ctl \
+	$(BIN_DIR)/test_history
+
+E2E_TEST_BINS := $(BIN_DIR)/test_shell $(BIN_DIR)/test_tetrisu_terminal
+
+STRESS_TEST_BINS := $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_load \
+	$(BIN_DIR)/test_race_cond
+
+UI_TEST_BINS := $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
+	$(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input
+
+FAST_TEST_BINS := $(UNIT_TEST_BINS) $(INTEGRATION_TEST_BINS) $(E2E_TEST_BINS)
+TEST_BINS := $(FAST_TEST_BINS) $(STRESS_TEST_BINS) $(UI_TEST_BINS)
 
 $(TEST_BINS): $(TEST_HEADERS)
 
 
-.PHONY: test
-test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
-      $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
-      $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
-      $(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
-      $(BIN_DIR)/test_load $(BIN_DIR)/test_client \
-      $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
-      $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
-	./$(BIN_DIR)/test_client --history-frames
-	./tests/run_all.sh local $(BIN_DIR)/test_board $(BIN_DIR)/test_room \
-		$(BIN_DIR)/test_shell $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp \
-		$(BIN_DIR)/test_logd $(BIN_DIR)/test_rc $(BIN_DIR)/test_tetrisdb \
-		$(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
-		$(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
-		$(BIN_DIR)/test_load $(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_db \
-		$(BIN_DIR)/test_jwt $(BIN_DIR)/test_auth $(BIN_DIR)/test_authbudget
+.PHONY: test test-fast test-unit test-integration test-e2e test-stress \
+	test-full test-live-runner test-endurance test-ci
 
-.PHONY: test-ci
-test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
-      $(BIN_DIR)/test_board $(BIN_DIR)/test_room $(BIN_DIR)/test_db \
-      $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
-      $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
-      $(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
-      $(BIN_DIR)/test_load $(BIN_DIR)/test_client \
-      $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
+test: test-fast
+
+test-fast: dirs $(FAST_TEST_BINS) $(BIN_DIR)/tetrislogd
 	./$(BIN_DIR)/test_client --history-frames
-	./tests/run_all.sh ci $(BIN_DIR)/test_board $(BIN_DIR)/test_room \
-		$(BIN_DIR)/test_shell $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp \
-		$(BIN_DIR)/test_logd $(BIN_DIR)/test_rc $(BIN_DIR)/test_ctl \
-		$(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
-		$(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
-		$(BIN_DIR)/test_load \
-		$(BIN_DIR)/test_tetrisu_terminal $(BIN_DIR)/test_db $(BIN_DIR)/test_jwt \
-		$(BIN_DIR)/test_auth $(BIN_DIR)/test_authbudget
+	./tests/support/run_all.sh local \
+		$(filter-out $(BIN_DIR)/test_client,$(UNIT_TEST_BINS)) \
+		$(INTEGRATION_TEST_BINS) \
+		$(E2E_TEST_BINS)
+
+test-unit: dirs $(UNIT_TEST_BINS)
+	./$(BIN_DIR)/test_client --history-frames
+	./tests/support/run_all.sh local $(filter-out $(BIN_DIR)/test_client,$(UNIT_TEST_BINS))
+
+test-integration: dirs $(INTEGRATION_TEST_BINS) $(BIN_DIR)/tetrislogd
+	./tests/support/run_all.sh local $(INTEGRATION_TEST_BINS)
+
+test-e2e: dirs $(E2E_TEST_BINS)
+	./tests/support/run_all.sh local $(E2E_TEST_BINS)
+
+test-stress: dirs $(STRESS_TEST_BINS)
+	./tests/support/run_all.sh local $(STRESS_TEST_BINS)
+
+test-full: test-fast test-stress
+
+test-live-runner: dirs $(BIN_DIR)/test_db $(BIN_DIR)/test_auth \
+	$(BIN_DIR)/test_history $(BIN_DIR)/test_race_cond $(BIN_DIR)/test_tetrisdb
+	./tests/support/run_all.sh local $(BIN_DIR)/test_db $(BIN_DIR)/test_auth \
+		$(BIN_DIR)/test_history $(BIN_DIR)/test_race_cond $(BIN_DIR)/test_tetrisdb
+
+test-endurance: dirs $(BIN_DIR)/test_load
+	LOAD_IN_S=3600 ./tests/support/run_all.sh local $(BIN_DIR)/test_load
+
+test-ci: dirs $(FAST_TEST_BINS) $(STRESS_TEST_BINS) $(BIN_DIR)/tetrislogd
+	./$(BIN_DIR)/test_client --history-frames
+	./tests/support/run_all.sh ci \
+		$(filter-out $(BIN_DIR)/test_client,$(UNIT_TEST_BINS)) \
+		$(INTEGRATION_TEST_BINS) \
+		$(E2E_TEST_BINS) $(STRESS_TEST_BINS)

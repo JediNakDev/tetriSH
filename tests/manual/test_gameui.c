@@ -6,7 +6,7 @@
  * active piece, NEXT/HOLD panels and score - and doubles as a playable demo.
  *
  * Build (links only the renderer + the brain + ncurses, no tetrissh/htttp):
- *   gcc -Wall -Wextra -Iinclude tests/test_gameui.c src/tetrisu/render.c \
+ *   gcc -Wall -Wextra -Iinclude tests/manual/test_gameui.c src/tetrisu/render.c \
  *       src/libtetrisbrain/[all].c -lncurses -o bin/test_gameui
  * Run:
  *   ./bin/test_gameui     (a/d or arrows move, z/up rotate, s/down soft,

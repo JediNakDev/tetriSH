@@ -1140,7 +1140,7 @@ They run production entry points rather than calling individual SQL statements d
 
 ### Registration race
 
-`tests/test_auth.c` starts 254 isolated users at once and runs the complete `auth_login()` gate for every user.
+The registration case in `tests/test_race_cond.c` starts 254 isolated users at once and runs the complete `auth_login()` gate for every user.
 Each user sends `REGISTER` and immediately retries a `500` response, up to three registration attempts.
 A `200` ends the authentication exchange successfully.
 A `409` may mean that an earlier attempt committed before its response was lost, so that worker enters through `GUEST` to finish the full authentication loop.
@@ -1154,12 +1154,12 @@ Run the registration race with a live SocketRunner:
 
 ```sh
 ant -f db/build.xml dist
-TETRISH_REQUIRE_RUNNER=1 ./bin/test_auth
+TETRISH_REQUIRE_RUNNER=1 ./bin/test_race_cond
 ```
 
 ### History race
 
-`tests/test_history.c` starts 254 processes at once and calls the complete `history_db_insert()` function in every process.
+The history case in `tests/test_race_cond.c` starts 254 processes at once and calls the complete `history_db_insert()` function in every process.
 The history write contract is best-effort: the function returns `void`, bounds its semaphore wait and database exchange, retries database deadlock responses three times, and logs other failures before returning.
 The race therefore permits rows to be missing after semaphore timeouts, database timeouts, connection failures, or rejected inserts.
 
@@ -1171,7 +1171,7 @@ Run the history race with a live SocketRunner:
 
 ```sh
 ant -f db/build.xml dist
-TETRISH_REQUIRE_RUNNER=1 ./bin/test_history
+TETRISH_REQUIRE_RUNNER=1 ./bin/test_race_cond
 ```
 
 ### Encrypted gameplay load test

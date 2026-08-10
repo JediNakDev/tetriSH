@@ -3,7 +3,7 @@
  *
  * Headless: no socket, no daemon, no terminal, so unlike the ncurses
  * harnesses this one runs under `make test`, exactly like
- * tests/test_ctl_client.c (this file's prior art, per its own comment).
+ * tests/unit/test_ctl_client.c (this file's prior art, per its own comment).
  * Every case owns one scratch file under TEST_DIR and drives it with plain
  * write()/rename() calls - logtail.c's whole job is turning that into a
  * bounded, ordered ring of lines.
