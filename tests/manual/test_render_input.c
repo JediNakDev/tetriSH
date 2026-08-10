@@ -1,7 +1,7 @@
 /*
  * test_render_input.c - play the real engine from the keyboard, no networking.
  *
- * The difference from tests/test_gameui.c is the clock. That one runs gravity
+ * The difference from tests/manual/test_gameui.c is the clock. That one runs gravity
  * off a wall-clock timer, so the game moves whether you touch it or not, and
  * two runs are never quite the same. Here gravity is a keystroke: 't' is the
  * only thing that calls tetrisbrain_tick(). Nothing happens unless you press

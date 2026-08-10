@@ -13,7 +13,7 @@
  * about an exact row set uses a name no other case writes.
  *
  * Skips cleanly without a JVM or db/dist/simpledb.jar, exactly like
- * tests/test_db.c and tests/test_auth.c section C.
+ * tests/integration/test_db.c and tests/integration/test_auth.c section C.
  * TETRISH_REQUIRE_RUNNER=1 turns that skip into a failure.
  *
  * Run from the repo root: make test */
@@ -132,7 +132,7 @@ static void stop_runner(void)
  * highest ids in the whole table, which a leftover row from an earlier run
  * would falsify. SimpleDB's own write-ahead log ("log" in the repo root,
  * shared by every runner) is deliberately left alone, exactly as
- * tests/test_db.c's reset_dir() explains. */
+ * tests/integration/test_db.c's reset_dir() explains. */
 static void reset_dir(void)
 {
     (void)unlink(TEST_DB_DIR "/catalog.txt");
@@ -195,7 +195,7 @@ static int write_rc(void)
 }
 
 /* One statement on a connection of this process's own, bypassing rc - for the
- * fixtures that seed rows directly, mirroring tests/test_auth.c's query(). */
+ * fixtures that seed rows directly, mirroring tests/integration/test_auth.c's query(). */
 static int query(const char *sql, char *body, size_t cap)
 {
     db_socket_opts_t opts;
@@ -386,7 +386,7 @@ int main(void)
     else
     {
         /* TETRISH_REQUIRE_RUNNER=1 turns this skip into a failure, matching
-         * tests/test_db.c and tests/test_auth.c section C - a CI job that
+         * tests/integration/test_db.c and tests/integration/test_auth.c section C - a CI job that
          * sets it is not permitted to let these go quietly missing. */
         if (!runner_disabled() && getenv("TETRISH_REQUIRE_RUNNER") != NULL)
         {

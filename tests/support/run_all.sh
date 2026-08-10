@@ -14,7 +14,7 @@ total_suites=0
 for suite in "$@"; do
     total_suites=$((total_suites + 1))
     output=$(mktemp "${TMPDIR:-/tmp}/tetrish-test.XXXXXX") || exit 2
-    if [ "$mode" = "ci" ] && { [ "$suite" = "bin/test_db" ] || [ "$suite" = "bin/test_auth" ] || [ "$suite" = "bin/test_history" ]; }; then
+    if [ "$mode" = "ci" ] && { [ "$suite" = "bin/test_db" ] || [ "$suite" = "bin/test_auth" ] || [ "$suite" = "bin/test_history" ] || [ "$suite" = "bin/test_race_cond" ]; }; then
         TETRISH_NO_RUNNER=1 "./$suite" >"$output" 2>&1
     else
         "./$suite" >"$output" 2>&1

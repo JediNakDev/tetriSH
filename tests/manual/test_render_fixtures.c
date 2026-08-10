@@ -1,7 +1,7 @@
 /*
  * test_render_fixtures.c - renderer isolation harness.
  *
- * Unlike tests/test_gameui.c (which plays a real game through libtetrisbrain),
+ * Unlike tests/manual/test_gameui.c (which plays a real game through libtetrisbrain),
  * this feeds render_game() hand-built GameState structs. Nothing computes the
  * state, so anything that looks wrong on screen is a render.c bug and nothing
  * else. Step through the scenarios and eyeball each one.

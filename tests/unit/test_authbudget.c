@@ -8,14 +8,14 @@
  * no fd, no clock - so it can be driven directly.
  *
  * docs/libtetrisauth.md says the rule is implemented twice and tabulates a
- * Server column and a Client column. tests/test_auth.c pins the server's
+ * Server column and a Client column. tests/integration/test_auth.c pins the server's
  * enforcement; this pins the shared predicate and its bookkeeping, which is
  * what both columns now call.
  *
  * Not covered here, and deliberately: the client's *reaction* to a hangup
  * arriving behind a counted 401 (net.c:418-429 turning
  * auth_budget_hangup_is_cap into c->reconnect_ok). That spans the poll path, so
- * it needs a live server - tests/test_client.c is where it belongs. The bit
+ * it needs a live server - tests/unit/test_client.c is where it belongs. The bit
  * this file checks is the one that decision reads.
  */
 

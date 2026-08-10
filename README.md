@@ -1132,3 +1132,71 @@ would skip that. Final counters land in the last log line and the last row:
 `dropped` records the channel lost, `db_dropped` records that never reached the
 table, `db_errors` statements SimpleDB rejected. The lifetime `dropped` total
 subsumes the window that was still open, so no final summary line is needed.
+
+## Concurrency and load tests
+
+The concurrency tests separate database allocation races from the encrypted gameplay load test.
+They run production entry points rather than calling individual SQL statements directly.
+
+### Registration race
+
+The registration case in `tests/test_race_cond.c` starts 254 isolated users at once and runs the complete `auth_login()` gate for every user.
+Each user sends `REGISTER` and immediately retries a `500` response, up to three registration attempts.
+A `200` ends the authentication exchange successfully.
+A `409` may mean that an earlier attempt committed before its response was lost, so that worker enters through `GUEST` to finish the full authentication loop.
+After three `500` responses, the worker also enters through `GUEST`, matching the service's documented database-unavailable fallback.
+
+The test allows individual registrations to fail or time out.
+It queries the committed registrations after all 254 workers finish, sorts their IDs, and requires the committed suffix to contain no duplicate ID and no gap.
+This exercises the named registration semaphore and the complete transaction retry loop inside `account_register()`.
+
+Run the registration race with a live SocketRunner:
+
+```sh
+ant -f db/build.xml dist
+TETRISH_REQUIRE_RUNNER=1 ./bin/test_race_cond
+```
+
+### History race
+
+The history case in `tests/test_race_cond.c` starts 254 processes at once and calls the complete `history_db_insert()` function in every process.
+The history write contract is best-effort: the function returns `void`, bounds its semaphore wait and database exchange, retries database deadlock responses three times, and logs other failures before returning.
+The race therefore permits rows to be missing after semaphore timeouts, database timeouts, connection failures, or rejected inserts.
+
+Rows that commit must still have unique, consecutive IDs.
+After all workers return, the test reads the history IDs in ascending order and rejects any duplicate or gap.
+This proves that a failed or timed-out transaction cannot consume an ID and that concurrent successful transactions cannot reuse one.
+
+Run the history race with a live SocketRunner:
+
+```sh
+ant -f db/build.xml dist
+TETRISH_REQUIRE_RUNNER=1 ./bin/test_race_cond
+```
+
+### Encrypted gameplay load test
+
+`tests/test_load.c` tests the server at its full 254-session capacity through real TCP connections, secure handshakes, guest authentication, room joins, game starts, commands, encrypted state broadcasts, disconnects, and graceful daemon shutdown.
+It runs three layouts: 254 players in one room, 254 one-player rooms, and 254 players distributed unevenly across 20 rooms.
+Every connected client sends alternating movement commands at the configured interval, which defaults to 100 ms or 10 commands per second.
+Every client must receive its join acknowledgement, an initial game state, and a game-state broadcast after the command load.
+The full 254-client load test has completed a continuous one-hour run successfully.
+
+The load test is part of `make test`, or it can run by itself:
+
+```sh
+make bin/test_load
+LOAD_IN_S=10 SETTLE_MS=8000 COMMAND_INTERVAL_MS=100 ONE_ROOM_ID=42 ./bin/test_load
+```
+
+Reproduce the one-hour endurance run with:
+
+```sh
+LOAD_IN_S=3600 ./bin/test_load
+```
+
+`LOAD_IN_S` controls the command-load duration in seconds.
+`SETTLE_MS` controls how long each acknowledgement or broadcast phase may take.
+`COMMAND_INTERVAL_MS` controls the delay between command batches.
+`ONE_ROOM_ID` selects the room used by the single-room layout.
+Set `TETRISH_TEST_VERBOSE=1` to retain client and daemon diagnostics.
