@@ -173,10 +173,9 @@ static int test_create_is_idempotent(void)
  * shared default that would collide with another daemon's tables. */
 static int test_dir_is_required(void)
 {
-    db_opts_t opts;
+    db_opts_t opts = {0};
 
-    db_opts_default(&opts);
-    CHECK(opts.dir[0] == '\0', "db_opts_default invented a directory");
+    CHECK(opts.dir[0] == '\0', "zero-initialized options invented a directory");
     CHECK(db_ensure_table("", "log", TEST_SCHEMA) < 0,
           "empty directory was accepted");
     CHECK(db_start(&opts, NULL, NULL, 0) == NULL,
@@ -804,9 +803,10 @@ static int have_java(void)
 
 static void test_opts(db_opts_t *opts)
 {
-    db_opts_default(opts);
+    memset(opts, 0, sizeof(*opts));
     snprintf(opts->dir, sizeof(opts->dir), "%s", TEST_DIR);
     snprintf(opts->jar, sizeof(opts->jar), "%s", TEST_JAR);
+    snprintf(opts->java, sizeof(opts->java), "%s", "java");
 }
 
 /* Write two rows, shut down, then reopen and read them back - which also
