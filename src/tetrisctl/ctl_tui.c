@@ -103,6 +103,7 @@ typedef struct
                         * because the runner is down */
     HistoryRow best[HISTORY_BEST_SCORES_MAX];
     int n_best;
+    bool best_stale; /* the most recent best-score refresh failed or was skipped */
 
     /* --- right column: the live log tail. Opened once in ctl_tui_run() and
      * polled every loop iteration - see draw_right(). */
@@ -260,6 +261,8 @@ static void build_dashboard(const Console *c, Lines *l)
         emit(l, "%-6s %-7d %-8d %-6s %-8d %-6s %s", room, p->player, p->pid,
              p->is_owner ? "yes" : "no", p->score, best, p->name);
     }
+    if (c->best_stale)
+        emit(l, "  BEST figures stale - database unreachable");
 }
 
 /* ---- drawing ------------------------------------------------------------- */
@@ -660,10 +663,7 @@ static long now_ms(void)
  * and left to time out - a dead runner must not cost a connect deadline on
  * every refresh_all() call. A failed or skipped query leaves the previous
  * figures in place and marks them stale, exactly as ctl_refresh() already
- * does for the control-plane snapshot; the best-score table has no separate
- * staleness flag because the PLAYERS column it feeds already reads "-" for
- * anyone missing from it, which a stale table degrades to gracefully on its
- * own.
+ * does for the control-plane snapshot.
  */
 static void refresh_db(Console *c)
 {
@@ -671,6 +671,7 @@ static void refresh_db(Console *c)
     {
         if (c->recent_have)
             c->recent_stale = true;
+        c->best_stale = true;
         return;
     }
 
@@ -688,7 +689,14 @@ static void refresh_db(Console *c)
 
     int nb = history_read_best_scores(c->best, HISTORY_BEST_SCORES_MAX);
     if (nb >= 0)
+    {
         c->n_best = nb;
+        c->best_stale = false;
+    }
+    else
+    {
+        c->best_stale = true;
+    }
 }
 
 static void refresh_all(Console *c)
@@ -698,7 +706,6 @@ static void refresh_all(Console *c)
      * scheduler. */
     static int db_tick;
 
-    log_send(LOG_DEBUG, "refreshing admin dashboard socket=%s", c->sock);
     int rc = ctl_refresh(c->sock, CTL_TIMEOUT_TUI_MS, &c->snap);
     c->last_err = rc == 0 ? 0 : rc;
 
@@ -722,16 +729,14 @@ static void refresh_all(Console *c)
         refresh_db(c);
     db_tick++;
 
-    log_send(LOG_DEBUG,
-             "dashboard refresh status=%d tetrisd_up=%d logd_up=%d db_up=%d "
-             "backoff_ms=%d",
-             rc, c->tetrisd_up, c->logd_up, c->db_up, c->backoff_ms);
     /* DEBUG, not INFO: with the log pane now sharing this window, an idle
      * console printing its own once-a-second heartbeat at INFO would fill
      * the pane with itself (docs/logging-policy.md: a minor operation does
      * not log a routine success at INFO). */
-    (void)log_send(LOG_DEBUG, "operation=refresh_all phase=complete status=%d",
-                   rc);
+    (void)log_send(LOG_DEBUG,
+                   "operation=refresh_all phase=complete status=%d "
+                   "tetrisd_up=%d logd_up=%d db_up=%d backoff_ms=%d",
+                   rc, c->tetrisd_up, c->logd_up, c->db_up, c->backoff_ms);
 }
 
 /*
