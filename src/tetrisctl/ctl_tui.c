@@ -30,27 +30,14 @@
 #define MIN_ROWS 24
 #define MIN_COLS 60
 
-/* Width of the right column (recent rounds + log) when shown. Below
- * MIN_COLS + RIGHT_COLS the terminal cannot fit both at MIN_COLS's own
- * minimum, so the column is dropped and the console renders exactly as it
- * does today - a resize below this is a degradation, not a refusal to run. */
+/* Width of the right column (recent rounds + log) */
 #define RIGHT_COLS 44
 #define MIN_COLS_WIDE (MIN_COLS + RIGHT_COLS)
 
 #define TICK_MS 1000
 #define BACKOFF_MAX_MS 5000
 
-/* The database figures (recent rounds, best-score table) refresh every this
- * many refresh_all() calls rather than every one - a query the once-a-second
- * dashboard tick does not need that often, and the runner is one of the
- * things this console is watching for trouble. */
 #define DB_QUERY_EVERY_TICKS 5
-
-/* Rounds shown in the right column's recent-rounds block. A tetrisctl-only
- * constant, deliberately not libtetrisutil/historyview.h's
- * HISTORY_VIEW_ROUNDS: that one is a player's OWN history: this is every
- * player's, server-wide, and the two happen to agree on 5 today but answer
- * different questions. */
 #define CTL_RECENT_ROUNDS 5
 
 #define DASH_LINES 64
@@ -93,22 +80,18 @@ typedef struct
     int last_err;   /* CTL_ERR_* from the most recent refresh, or 0 */
     int backoff_ms; /* 0 while healthy */
 
-    /* --- right column: server-wide recent rounds, and the BEST column's
-     * lookup table, both read straight from libtetrisdb (see
-     * include/tetrisd/history.h), independently of the control plane. */
-    HistoryRow recent[CTL_RECENT_ROUNDS];
+    /* right column: recent rounds, and the BEST column's lookup table */
+    history_row_t recent[CTL_RECENT_ROUNDS];
     int n_recent;
     bool recent_have;  /* ever successfully populated */
-    bool recent_stale; /* the most recent DB refresh failed, or was skipped
-                        * because the runner is down */
-    HistoryRow best[HISTORY_BEST_SCORES_MAX];
+    bool recent_stale; /* the most recent DB refresh failed, or was skipped */
+    history_row_t best[HISTORY_BEST_SCORES_MAX];
     int n_best;
-    bool best_stale; /* the most recent best-score refresh failed or was skipped */
+    bool best_stale; /* same as recent_stale but for best score */
 
-    /* --- right column: the live log tail. Opened once in ctl_tui_run() and
-     * polled every loop iteration - see draw_right(). */
-    ctl_logtail_t *log;
-} Console;
+    /* --- right column: the live log tail. */
+    logtail_t *log;
+} console_t;
 
 /*
  * Why an action is unavailable, or NULL if it is available.
@@ -116,7 +99,7 @@ typedef struct
  * Labels and positions never change; only this does. A label that mutated
  * under a 1 s refresh would let Enter do the opposite of what was read.
  */
-static const char *disabled_reason(const Console *c, Action a)
+static const char *disabled_reason(const console_t *c, Action a)
 {
     switch (a)
     {
@@ -169,12 +152,8 @@ static void emit(Lines *l, const char *fmt, ...)
     l->n++;
 }
 
-/* This player's all-time best score, from the lookup table refresh_db()
- * fills, or false if the table has no entry for them - either a guest (whose
- * roster name is server-assigned "Player N" and never matches an empty-string
- * bucket, per HistoryRow's own comment) or an account that has never
- * finished a round. */
-static bool find_best_score(const Console *c, const char *name, int *out)
+static bool get_individual_best_score(const console_t *c, const char *name,
+                                      int *out)
 {
     for (int i = 0; i < c->n_best; i++)
     {
@@ -187,7 +166,7 @@ static bool find_best_score(const Console *c, const char *name, int *out)
     return false;
 }
 
-static void build_dashboard(const Console *c, Lines *l)
+static void build_dashboard(const console_t *c, Lines *l)
 {
     char up[32];
     l->n = 0;
@@ -248,12 +227,9 @@ static void build_dashboard(const Console *c, Lines *l)
         else
             snprintf(room, sizeof room, "%d", p->room);
 
-        /* "-" for a guest and for an account with no finished round yet -
-         * both are "no best score", never a zero someone could mistake for a
-         * real one. */
         char best[16];
         int best_score;
-        if (find_best_score(c, p->name, &best_score))
+        if (get_individual_best_score(c, p->name, &best_score))
             snprintf(best, sizeof best, "%d", best_score);
         else
             snprintf(best, sizeof best, "-");
@@ -311,10 +287,7 @@ static int windows_build(void)
     return 0;
 }
 
-/* The right column's recent-rounds block only - small and bounded (at most
- * CTL_RECENT_ROUNDS + 3 lines regardless of terminal size), so it is never
- * itself truncated the way the log tail below it can be. */
-static void build_recent(const Console *c, Lines *l)
+static void build_recent(const console_t *c, Lines *l)
 {
     l->n = 0;
 
@@ -330,23 +303,14 @@ static void build_recent(const Console *c, Lines *l)
         emit(l, "  no rounds finished yet");
     for (int i = 0; i < c->n_recent; i++)
     {
-        const HistoryRow *r = &c->recent[i];
+        const history_row_t *r = &c->recent[i];
         long survived = history_survived_secs(r->ts_start, r->ts_end);
         emit(l, "%-6d %-5d %-5ld %s", r->score, r->lines, survived,
              r->user_name[0] ? r->user_name : "(guest)");
     }
 }
 
-/*
- * The right column: the fixed recent-rounds block on top, the log tail
- * filling whatever rows are left below it.
- *
- * Drawn as two independently-sized pieces rather than one flat list, so a
- * long log never scrolls the recent-rounds block off the top - the spec
- * (issue #79) fixes that block at the top and the log below it, not a single
- * truncated-from-the-bottom list the way build_dashboard()'s left column is.
- */
-static void draw_right(const Console *c)
+static void draw_right(const console_t *c)
 {
     if (!w_right)
         return;
@@ -369,7 +333,7 @@ static void draw_right(const Console *c)
     if (row < dh - 1)
     {
         mvwprintw(w_right, row++, 2, "log:%s",
-                 ctl_logtail_missing(c->log) ? "  (file not found)" : "");
+                  is_logtail_missing(c->log) ? "  (file not found)" : "");
 
         int log_room = dh - 1 - row;
         if (log_room > 0)
@@ -377,18 +341,14 @@ static void draw_right(const Console *c)
             const char *log_lines[LOGTAIL_RING_LINES];
             int cap =
                 log_room < LOGTAIL_RING_LINES ? log_room : LOGTAIL_RING_LINES;
-            /* Requesting only `cap` lines, not the whole ring, is what makes
-             * this the NEWEST lines that fit rather than the oldest -
-             * ctl_logtail_lines() keeps the newest of however many it is
-             * asked for. */
-            int n = ctl_logtail_lines(c->log, log_lines, cap);
+            int n = logtail_lines(c->log, log_lines, cap);
             for (int i = 0; i < n; i++)
                 mvwprintw(w_right, row++, 2, "%.*s", dw - 4, log_lines[i]);
         }
     }
 }
 
-static void draw(const Console *c, int sel)
+static void draw(const console_t *c, int sel)
 {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
@@ -503,7 +463,7 @@ static void tui_step(int index, int ok, void *ctx)
     tetrisui_progress_step(index, ok);
 }
 
-static int do_start(Console *c, Daemon d)
+static int do_start(console_t *c, Daemon d)
 {
     char err[512];
     tetrisui_progress_begin("Starting", ctl_start_step_names, CTL_START_STEPS);
@@ -520,7 +480,7 @@ static int do_start(Console *c, Daemon d)
     return rc == CTL_START_OK || rc == CTL_START_ALREADY ? 0 : -1;
 }
 
-static void do_stop_tetrisd(Console *c)
+static void do_stop_tetrisd(console_t *c)
 {
     if (!tetrisui_confirm("Confirm", "Shut down tetrisd?"))
     {
@@ -549,7 +509,7 @@ static int stop_logd_now(void)
     return rc;
 }
 
-static void do_stop_logd(Console *c)
+static void do_stop_logd(console_t *c)
 {
     (void)c;
     if (!tetrisui_confirm("Confirm", "Stop tetrislogd?"))
@@ -571,7 +531,7 @@ static int do_db(const char *command)
     return rc;
 }
 
-static void do_start_all(Console *c)
+static void do_start_all(console_t *c)
 {
     if (!c->logd_up)
     {
@@ -584,7 +544,7 @@ static void do_start_all(Console *c)
         (void)do_start(c, DAEMON_TETRISD);
 }
 
-static void do_stop_all(Console *c)
+static void do_stop_all(console_t *c)
 {
     if (!tetrisui_confirm("Confirm", "Stop tetrisd, DB, and tetrislogd?"))
     {
@@ -602,7 +562,7 @@ static void do_stop_all(Console *c)
         (void)stop_logd_now();
 }
 
-static void do_kick(Console *c)
+static void do_kick(console_t *c)
 {
     const char *labels[] = {"Room", "Player"};
     char values[2][TETRISUI_FIELD_LEN] = {"", ""};
@@ -656,16 +616,7 @@ static long now_ms(void)
     return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 
-/*
- * Re-reads the recent-rounds list and the best-score lookup table.
- *
- * Skipped entirely when the runner is down (c->db_up), rather than attempted
- * and left to time out - a dead runner must not cost a connect deadline on
- * every refresh_all() call. A failed or skipped query leaves the previous
- * figures in place and marks them stale, exactly as ctl_refresh() already
- * does for the control-plane snapshot.
- */
-static void refresh_db(Console *c)
+static void refresh_db(console_t *c)
 {
     if (!c->db_up)
     {
@@ -675,7 +626,7 @@ static void refresh_db(Console *c)
         return;
     }
 
-    int n = history_read_recent(c->recent, CTL_RECENT_ROUNDS);
+    int n = history_db_read_recent(c->recent, CTL_RECENT_ROUNDS);
     if (n >= 0)
     {
         c->n_recent = n;
@@ -687,7 +638,7 @@ static void refresh_db(Console *c)
         c->recent_stale = true;
     }
 
-    int nb = history_read_best_scores(c->best, HISTORY_BEST_SCORES_MAX);
+    int nb = history_db_read_best_scores(c->best, HISTORY_BEST_SCORES_MAX);
     if (nb >= 0)
     {
         c->n_best = nb;
@@ -699,7 +650,7 @@ static void refresh_db(Console *c)
     }
 }
 
-static void refresh_all(Console *c)
+static void refresh_all(console_t *c)
 {
     /* Counts calls across this process's whole lifetime, unaffected by
      * backoff or a forced post-action refresh - a plain gate, not a
@@ -729,10 +680,6 @@ static void refresh_all(Console *c)
         refresh_db(c);
     db_tick++;
 
-    /* DEBUG, not INFO: with the log pane now sharing this window, an idle
-     * console printing its own once-a-second heartbeat at INFO would fill
-     * the pane with itself (docs/logging-policy.md: a minor operation does
-     * not log a routine success at INFO). */
     (void)log_send(LOG_DEBUG,
                    "operation=refresh_all phase=complete status=%d "
                    "tetrisd_up=%d logd_up=%d db_up=%d backoff_ms=%d",
@@ -746,7 +693,7 @@ static void refresh_all(Console *c)
  * whenever a daemon changes state under the cursor. Quit is never disabled, so
  * the search always terminates somewhere sensible.
  */
-static int move_sel(const Console *c, int sel, int delta)
+static int move_sel(const console_t *c, int sel, int delta)
 {
     if (delta == 0)
     {
@@ -766,17 +713,11 @@ static int move_sel(const Console *c, int sel, int delta)
 int ctl_tui_run(const char *sock)
 {
     log_send(LOG_DEBUG, "opening admin console socket=%s", sock);
-    Console c;
+    console_t c;
     memset(&c, 0, sizeof c);
     c.sock = sock;
 
-    /* Read directly off disk, not through tetrisd - see include/tetrisctl/
-     * ctl_logtail.h. A missing file is a state ctl_logtail_poll() reports,
-     * not an open-time failure, so this cannot fail on a fresh install that
-     * has not logged anything yet. */
-    char log_path[PATH_MAX];
-    (void)rc_get("log_path", "var/log/tetrisd.log", log_path, sizeof log_path);
-    c.log = ctl_logtail_open(log_path);
+    c.log = logtail_init();
     if (c.log == NULL)
     {
         fprintf(stderr, "tetrisctl: out of memory opening the log pane\n");
@@ -789,7 +730,7 @@ int ctl_tui_run(const char *sock)
     tetrisui_init();
     if (windows_build() != 0)
     {
-        ctl_logtail_close(c.log);
+        logtail_close(c.log);
         tetrisui_shutdown();
         fprintf(stderr,
                 "tetrisctl: terminal is too small for the console "
@@ -806,7 +747,7 @@ int ctl_tui_run(const char *sock)
 
     for (;;)
     {
-        ctl_logtail_poll(c.log);
+        logtail_poll(c.log);
         draw(&c, sel);
 
         int ch = wgetch(w_act);
@@ -902,7 +843,7 @@ int ctl_tui_run(const char *sock)
 
 done:
     windows_free();
-    ctl_logtail_close(c.log);
+    logtail_close(c.log);
     tetrisui_shutdown();
     (void)log_send(LOG_INFO, "operation=ctl_tui_run phase=complete status=0");
     return 0;

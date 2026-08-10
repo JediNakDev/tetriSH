@@ -50,7 +50,7 @@ static int tests_run = 0, tests_failed = 0, tests_skipped = 0;
         if (!(cond))                                                           \
         {                                                                      \
             test_output_failure_detail(msg, __FILE__, __LINE__);               \
-            return -1;                                                        \
+            return -1;                                                         \
         }                                                                      \
     } while (0)
 
@@ -151,25 +151,26 @@ static void reset_dir(void)
  * records onto it. */
 static int start_runner(void)
 {
-    CHECK(tdb_ensure_table(TEST_DB_DIR, HISTORY_DB_TABLE, HISTORY_DB_SCHEMA) == 0,
+    CHECK(db_ensure_table(TEST_DB_DIR, HISTORY_DB_TABLE, HISTORY_DB_SCHEMA) ==
+              0,
           "fixture: create the history table");
-    /* tdb_ensure_table() makes TEST_DB_DIR for the catalog and heap file, but
+    /* db_ensure_table() makes TEST_DB_DIR for the catalog and heap file, but
      * nothing makes the socket's own parent - the runner does not mkdir -p
      * the path it is told to bind. */
     CHECK(mkdir(TEST_ROOT "/run", 0700) == 0 || errno == EEXIST,
           "fixture: create the run directory");
 
-    tdb_runner_opts_t opts;
-    tdb_runner_opts_default(&opts);
+    db_runner_opts_t opts;
+    db_runner_opts_default(&opts);
     snprintf(opts.dir, sizeof opts.dir, "%s", TEST_DB_DIR);
     snprintf(opts.jar, sizeof opts.jar, "%s", TEST_JAR);
     snprintf(opts.ipc, sizeof opts.ipc, "%s", TEST_SOCK);
     opts.sessions = 8;
     opts.recover = 0;
 
-    g_runner = tdb_runner_spawn(&opts, -1);
+    g_runner = db_runner_spawn(&opts, -1);
     CHECK(g_runner > 0, "fixture: spawn a runner");
-    CHECK(tdb_runner_wait(TEST_SOCK, g_runner, 20000) == 0,
+    CHECK(db_runner_wait(TEST_SOCK, g_runner, 20000) == 0,
           "fixture: the runner never accepted a connection");
     return 0;
 }
@@ -184,8 +185,8 @@ static int start_runner(void)
 static int write_rc(void)
 {
     char rc[256];
-    int n = snprintf(rc, sizeof rc, "db_ipc = %s\ndb_timeout = 4000\n",
-                     TEST_SOCK);
+    int n =
+        snprintf(rc, sizeof rc, "db_ipc = %s\ndb_timeout = 4000\n", TEST_SOCK);
     CHECK(n > 0 && (size_t)n < sizeof rc, "fixture: rc content");
     CHECK(write_file(TEST_RC, rc, (size_t)n) == 0, "fixture: write .tetrishrc");
     CHECK(setenv("TETRISH_ROOT", TEST_ROOT, 1) == 0,
@@ -197,17 +198,17 @@ static int write_rc(void)
  * fixtures that seed rows directly, mirroring tests/test_auth.c's query(). */
 static int query(const char *sql, char *body, size_t cap)
 {
-    tdb_socket_opts_t opts;
-    tdb_socket_opts_default(&opts);
+    db_socket_opts_t opts;
+    db_socket_opts_default(&opts);
     snprintf(opts.sock, sizeof opts.sock, "%s", TEST_SOCK);
     opts.timeout_ms = 8000;
 
-    tdb_socket_t *conn = tdb_socket_open(&opts);
+    db_socket_t *conn = db_socket_open(&opts);
     if (conn == NULL)
         return -1;
-    tdb_status_t st = tdb_socket_exec(conn, sql, body, cap);
-    tdb_socket_close(conn);
-    return st == TDB_OK ? 0 : -1;
+    db_status_t st = db_socket_exec(conn, sql, body, cap);
+    db_socket_close(conn);
+    return st == DB_OK ? 0 : -1;
 }
 
 static int g_next_id = 1;
@@ -216,7 +217,7 @@ static int insert_row(const char *user_name, int score, int lines,
                       long long ts_start, long long ts_end)
 {
     char quoted[64];
-    tdb_quote(quoted, sizeof quoted, user_name);
+    db_quote(quoted, sizeof quoted, user_name);
     char sql[256];
     snprintf(sql, sizeof sql,
              "insert into " HISTORY_DB_TABLE
@@ -234,7 +235,7 @@ static int test_player_more_than_view_holds(void)
         CHECK(insert_row(name, 100 + i, i, 1000 + i, 1010 + i) == 0,
               "fixture: insert a round");
 
-    PlayerHistory h;
+    player_history_t h;
     history_read_player(name, &h);
     CHECK(h.status == HISTORY_VIEW_OK, "seven rounds must read back OK");
     CHECK(h.recent_count == HISTORY_VIEW_ROUNDS,
@@ -244,7 +245,8 @@ static int test_player_more_than_view_holds(void)
     CHECK(h.recent[4].score == 102, "fifth-newest round must be last shown");
     CHECK(h.best_score == 106, "best_score must be the maximum, not the last");
     CHECK(h.best_lines == 6, "best_lines must be the maximum");
-    CHECK(h.games_played == 7, "games_played must count every round, not just the shown five");
+    CHECK(h.games_played == 7,
+          "games_played must count every round, not just the shown five");
     return 0;
 }
 
@@ -254,7 +256,7 @@ static int test_player_fewer_than_view_holds(void)
     CHECK(insert_row(name, 50, 3, 2000, 2010) == 0, "fixture: round 1");
     CHECK(insert_row(name, 75, 5, 2020, 2033) == 0, "fixture: round 2");
 
-    PlayerHistory h;
+    player_history_t h;
     history_read_player(name, &h);
     CHECK(h.status == HISTORY_VIEW_OK, "two rounds must read back OK");
     CHECK(h.recent_count == 2, "must report exactly the rounds that exist");
@@ -266,7 +268,7 @@ static int test_player_fewer_than_view_holds(void)
 
 static int test_player_with_no_rounds_is_empty(void)
 {
-    PlayerHistory h;
+    player_history_t h;
     history_read_player("hist_never_played", &h);
     CHECK(h.status == HISTORY_VIEW_EMPTY,
           "a name with no rows must report EMPTY, not OK with zeroes");
@@ -284,7 +286,7 @@ static int test_recent_spans_several_players(void)
     CHECK(insert_row("hist_wide_y", 20, 2, 3010, 3016) == 0, "fixture: y");
     CHECK(insert_row("hist_wide_z", 30, 3, 3020, 3028) == 0, "fixture: z");
 
-    HistoryRow rows[3];
+    history_row_t rows[3];
     int n = history_read_recent(rows, 3);
     CHECK(n == 3, "must return exactly the 3 rows asked for");
     CHECK(strcmp(rows[0].user_name, "hist_wide_z") == 0 && rows[0].score == 30,
@@ -298,8 +300,8 @@ static int test_recent_spans_several_players(void)
 
 /* Search helper for the best-scores case, which cannot assume its two names
  * land at any particular index among whatever earlier cases also wrote. */
-static const HistoryRow *find_row(const HistoryRow *rows, int n,
-                                  const char *name)
+static const history_row_t *find_row(const history_row_t *rows, int n,
+                                     const char *name)
 {
     for (int i = 0; i < n; i++)
         if (strcmp(rows[i].user_name, name) == 0)
@@ -316,16 +318,16 @@ static int test_best_scores_is_max_not_latest(void)
     CHECK(insert_row("hist_best_bob", 90, 3, 4040, 4044) == 0,
           "fixture: bob's only round");
 
-    HistoryRow rows[HISTORY_BEST_SCORES_MAX];
+    history_row_t rows[HISTORY_BEST_SCORES_MAX];
     int n = history_read_best_scores(rows, HISTORY_BEST_SCORES_MAX);
     CHECK(n > 0, "best-scores query must return at least these rows");
 
-    const HistoryRow *alice = find_row(rows, n, "hist_best_alice");
+    const history_row_t *alice = find_row(rows, n, "hist_best_alice");
     CHECK(alice != NULL, "alice must appear in the best-scores table");
     CHECK(alice->score == 500,
           "alice's best must be her high round (500), not her latest (200)");
 
-    const HistoryRow *bob = find_row(rows, n, "hist_best_bob");
+    const history_row_t *bob = find_row(rows, n, "hist_best_bob");
     CHECK(bob != NULL, "bob must appear in the best-scores table");
     CHECK(bob->score == 90, "bob's best must be his one round");
     return 0;
@@ -337,7 +339,7 @@ static int test_name_with_a_quote_survives(void)
     CHECK(insert_row(name, 42, 2, 5000, 5009) == 0,
           "fixture: a round for a quoted name");
 
-    PlayerHistory h;
+    player_history_t h;
     history_read_player(name, &h);
     CHECK(h.status == HISTORY_VIEW_OK,
           "a name containing a quote must still read back its own round");
@@ -363,7 +365,8 @@ int main(void)
         }
         else
         {
-            run("player: more rounds than the view holds returns the newest five",
+            run("player: more rounds than the view holds returns the newest "
+                "five",
                 test_player_more_than_view_holds);
             run("player: fewer rounds than the view holds returns what exists",
                 test_player_fewer_than_view_holds);
@@ -398,7 +401,7 @@ int main(void)
         {
             test_output_skip("history read tests",
                              runner_disabled() ? "TETRISH_NO_RUNNER is set"
-                             : !have_jar() ? "no " TEST_JAR
+                             : !have_jar()     ? "no " TEST_JAR
                                              " - run `ant dist` in db/"
                                            : "java did not run");
             tests_skipped++;

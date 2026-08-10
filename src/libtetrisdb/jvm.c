@@ -38,7 +38,7 @@ static int java_runs(const char *java)
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-int tdb_jvm_check(const char *java, const char *jar)
+int db_jvm_check(const char *java, const char *jar)
 {
     if (jar == NULL || jar[0] == '\0' || access(jar, R_OK) != 0)
     {

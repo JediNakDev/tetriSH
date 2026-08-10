@@ -37,27 +37,27 @@
 /* The db_ namespace's values and bounds are libtetrisdb/socket/conf.h's,
  * shared with socket/socket.c and with libtetrisauth's login path. Only the
  * readiness wait is this file's alone. */
-#define TDB_RUNNER_DEFAULT_WAIT_MS 10000
+#define DB_RUNNER_DEFAULT_WAIT_MS 10000
 
 /** Names the directive that stopped the launcher. Called by
- * tdb_runner_opts_load() at the first bad value. */
+ * db_runner_opts_load() at the first bad value. */
 static int refuse(const char *key)
 {
     fprintf(stderr, "tetrisdb: %s: invalid directive '%s'\n", RC_PATH, key);
     return -1;
 }
 
-void tdb_runner_opts_default(tdb_runner_opts_t *opts)
+void db_runner_opts_default(db_runner_opts_t *opts)
 {
-    snprintf(opts->dir, sizeof(opts->dir), "%s", TDB_DEFAULT_DIR);
-    snprintf(opts->jar, sizeof(opts->jar), "%s", TDB_DEFAULT_JAR);
-    snprintf(opts->java, sizeof(opts->java), "%s", TDB_DEFAULT_JAVA);
-    snprintf(opts->ipc, sizeof(opts->ipc), "%s", TDB_DEFAULT_IPC);
-    opts->sessions = TDB_DEFAULT_SESSIONS;
+    snprintf(opts->dir, sizeof(opts->dir), "%s", DB_DEFAULT_DIR);
+    snprintf(opts->jar, sizeof(opts->jar), "%s", DB_DEFAULT_JAR);
+    snprintf(opts->java, sizeof(opts->java), "%s", DB_DEFAULT_JAVA);
+    snprintf(opts->ipc, sizeof(opts->ipc), "%s", DB_DEFAULT_IPC);
+    opts->sessions = DB_DEFAULT_SESSIONS;
     opts->recover = 1;
 }
 
-int tdb_runner_opts_load(tdb_runner_opts_t *opts)
+int db_runner_opts_load(db_runner_opts_t *opts)
 {
     if (opts == NULL)
         return -1;
@@ -65,43 +65,43 @@ int tdb_runner_opts_load(tdb_runner_opts_t *opts)
     /* Every field is written by the call that reads it, with conf.h's default
      * as that call's fallback, so nothing is seeded and then overwritten.
      * recover is not a directive and is left as the caller set it. */
-    if (rc_get("db_dir", TDB_DEFAULT_DIR, opts->dir, sizeof opts->dir) ==
+    if (rc_get("db_dir", DB_DEFAULT_DIR, opts->dir, sizeof opts->dir) ==
         RC_VALUE_INVALID)
         return refuse("db_dir");
     /* opts->ipc is MAX_IPC_PATH, so "longer than a unix socket path can be" is
      * the same failure as "longer than the buffer" and needs no separate rule.
      */
-    if (rc_get("db_ipc", TDB_DEFAULT_IPC, opts->ipc, sizeof opts->ipc) ==
+    if (rc_get("db_ipc", DB_DEFAULT_IPC, opts->ipc, sizeof opts->ipc) ==
         RC_VALUE_INVALID)
         return refuse("db_ipc");
-    if (rc_get("db_jar", TDB_DEFAULT_JAR, opts->jar, sizeof opts->jar) ==
+    if (rc_get("db_jar", DB_DEFAULT_JAR, opts->jar, sizeof opts->jar) ==
         RC_VALUE_INVALID)
         return refuse("db_jar");
-    if (rc_get("db_java", TDB_DEFAULT_JAVA, opts->java, sizeof opts->java) ==
+    if (rc_get("db_java", DB_DEFAULT_JAVA, opts->java, sizeof opts->java) ==
         RC_VALUE_INVALID)
         return refuse("db_java");
-    if (rc_get_int("db_sessions", TDB_DEFAULT_SESSIONS, 1, MAX_SESSIONS,
+    if (rc_get_int("db_sessions", DB_DEFAULT_SESSIONS, 1, MAX_SESSIONS,
                    &opts->sessions) == RC_VALUE_INVALID)
         return refuse("db_sessions");
 
     return 0;
 }
 
-/** The lockfile inside a data directory. Called by tdb_runner_lock(). */
+/** The lockfile inside a data directory. Called by db_runner_lock(). */
 static int lock_path(const char *db_dir, char *path, size_t cap)
 {
     int n = snprintf(path, cap, "%s/.runner.lock", db_dir);
     return (n < 0 || (size_t)n >= cap) ? -1 : 0;
 }
 
-int tdb_runner_lock(const char *db_dir, char *path, size_t cap)
+int db_runner_lock(const char *db_dir, char *path, size_t cap)
 {
     if (db_dir == NULL || db_dir[0] == '\0' || path == NULL)
     {
         fprintf(stderr, "tetrisdb: no data directory set\n");
         return -1;
     }
-    if (tdb_mkdir_p(db_dir) != 0)
+    if (db_mkdir_p(db_dir) != 0)
         return -1;
     if (lock_path(db_dir, path, cap) != 0)
     {
@@ -116,7 +116,7 @@ int tdb_runner_lock(const char *db_dir, char *path, size_t cap)
         return -1;
     }
 
-    /* tdb_runner_spawn() replaces fd 0, 1 and 2 in the child, so a low
+    /* db_runner_spawn() replaces fd 0, 1 and 2 in the child, so a low
      * descriptor here would become one of them. F_DUPFD does not set
      * FD_CLOEXEC, which is equally load-bearing: the JVM must inherit this. */
     int fd = opened;
@@ -142,7 +142,7 @@ int tdb_runner_lock(const char *db_dir, char *path, size_t cap)
     return fd;
 }
 
-pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd)
+pid_t db_runner_spawn(const db_runner_opts_t *opts, int err_fd)
 {
     char catalog[PATH_MAX + 16];
     char sessions[32];
@@ -150,13 +150,13 @@ pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd)
     if (opts == NULL || opts->dir[0] == '\0')
     {
         fprintf(stderr, "tetrisdb: no data directory set (see "
-                        "tdb_runner_opts_t.dir)\n");
+                        "db_runner_opts_t.dir)\n");
         return -1;
     }
     if (opts->ipc[0] == '\0')
     {
         fprintf(stderr, "tetrisdb: no socket path set (see "
-                        "tdb_runner_opts_t.ipc)\n");
+                        "db_runner_opts_t.ipc)\n");
         return -1;
     }
     if (strlen(opts->ipc) >= sizeof(((struct sockaddr_un *)0)->sun_path))
@@ -164,10 +164,10 @@ pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd)
         fprintf(stderr, "tetrisdb: socket path too long: %s\n", opts->ipc);
         return -1;
     }
-    if (tdb_jvm_check(opts->java, opts->jar) < 0)
+    if (db_jvm_check(opts->java, opts->jar) < 0)
         return -1;
 
-    tdb_catalog_path(catalog, sizeof(catalog), opts->dir);
+    db_catalog_path(catalog, sizeof(catalog), opts->dir);
     if (access(catalog, R_OK) != 0)
     {
         fprintf(stderr,
@@ -178,7 +178,7 @@ pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd)
     }
 
     snprintf(sessions, sizeof(sessions), "--sessions=%d",
-             opts->sessions > 0 ? opts->sessions : TDB_DEFAULT_SESSIONS);
+             opts->sessions > 0 ? opts->sessions : DB_DEFAULT_SESSIONS);
 
     /* Built here rather than in the child: after fork() only async-signal-safe
      * calls are allowed, and snprintf is not one of them. */
@@ -230,7 +230,7 @@ pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd)
     return pid;
 }
 
-/* Milliseconds on a monotonic clock. Local rather than wire.c's tdb_now_ms(),
+/* Milliseconds on a monotonic clock. Local rather than wire.c's db_now_ms(),
  * so this file needs nothing from the protocol layer. */
 static long long now_ms(void)
 {
@@ -258,10 +258,10 @@ static int reachable(const char *ipc)
     return ok;
 }
 
-int tdb_runner_wait(const char *ipc, pid_t pid, int timeout_ms)
+int db_runner_wait(const char *ipc, pid_t pid, int timeout_ms)
 {
     long long deadline =
-        now_ms() + (timeout_ms > 0 ? timeout_ms : TDB_RUNNER_DEFAULT_WAIT_MS);
+        now_ms() + (timeout_ms > 0 ? timeout_ms : DB_RUNNER_DEFAULT_WAIT_MS);
 
     if (ipc == NULL || ipc[0] == '\0')
     {

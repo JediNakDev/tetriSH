@@ -70,14 +70,14 @@ static int test_history_frame_lengths(void)
         client.sh.key[i] = server.key[i] = (uint8_t)(i + 1);
 
     memset(&client.history, 0x5a, sizeof client.history);
-    PlayerHistory before = client.history;
-    uint8_t body[sizeof(PlayerHistory) + 1];
+    player_history_t before = client.history;
+    uint8_t body[sizeof(player_history_t) + 1];
     memset(body, 0, sizeof body);
 
     int short_ev = send_history_push(&server, &client, body,
-                                     (uint32_t)sizeof(PlayerHistory) - 1);
+                                     (uint32_t)sizeof(player_history_t) - 1);
     int long_ev = send_history_push(&server, &client, body,
-                                    (uint32_t)sizeof(PlayerHistory) + 1);
+                                    (uint32_t)sizeof(player_history_t) + 1);
     int ok = short_ev == CLI_EV_NONE && long_ev == CLI_EV_NONE &&
              !client.have_history &&
              memcmp(&client.history, &before, sizeof before) == 0;

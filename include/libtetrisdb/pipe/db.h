@@ -23,7 +23,7 @@
  *
  *   1. Exactly one thread may drive the pipe. The protocol has no request ids,
  *      so two threads would interleave on the wire, and SimpleDB has no
- *      locking layer making concurrent execution safe either. tdb_submit() is
+ *      locking layer making concurrent execution safe either. db_submit() is
  *      therefore a queue push, callable from any thread, and a private worker
  *      is the only thing that ever sees the pipe.
  *   2. A table is owned by exactly one daemon process. Each PipeRunner caches
@@ -37,7 +37,7 @@
 
 /** One connection: a PipeRunner child, its pipes, the queue and the worker
  * thread. Opaque - every field is owned by the worker or the queue lock. */
-typedef struct tdb tdb_t;
+typedef struct db db_t;
 
 /** How to reach SimpleDB. Fixed buffers so an rc overlay can rewrite a field
  * in place, matching logd_opts_t. */
@@ -47,7 +47,7 @@ typedef struct
     char jar[PATH_MAX];  /**< simpledb.jar for the classpath. */
     char java[PATH_MAX]; /**< java binary, resolved through PATH. */
     size_t queue_cap; /**< Pending statements before dropping; 0 = default. */
-} tdb_opts_t;
+} db_opts_t;
 
 /**
  * Seeds *opts with the built-in defaults.
@@ -58,9 +58,9 @@ typedef struct
  * @param opts  Receives the defaults. dir is deliberately left empty: two
  *              daemons accepting one built-in directory would share a catalog
  *              and eventually a .dat, which is the corruption invariant 2
- *              exists to prevent, so tdb_start() fails loudly on an unset one.
+ *              exists to prevent, so db_start() fails loudly on an unset one.
  */
-void tdb_opts_default(tdb_opts_t *opts);
+void db_opts_default(db_opts_t *opts);
 
 /**
  * Spawns the PipeRunner child, waits for its startup handshake, and starts the
@@ -82,7 +82,7 @@ void tdb_opts_default(tdb_opts_t *opts);
  * @returns The handle, or NULL on failure with no child left behind (message
  *          on stderr).
  */
-tdb_t *tdb_start(const tdb_opts_t *opts, const char *probe, char *body,
+db_t *db_start(const db_opts_t *opts, const char *probe, char *body,
                  size_t body_cap);
 
 /**
@@ -90,7 +90,7 @@ tdb_t *tdb_start(const tdb_opts_t *opts, const char *probe, char *body,
  *
  * Callable from any thread; the statement is copied, so sql may be a stack
  * buffer. Callers are expected to ignore the result for best-effort writes and
- * check tdb_dropped() at exit - a daemon must not stop serving because its
+ * check db_dropped() at exit - a daemon must not stop serving because its
  * database is slow.
  *
  * @param db   The handle.
@@ -98,16 +98,16 @@ tdb_t *tdb_start(const tdb_opts_t *opts, const char *probe, char *body,
  * @returns 0 if queued, -1 if dropped because the queue was full or the
  *          connection is shutting down.
  */
-int tdb_submit(tdb_t *db, const char *sql);
+int db_submit(db_t *db, const char *sql);
 
-/** Statements dropped since tdb_start(): queue full, or submitted during
+/** Statements dropped since db_start(): queue full, or submitted during
  * shutdown. Non-zero means the table is missing records. */
-unsigned long tdb_dropped(tdb_t *db);
+unsigned long db_dropped(db_t *db);
 
-/** Statements the child reported as failed since tdb_start(). Non-zero means
+/** Statements the child reported as failed since db_start(). Non-zero means
  * SQL was rejected - a schema mismatch or a malformed statement - and is worth
  * reporting even though nothing blocked on it. */
-unsigned long tdb_errors(tdb_t *db);
+unsigned long db_errors(db_t *db);
 
 /**
  * Drains the queue, shuts the child down cleanly, reaps it and frees the
@@ -129,6 +129,6 @@ unsigned long tdb_errors(tdb_t *db);
  *                 out-parameters because the handle is gone by the time this
  *                 returns and the drain itself can add to either.
  */
-void tdb_stop(tdb_t *db, unsigned long *dropped, unsigned long *errors);
+void db_stop(db_t *db, unsigned long *dropped, unsigned long *errors);
 
 #endif /* LIBTETRISDB_PIPE_DB_H */

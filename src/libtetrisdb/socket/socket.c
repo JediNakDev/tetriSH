@@ -14,7 +14,7 @@
  */
 
 /* wire.h, not pipe/db.h: this path has no child process, no queue and no
- * tdb_t, and taking only the shared header is what keeps it that way. */
+ * db_t, and taking only the shared header is what keeps it that way. */
 #include "libtetrisdb/socket/conf.h"
 #include "libtetrisdb/socket/db.h"
 
@@ -38,20 +38,20 @@
  * to the runner's own stderr, and the connection carries nothing but the
  * greeting and responses. So this is read as exactly one line, not scanned
  * for - anything else on the wire means we are not talking to a runner. */
-#define TDB_READY "<<READY>>"
+#define DB_READY "<<READY>>"
 
-struct tdb_socket
+struct db_socket
 {
-    tdb_wire_t wire;    /* the socket, and its line buffer */
+    db_wire_t wire;     /* the socket, and its line buffer */
     long long deadline; /* absolute monotonic ms; set at open */
-    tdb_status_t
-        failed; /* TDB_OK, or the terminal status this conn is stuck on */
+    db_status_t
+        failed; /* DB_OK, or the terminal status this conn is stuck on */
 };
 
-void tdb_socket_opts_default(tdb_socket_opts_t *opts)
+void db_socket_opts_default(db_socket_opts_t *opts)
 {
-    snprintf(opts->sock, sizeof(opts->sock), "%s", TDB_DEFAULT_IPC);
-    opts->timeout_ms = TDB_DEFAULT_TIMEOUT_MS;
+    snprintf(opts->sock, sizeof(opts->sock), "%s", DB_DEFAULT_IPC);
+    opts->timeout_ms = DB_DEFAULT_TIMEOUT_MS;
 }
 
 /** Connect to path, non-blocking, bounded by deadline. Returns the fd or -1
@@ -109,7 +109,7 @@ static int connect_deadline(const char *path, long long deadline)
 
     for (;;)
     {
-        long long left = deadline - tdb_now_ms();
+        long long left = deadline - db_now_ms();
         if (left <= 0)
         {
             fprintf(stderr, "tetrisdb: connect %s: deadline passed\n", path);
@@ -148,16 +148,16 @@ static int connect_deadline(const char *path, long long deadline)
     return fd;
 }
 
-tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts)
+db_socket_t *db_socket_open(const db_socket_opts_t *opts)
 {
     if (opts == NULL || opts->sock[0] == '\0')
     {
         fprintf(stderr,
-                "tetrisdb: no socket path set (see tdb_socket_opts_t.sock)\n");
+                "tetrisdb: no socket path set (see db_socket_opts_t.sock)\n");
         return NULL;
     }
 
-    tdb_socket_t *c = calloc(1, sizeof(*c));
+    db_socket_t *c = calloc(1, sizeof(*c));
     if (c == NULL)
     {
         fprintf(stderr, "tetrisdb: out of memory\n");
@@ -166,9 +166,9 @@ tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts)
 
     /* The clock starts before the connect, because the connect is one of the
      * things that can hang. */
-    int ms = opts->timeout_ms > 0 ? opts->timeout_ms : TDB_DEFAULT_TIMEOUT_MS;
-    c->deadline = tdb_now_ms() + ms;
-    c->failed = TDB_OK;
+    int ms = opts->timeout_ms > 0 ? opts->timeout_ms : DB_DEFAULT_TIMEOUT_MS;
+    c->deadline = db_now_ms() + ms;
+    c->failed = DB_OK;
 
     c->wire.fd = connect_deadline(opts->sock, c->deadline);
     if (c->wire.fd < 0)
@@ -180,15 +180,15 @@ tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts)
     /* The greeting. A queued connection sits here, silently, until a session
      * slot frees up - which is the invisible hang the deadline exists for. */
     char line[64];
-    int r = tdb_wire_line(&c->wire, line, sizeof(line), c->deadline);
-    if (r != TDB_WIRE_LINE || strcmp(line, TDB_READY) != 0)
+    int r = db_wire_line(&c->wire, line, sizeof(line), c->deadline);
+    if (r != DB_WIRE_LINE || strcmp(line, DB_READY) != 0)
     {
         fprintf(stderr, "tetrisdb: %s never sent %s (%s)\n", opts->sock,
-                TDB_READY,
-                r == TDB_WIRE_LATE  ? "deadline passed"
-                : r == TDB_WIRE_EOF ? "connection closed"
-                : r == TDB_WIRE_IO  ? strerror(errno)
-                                    : "unexpected greeting");
+                DB_READY,
+                r == DB_WIRE_LATE  ? "deadline passed"
+                : r == DB_WIRE_EOF ? "connection closed"
+                : r == DB_WIRE_IO  ? strerror(errno)
+                                   : "unexpected greeting");
         close(c->wire.fd);
         free(c);
         return NULL;
@@ -196,22 +196,22 @@ tdb_socket_t *tdb_socket_open(const tdb_socket_opts_t *opts)
     return c;
 }
 
-tdb_status_t tdb_socket_exec(tdb_socket_t *c, const char *sql, char *body,
-                             size_t cap)
+db_status_t db_socket_exec(db_socket_t *c, const char *sql, char *body,
+                           size_t cap)
 {
     if (body != NULL && cap > 0)
         body[0] = '\0';
 
     if (c == NULL)
     {
-        return TDB_IO;
+        return DB_IO;
     }
 
     /* Terminal statuses are sticky: after an abandoned exchange the socket
      * still holds an unread response, so the next statement's reply cannot be
      * told from this one's leftovers. This is also what stops a caller's retry
      * loop from outrunning the deadline. */
-    if (c->failed != TDB_OK)
+    if (c->failed != DB_OK)
     {
         return c->failed;
     }
@@ -220,25 +220,25 @@ tdb_status_t tdb_socket_exec(tdb_socket_t *c, const char *sql, char *body,
     {
         fprintf(stderr,
                 "tetrisdb: refusing a statement containing a newline\n");
-        return TDB_ERROR;
+        return DB_ERROR;
     }
 
-    int w = tdb_wire_write(c->wire.fd, sql, strlen(sql), c->deadline);
+    int w = db_wire_write(c->wire.fd, sql, strlen(sql), c->deadline);
     if (w == 0)
-        w = tdb_wire_write(c->wire.fd, "\n", 1, c->deadline);
+        w = db_wire_write(c->wire.fd, "\n", 1, c->deadline);
     if (w != 0)
     {
-        c->failed = (w == TDB_WIRE_LATE) ? TDB_TIMEOUT : TDB_IO;
+        c->failed = (w == DB_WIRE_LATE) ? DB_TIMEOUT : DB_IO;
         return c->failed;
     }
 
-    tdb_status_t st = tdb_wire_response(&c->wire, body, cap, c->deadline);
-    if (st == TDB_TIMEOUT || st == TDB_IO)
+    db_status_t st = db_wire_response(&c->wire, body, cap, c->deadline);
+    if (st == DB_TIMEOUT || st == DB_IO)
         c->failed = st;
     return st;
 }
 
-void tdb_socket_close(tdb_socket_t *c)
+void db_socket_close(db_socket_t *c)
 {
     if (c == NULL)
         return;

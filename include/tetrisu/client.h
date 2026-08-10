@@ -117,7 +117,7 @@ typedef struct
      * have_history is false until the first reply arrives, so screen_history()
      * can tell "no reply yet" from "the reply says EMPTY" - the latter is a
      * real answer, the former is still waiting on the network. */
-    PlayerHistory history;
+    player_history_t history;
     bool have_history;
 
     unsigned frames_seen; /* diagnostic: proves pushes are flowing, and

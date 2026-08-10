@@ -180,9 +180,9 @@ static int test_defaults_stand_without_a_file(void)
 {
     CHECK(fixture(NULL) == 0, "create fixture");
 
-    tdb_runner_opts_t db;
-    tdb_runner_opts_default(&db);
-    int db_loaded = tdb_runner_opts_load(&db);
+    db_runner_opts_t db;
+    db_runner_opts_default(&db);
+    int db_loaded = db_runner_opts_load(&db);
 
     logd_opts_t log;
     int log_loaded = config(&log);
@@ -205,9 +205,9 @@ static int test_defaults_stand_without_a_file(void)
     CHECK(strcmp(log.db.dir, "var/db_log") == 0, "log_db_dir default");
     CHECK(log.db.queue_cap == 256, "log_db_queue default");
 
-    CHECK(TAUTH_DEFAULT_MAX_ATTEMPTS == 5, "auth_max_attempts default");
-    CHECK(TAUTH_DEFAULT_TOKEN_TTL == 604800, "auth_token_ttl default");
-    CHECK(TAUTH_DEFAULT_PBKDF2_ITERS == 600000, "auth_pbkdf2_iters default");
+    CHECK(AUTH_DEFAULT_MAX_ATTEMPTS == 5, "auth_max_attempts default");
+    CHECK(AUTH_DEFAULT_TOKEN_TTL == 604800, "auth_token_ttl default");
+    CHECK(AUTH_DEFAULT_PBKDF2_ITERS == 600000, "auth_pbkdf2_iters default");
     return 0;
 }
 
@@ -234,14 +234,14 @@ static int test_every_namespace_overlays(void)
                   "log_db_queue = 1\n") == 0,
           "create fixture");
 
-    tdb_runner_opts_t db;
-    tdb_runner_opts_default(&db);
-    int db_loaded = tdb_runner_opts_load(&db);
+    db_runner_opts_t db;
+    db_runner_opts_default(&db);
+    int db_loaded = db_runner_opts_load(&db);
 
     logd_opts_t log;
     int log_loaded = config(&log);
 
-    int auth_ok = tauth_rc_validate();
+    int auth_ok = auth_rc_validate();
     fixture_free();
 
     /* Each reader took its own namespace out of one file and was untroubled by
@@ -270,9 +270,9 @@ static int db_rejects(const char *line)
 {
     if (fixture(line) != 0)
         return 0;
-    tdb_runner_opts_t opts;
-    tdb_runner_opts_default(&opts);
-    int rejected = tdb_runner_opts_load(&opts) < 0;
+    db_runner_opts_t opts;
+    db_runner_opts_default(&opts);
+    int rejected = db_runner_opts_load(&opts) < 0;
     fixture_free();
     return rejected;
 }
@@ -281,7 +281,7 @@ static int auth_rejects(const char *line)
 {
     if (fixture(line) != 0)
         return 0;
-    int rejected = tauth_rc_validate() < 0;
+    int rejected = auth_rc_validate() < 0;
     fixture_free();
     return rejected;
 }
@@ -374,9 +374,9 @@ static int db_socket_path_result(size_t len)
 
     if (fixture(line) != 0)
         return -1;
-    tdb_runner_opts_t opts;
-    tdb_runner_opts_default(&opts);
-    int result = tdb_runner_opts_load(&opts);
+    db_runner_opts_t opts;
+    db_runner_opts_default(&opts);
+    int result = db_runner_opts_load(&opts);
     fixture_free();
     return result;
 }
@@ -432,12 +432,12 @@ static int test_sample_is_usable(void)
     CHECK(n > 0 && n < sizeof(text) - 1, "sample.tetrishrc fits the buffer");
 
     CHECK(fixture(text) == 0, "create fixture");
-    tdb_runner_opts_t db;
-    tdb_runner_opts_default(&db);
-    int db_loaded = tdb_runner_opts_load(&db);
+    db_runner_opts_t db;
+    db_runner_opts_default(&db);
+    int db_loaded = db_runner_opts_load(&db);
     logd_opts_t log;
     int log_loaded = config(&log);
-    int auth_ok = tauth_rc_validate();
+    int auth_ok = auth_rc_validate();
     char port[16];
     int has_port = rc_get("listen_port", NULL, port, sizeof(port));
     fixture_free();

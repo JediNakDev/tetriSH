@@ -5,7 +5,7 @@
  * This file exists to enforce one rule: exactly one thread ever touches the
  * pipe. Producers hand over a string and move on; the worker is alone with
  * the child for the whole request/response exchange. That is what makes
- * tdb_submit() callable from anywhere without the caller thinking about it.
+ * db_submit() callable from anywhere without the caller thinking about it.
  *
  * The queue is bounded and lossy on purpose. Blocking a producer would let a
  * slow JVM back-pressure into the daemon's receive loop, which is exactly the
@@ -22,17 +22,17 @@
 /* Consecutive respawns before giving up on the child for good. A PipeRunner
  * that dies repeatedly is misconfigured, not unlucky, and refetching a JVM in
  * a tight loop would cost more than the records it saves. */
-#define TDB_RESPAWN_MAX 3
+#define DB_RESPAWN_MAX 3
 
-struct tdb
+struct db
 {
-    tdb_proc_t proc;
-    tdb_opts_t opts;
+    db_proc_t proc;
+    db_opts_t opts;
 
     char **items; /* ring of owned strings, queue_cap entries */
     size_t cap, head, tail, count;
 
-    int stopping; /* set by tdb_stop: drain, then exit the worker */
+    int stopping; /* set by db_stop: drain, then exit the worker */
     int dead;     /* child unusable and out of respawns */
 
     unsigned long dropped;
@@ -46,7 +46,7 @@ struct tdb
 
 /* Take the next statement, or NULL when the worker should exit. Blocks while
  * the queue is empty and we are still running. Caller owns the string. */
-static char *dequeue(tdb_t *db)
+static char *dequeue(db_t *db)
 {
     pthread_mutex_lock(&db->m);
     while (db->count == 0 && !db->stopping)
@@ -70,11 +70,11 @@ static char *dequeue(tdb_t *db)
  * statement that reported success is already on disk, and the one in flight
  * had not committed. It is retried once against the fresh child.
  */
-static void execute(tdb_t *db, const char *sql)
+static void execute(db_t *db, const char *sql)
 {
-    char body[TDB_BODY_MAX];
+    char body[DB_BODY_MAX];
 
-    for (int attempt = 0; attempt <= TDB_RESPAWN_MAX; attempt++)
+    for (int attempt = 0; attempt <= DB_RESPAWN_MAX; attempt++)
     {
         if (db->dead)
         {
@@ -86,7 +86,7 @@ static void execute(tdb_t *db, const char *sql)
             return;
         }
 
-        int r = tdb_proc_exec(&db->proc, sql, body, sizeof(body));
+        int r = db_proc_exec(&db->proc, sql, body, sizeof(body));
         if (r >= 0)
         {
             if (r == 0)
@@ -102,9 +102,9 @@ static void execute(tdb_t *db, const char *sql)
         }
 
         /* The child is gone. Reap it and try to bring up a replacement. */
-        tdb_proc_kill(&db->proc);
-        if (attempt == TDB_RESPAWN_MAX ||
-            tdb_proc_spawn(&db->proc, &db->opts) < 0)
+        db_proc_kill(&db->proc);
+        if (attempt == DB_RESPAWN_MAX ||
+            db_proc_spawn(&db->proc, &db->opts) < 0)
         {
             fprintf(stderr, "tetrisdb: giving up on PipeRunner; "
                             "further statements will be dropped\n");
@@ -119,7 +119,7 @@ static void execute(tdb_t *db, const char *sql)
 
 static void *worker_main(void *arg)
 {
-    tdb_t *db = arg;
+    db_t *db = arg;
     char *sql;
 
     while ((sql = dequeue(db)) != NULL)
@@ -130,10 +130,10 @@ static void *worker_main(void *arg)
     return NULL;
 }
 
-tdb_t *tdb_start(const tdb_opts_t *opts, const char *probe, char *body,
-                 size_t body_cap)
+db_t *db_start(const db_opts_t *opts, const char *probe, char *body,
+               size_t body_cap)
 {
-    tdb_t *db = calloc(1, sizeof(*db));
+    db_t *db = calloc(1, sizeof(*db));
     if (db == NULL)
     {
         fprintf(stderr, "tetrisdb: out of memory\n");
@@ -155,23 +155,23 @@ tdb_t *tdb_start(const tdb_opts_t *opts, const char *probe, char *body,
 
     /* Spawn before the worker exists, so the JVM's startup cost is paid on
      * the caller's thread and a failure is reported synchronously. */
-    if (tdb_proc_spawn(&db->proc, &db->opts) < 0)
+    if (db_proc_spawn(&db->proc, &db->opts) < 0)
         goto fail;
 
     /* The one synchronous statement, run while this thread is still the only
      * one that knows the pipe exists. A failure is reported but not fatal:
      * the probe reads, and a daemon that cannot read can still write. */
-    if (probe != NULL && tdb_proc_exec(&db->proc, probe, body, body_cap) < 0)
+    if (probe != NULL && db_proc_exec(&db->proc, probe, body, body_cap) < 0)
     {
         fprintf(stderr, "tetrisdb: PipeRunner died during startup probe\n");
-        tdb_proc_kill(&db->proc);
+        db_proc_kill(&db->proc);
         goto fail;
     }
 
     if (pthread_create(&db->worker, NULL, worker_main, db) != 0)
     {
         fprintf(stderr, "tetrisdb: cannot start worker thread\n");
-        tdb_proc_close(&db->proc);
+        db_proc_close(&db->proc);
         goto fail;
     }
     db->worker_live = 1;
@@ -185,7 +185,7 @@ fail:
     return NULL;
 }
 
-int tdb_submit(tdb_t *db, const char *sql)
+int db_submit(db_t *db, const char *sql)
 {
     if (db == NULL)
         return -1;
@@ -217,7 +217,7 @@ int tdb_submit(tdb_t *db, const char *sql)
     return 0;
 }
 
-unsigned long tdb_dropped(tdb_t *db)
+unsigned long db_dropped(db_t *db)
 {
     if (db == NULL)
         return 0;
@@ -227,7 +227,7 @@ unsigned long tdb_dropped(tdb_t *db)
     return n;
 }
 
-unsigned long tdb_errors(tdb_t *db)
+unsigned long db_errors(db_t *db)
 {
     if (db == NULL)
         return 0;
@@ -237,7 +237,7 @@ unsigned long tdb_errors(tdb_t *db)
     return n;
 }
 
-void tdb_stop(tdb_t *db, unsigned long *dropped, unsigned long *errors)
+void db_stop(db_t *db, unsigned long *dropped, unsigned long *errors)
 {
     if (db == NULL)
     {
@@ -259,7 +259,7 @@ void tdb_stop(tdb_t *db, unsigned long *dropped, unsigned long *errors)
     if (db->worker_live)
         pthread_join(db->worker, NULL);
 
-    tdb_proc_close(&db->proc);
+    db_proc_close(&db->proc);
 
     /* Anything still queued when the worker gave up (it only does so on a
      * dead child) never reached the table. */

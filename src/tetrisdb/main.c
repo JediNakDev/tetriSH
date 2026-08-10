@@ -77,7 +77,7 @@ static void report(log_level_t level, const char *fmt, ...)
     va_end(ap);
 }
 
-/* The lock has to exist before tdb_ensure_table() creates the table, so its
+/* The lock has to exist before db_ensure_table() creates the table, so its
  * directory is the one small piece of step 1 that may need creating. */
 static int mkdir_parent(const char *path)
 {
@@ -93,7 +93,7 @@ static int mkdir_parent(const char *path)
     if (slash == NULL || slash == buf)
         return 0; /* the working directory, or "/" - both already exist */
     *slash = '\0';
-    return tdb_mkdir_p(buf);
+    return db_mkdir_p(buf);
 }
 
 static int runner_lock_path(const char *db_dir, char *path, size_t pathlen)
@@ -109,12 +109,12 @@ static int runner_lock_path(const char *db_dir, char *path, size_t pathlen)
 /**
  * Takes the runner lock and clears any stale pid from it.
  *
- * The fd hygiene the JVM inheritance depends on is tdb_runner_lock()'s, so it
+ * The fd hygiene the JVM inheritance depends on is db_runner_lock()'s, so it
  * is enforced by the module that imposes it rather than restated here.
  */
 static int acquire_lock(const char *db_dir, char *path, size_t pathlen)
 {
-    int fd = tdb_runner_lock(db_dir, path, pathlen);
+    int fd = db_runner_lock(db_dir, path, pathlen);
     if (fd < 0)
         return -1;
 
@@ -135,7 +135,7 @@ static int acquire_lock(const char *db_dir, char *path, size_t pathlen)
 static int catalog_declares_log(const char *db_dir)
 {
     char path[PATH_MAX];
-    tdb_catalog_path(path, sizeof path, db_dir);
+    db_catalog_path(path, sizeof path, db_dir);
 
     FILE *file = fopen(path, "r");
     if (file == NULL)
@@ -267,7 +267,7 @@ static void stop_failed_child(pid_t pid)
  * reader below is right to treat as "use the default" and this verb is not.
  * Both verbs stop here, before the lock, the semaphore or the socket.
  */
-static int load_config(tdb_runner_opts_t *opts, int validate_auth)
+static int load_config(db_runner_opts_t *opts, int validate_auth)
 {
     char probe[PATH_MAX];
 
@@ -277,18 +277,18 @@ static int load_config(tdb_runner_opts_t *opts, int validate_auth)
         return -1;
     }
 
-    tdb_runner_opts_default(opts);
+    db_runner_opts_default(opts);
 
-    if (tdb_runner_opts_load(opts) < 0)
+    if (db_runner_opts_load(opts) < 0)
         return -1;
-    if (validate_auth && tauth_rc_validate() < 0)
+    if (validate_auth && auth_rc_validate() < 0)
         return -1;
     return 0;
 }
 
 static int start(void)
 {
-    tdb_runner_opts_t opts;
+    db_runner_opts_t opts;
 
     /* Configuration is the only work before the lock. A typo must not create a
      * lock file, reset a live semaphore, provision a secret or unlink a socket.
@@ -318,7 +318,7 @@ static int start(void)
         recreate_semaphore(HISTORY_SEM_NAME) != 0)
         goto fail_locked;
 
-    if (tdb_ensure_table(opts.dir, TETRISAUTH_DB_TABLE, TETRISAUTH_DB_SCHEMA) !=
+    if (db_ensure_table(opts.dir, TETRISAUTH_DB_TABLE, TETRISAUTH_DB_SCHEMA) !=
         0)
     {
         report(LOG_ERROR, "could not provision table '%s' in %s",
@@ -326,7 +326,7 @@ static int start(void)
         goto fail_locked;
     }
 
-    if (tdb_ensure_table(opts.dir, HISTORY_DB_TABLE, HISTORY_DB_SCHEMA) != 0)
+    if (db_ensure_table(opts.dir, HISTORY_DB_TABLE, HISTORY_DB_SCHEMA) != 0)
     {
         report(LOG_ERROR, "could not provision table '%s' in %s",
                HISTORY_DB_TABLE, opts.dir);
@@ -334,7 +334,7 @@ static int start(void)
     }
 
     char secret_err[256];
-    if (tauth_secret_provision(".", secret_err, sizeof secret_err) != 0)
+    if (auth_secret_provision(".", secret_err, sizeof secret_err) != 0)
     {
         report(LOG_ERROR, "cannot provision auth/jwt_secret: %s", secret_err);
         goto fail_locked;
@@ -360,7 +360,7 @@ static int start(void)
         goto fail_locked;
     }
 
-    pid_t pid = tdb_runner_spawn(&opts, err_fd);
+    pid_t pid = db_runner_spawn(&opts, err_fd);
     close(err_fd);
     if (pid < 0)
     {
@@ -375,7 +375,7 @@ static int start(void)
         goto fail_locked;
     }
 
-    if (tdb_runner_wait(opts.ipc, pid, 0) != 0)
+    if (db_runner_wait(opts.ipc, pid, 0) != 0)
     {
         stop_failed_child(pid);
         (void)unlink(opts.ipc);
@@ -399,7 +399,7 @@ fail:
 
 static int check(void)
 {
-    tdb_runner_opts_t opts;
+    db_runner_opts_t opts;
     if (load_config(&opts, 1) < 0)
         return 1;
 
@@ -409,7 +409,7 @@ static int check(void)
             RC_PATH, opts.dir, opts.ipc, opts.sessions, opts.jar, opts.java);
 
     unsigned char secret[64];
-    int secret_len = tauth_secret_load(".", secret, sizeof secret);
+    int secret_len = auth_secret_load(".", secret, sizeof secret);
     OPENSSL_cleanse(secret, sizeof secret);
     if (secret_len < 0)
         fprintf(stderr, "tetrisdb: secret: unusable path=auth/jwt_secret\n");
@@ -418,7 +418,7 @@ static int check(void)
                 "tetrisdb: secret: usable path=auth/jwt_secret bytes=%d\n",
                 secret_len);
 
-    int reachable = tdb_runner_wait(opts.ipc, -1, 1) == 0;
+    int reachable = db_runner_wait(opts.ipc, -1, 1) == 0;
     fprintf(stderr, "tetrisdb: runner: %s socket=%s\n",
             reachable ? "reachable" : "unavailable", opts.ipc);
     return secret_len >= 0 && reachable ? 0 : 1;
@@ -466,7 +466,7 @@ static int read_lock_pid(int fd, const char *lock_path, pid_t *pid)
 
 static int stop(void)
 {
-    tdb_runner_opts_t opts;
+    db_runner_opts_t opts;
     if (load_config(&opts, 0) < 0)
         return 1;
 

@@ -30,27 +30,27 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define TDB_DEFAULT_JAR "db/dist/simpledb.jar"
-#define TDB_DEFAULT_JAVA "java"
-#define TDB_DEFAULT_QCAP 256
+#define DB_DEFAULT_JAR "db/dist/simpledb.jar"
+#define DB_DEFAULT_JAVA "java"
+#define DB_DEFAULT_QCAP 256
 
-void tdb_opts_default(tdb_opts_t *opts)
+void db_opts_default(db_opts_t *opts)
 {
     opts->dir[0] = '\0';
-    snprintf(opts->jar, sizeof(opts->jar), "%s", TDB_DEFAULT_JAR);
-    snprintf(opts->java, sizeof(opts->java), "%s", TDB_DEFAULT_JAVA);
-    opts->queue_cap = TDB_DEFAULT_QCAP;
+    snprintf(opts->jar, sizeof(opts->jar), "%s", DB_DEFAULT_JAR);
+    snprintf(opts->java, sizeof(opts->java), "%s", DB_DEFAULT_JAVA);
+    opts->queue_cap = DB_DEFAULT_QCAP;
 }
 
 /* The startup handshake, exactly as PipeRunner writes it. */
-#define TDB_READY "<<READY>>"
+#define DB_READY "<<READY>>"
 
 /* Lines consumed while waiting for the handshake before giving up. Loading a
  * catalog prints a handful; anything past this means we are not talking to a
  * PipeRunner at all (a wrong jar, a JVM error) and would otherwise hang. */
-#define TDB_HANDSHAKE_MAX 256
+#define DB_HANDSHAKE_MAX 256
 
-int tdb_proc_spawn(tdb_proc_t *p, const tdb_opts_t *opts)
+int db_proc_spawn(db_proc_t *p, const db_opts_t *opts)
 {
     int to_child[2], from_child[2];
     char catalog[PATH_MAX + 16];
@@ -62,7 +62,7 @@ int tdb_proc_spawn(tdb_proc_t *p, const tdb_opts_t *opts)
     if (opts->dir[0] == '\0')
     {
         fprintf(stderr,
-                "tetrisdb: no data directory set (see tdb_opts_t.dir)\n");
+                "tetrisdb: no data directory set (see db_opts_t.dir)\n");
         return -1;
     }
 
@@ -70,10 +70,10 @@ int tdb_proc_spawn(tdb_proc_t *p, const tdb_opts_t *opts)
      * - arrive as "never reported ready" after a fork and a handshake wait,
      * which names neither. Shared with the SocketRunner's launcher (ADR 0001),
      * so the message is identical wherever a runner fails to start. */
-    if (tdb_jvm_check(opts->java, opts->jar) < 0)
+    if (db_jvm_check(opts->java, opts->jar) < 0)
         return -1;
 
-    tdb_catalog_path(catalog, sizeof(catalog), opts->dir);
+    db_catalog_path(catalog, sizeof(catalog), opts->dir);
 
     if (pipe(to_child) < 0)
     {
@@ -132,41 +132,41 @@ int tdb_proc_spawn(tdb_proc_t *p, const tdb_opts_t *opts)
     /* Wait for the handshake. Everything the catalog loader prints on the way
      * there is startup noise, not a response, so it is skipped. */
     char line[512];
-    for (int i = 0; i < TDB_HANDSHAKE_MAX; i++)
+    for (int i = 0; i < DB_HANDSHAKE_MAX; i++)
     {
-        int r = tdb_wire_line(&p->out, line, sizeof(line), TDB_NO_DEADLINE);
-        if (r != TDB_WIRE_LINE)
+        int r = db_wire_line(&p->out, line, sizeof(line), DB_NO_DEADLINE);
+        if (r != DB_WIRE_LINE)
             break; /* child exited (bad jar, exec failure) or the pipe broke */
-        if (strncmp(line, TDB_READY, sizeof(TDB_READY) - 1) == 0)
+        if (strncmp(line, DB_READY, sizeof(DB_READY) - 1) == 0)
             return 0;
     }
 
     fprintf(stderr, "tetrisdb: %s never reported ready (jar=%s catalog=%s)\n",
             opts->java, opts->jar, catalog);
-    tdb_proc_kill(p);
+    db_proc_kill(p);
     return -1;
 }
 
-int tdb_proc_exec(tdb_proc_t *p, const char *sql, char *body, size_t body_cap)
+int db_proc_exec(db_proc_t *p, const char *sql, char *body, size_t body_cap)
 {
     if (body != NULL && body_cap > 0)
         body[0] = '\0';
 
-    if (tdb_wire_write(p->in_fd, sql, strlen(sql), TDB_NO_DEADLINE) != 0 ||
-        tdb_wire_write(p->in_fd, "\n", 1, TDB_NO_DEADLINE) != 0)
+    if (db_wire_write(p->in_fd, sql, strlen(sql), DB_NO_DEADLINE) != 0 ||
+        db_wire_write(p->in_fd, "\n", 1, DB_NO_DEADLINE) != 0)
         return -1;
 
     /* Three outcomes here, five on the wire. <<END retry>> collapses into "the
      * statement failed" on purpose: this transport's caller is the lossy
      * logging queue, which has no transaction to re-run and nothing a retry
      * would repair. The read path that does care keeps them apart - see
-     * tdb_status_t in libtetrisdb/status.h. */
-    switch (tdb_wire_response(&p->out, body, body_cap, TDB_NO_DEADLINE))
+     * db_status_t in libtetrisdb/status.h. */
+    switch (db_wire_response(&p->out, body, body_cap, DB_NO_DEADLINE))
     {
-    case TDB_OK:
+    case DB_OK:
         return 1;
-    case TDB_IO:
-    case TDB_TIMEOUT: /* unreachable without a deadline; the child died */
+    case DB_IO:
+    case DB_TIMEOUT: /* unreachable without a deadline; the child died */
         return -1;
     default:
         return 0;
@@ -181,7 +181,7 @@ static void reap(pid_t pid)
         ;
 }
 
-void tdb_proc_close(tdb_proc_t *p)
+void db_proc_close(db_proc_t *p)
 {
     if (p->pid < 0)
         return;
@@ -202,7 +202,7 @@ void tdb_proc_close(tdb_proc_t *p)
     p->pid = -1;
 }
 
-void tdb_proc_kill(tdb_proc_t *p)
+void db_proc_kill(db_proc_t *p)
 {
     if (p->pid < 0)
         return;

@@ -144,17 +144,17 @@ static int block_count(const char *rows)
     return -1; /* no blank line: the body was cut off mid-table */
 }
 
-int tdb_row_count(const char *body)
+int db_row_count(const char *body)
 {
     const char *rows = rows_begin(body);
 
     return rows != NULL ? block_count(rows) : -1;
 }
 
-int tdb_row_fields(const char *body, int row, const char *f[], size_t len[],
-                   int max)
+int db_row_fields(const char *body, int row, const char *f[], size_t len[],
+                  int max)
 {
-    int count = tdb_row_count(body);
+    int count = db_row_count(body);
     if (count < 0 || row < 0 || row >= count)
         return -1;
 
@@ -193,9 +193,9 @@ int tdb_row_fields(const char *body, int row, const char *f[], size_t len[],
     return n;
 }
 
-long long tdb_next_id(const char *body)
+long long db_next_id(const char *body)
 {
-    int rows = tdb_row_count(body);
+    int rows = db_row_count(body);
     if (rows < 0)
         return -1;
     if (rows == 0)
@@ -205,7 +205,7 @@ long long tdb_next_id(const char *body)
     size_t len[1];
     char text[32];
 
-    if (tdb_row_fields(body, 0, f, len, 1) < 1 || len[0] == 0 ||
+    if (db_row_fields(body, 0, f, len, 1) < 1 || len[0] == 0 ||
         len[0] >= sizeof text)
         return -1;
     memcpy(text, f[0], len[0]);

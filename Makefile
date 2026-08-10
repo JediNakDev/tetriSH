@@ -220,10 +220,10 @@ $(BIN_DIR)/test_ctl: tests/test_ctl.c src/tetrisctl/control_plane.c src/tetrisd/
 $(BIN_DIR)/test_ctl_client: tests/test_ctl_client.c src/tetrisctl/ctl_client.c $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -lhtttp -ltetrisutil
 
-# The dashboard's log pane, file-in/lines-out. Pure libc: no tetriSH library
-# at all, so unlike every other tetrisctl test this one needs no LDLIBS.
-$(BIN_DIR)/test_ctl_logtail: tests/test_ctl_logtail.c src/tetrisctl/ctl_logtail.c $(HEADERS)
-	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
+# The dashboard's log pane, file-in/lines-out. Production initialization reads
+# log_path through libtetrisutil; tests use logtail_init_at() with scratch files.
+$(BIN_DIR)/test_ctl_logtail: tests/test_ctl_logtail.c src/tetrisctl/ctl_logtail.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil
 
 $(BIN_DIR)/test_ctl_saturation: tests/test_ctl_saturation.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrisctl $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_ctl_saturation.c -o $@

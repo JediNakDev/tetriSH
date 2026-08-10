@@ -20,9 +20,9 @@
  *
  * The reason the spawn is here rather than in the launcher is ADR 0001's:
  * resolving and validating the java/jar pair has to be shared with
- * tdb_start(), or the version trap gets two homes again.
+ * db_start(), or the version trap gets two homes again.
  *
- * NOTHING HERE MAY BE CACHED. tdb_runner_wait() decides what an operator is
+ * NOTHING HERE MAY BE CACHED. db_runner_wait() decides what an operator is
  * told and what a one-shot command exits with. It gates nothing, and no
  * component may hold state describing whether the runner is reachable: a
  * probe's answer expires immediately, and code that remembers it can refuse a
@@ -36,7 +36,7 @@
 #include <sys/types.h>
 
 /** How to start a runner. Fixed buffers so an rc overlay can rewrite a field
- * in place, matching tdb_opts_t and tdb_socket_opts_t. */
+ * in place, matching db_opts_t and db_socket_opts_t. */
 typedef struct
 {
     char dir[PATH_MAX];  /**< Data directory holding catalog.txt and *.dat. */
@@ -45,12 +45,12 @@ typedef struct
     char ipc[MAX_IPC_PATH]; /**< Unix socket to bind; the db_ipc rc key. */
     int sessions;           /**< Concurrent sessions served; 0 = the default. */
     int recover;            /**< Run the startup recovery pass; see below. */
-} tdb_runner_opts_t;
+} db_runner_opts_t;
 
 /**
  * Seeds *opts with libtetrisdb/socket/conf.h's defaults.
  *
- * Unlike tdb_opts_default(), dir defaults to var/db: the one-shot launcher
+ * Unlike db_opts_default(), dir defaults to var/db: the one-shot launcher
  * protects that directory with an inherited flock and refuses a catalog that
  * declares tetrislogd's table, so its two guards replace the pipe module's
  * need to leave ownership unnamed.
@@ -66,31 +66,31 @@ typedef struct
  *
  * @param opts  Receives the defaults.
  */
-void tdb_runner_opts_default(tdb_runner_opts_t *opts);
+void db_runner_opts_default(db_runner_opts_t *opts);
 
 /**
  * Overlays .tetrishrc's db_ directives onto *opts, asking for the keys it
  * owns by name and never seeing another namespace's line.
  *
- * Called by bin/tetrisdb after tdb_runner_opts_default(), so the result is
+ * Called by bin/tetrisdb after db_runner_opts_default(), so the result is
  * "default, unless the rc file says otherwise".
  *
  * @param opts  Seeded by the caller; unchanged on failure.
  * @returns 0, or -1 when a db_ value is invalid (named on stderr). A missing
  *          file is not a failure: every key is absent and the defaults stand.
  */
-int tdb_runner_opts_load(tdb_runner_opts_t *opts)
+int db_runner_opts_load(db_runner_opts_t *opts)
     __attribute__((warn_unused_result));
 
 /**
  * Takes the directory lock that makes one runner per data directory.
  *
  * Called by a launcher before any other startup step, and held across
- * tdb_runner_spawn() so the JVM inherits it: the kernel then releases it
+ * db_runner_spawn() so the JVM inherits it: the kernel then releases it
  * exactly when the runner dies, including after SIGKILL, with no cleanup path
  * to get wrong.
  *
- * The returned descriptor is guaranteed to satisfy tdb_runner_spawn()'s two
+ * The returned descriptor is guaranteed to satisfy db_runner_spawn()'s two
  * requirements - above fd 2, and not FD_CLOEXEC. Those used to be prose in
  * this header and an F_DUPFD dance in the caller; they are enforced here
  * because this is the module that imposes them.
@@ -104,7 +104,7 @@ int tdb_runner_opts_load(tdb_runner_opts_t *opts)
  * @returns The locked descriptor, or -1 if the directory is unusable or a
  *          runner already owns it (message on stderr). Close it to release.
  */
-int tdb_runner_lock(const char *db_dir, char *path, size_t cap)
+int db_runner_lock(const char *db_dir, char *path, size_t cap)
     __attribute__((warn_unused_result));
 
 /**
@@ -113,7 +113,7 @@ int tdb_runner_lock(const char *db_dir, char *path, size_t cap)
  * Returning rather than exec'ing in place is what lets the caller hold a lock
  * across the start: A FILE LOCK HELD BY THE CALLER IS INHERITED BY THE JVM, so
  * the lock lives exactly as long as the runner does, with no cleanup path to
- * get wrong. That is ADR 0002's central trick, and tdb_runner_lock() is what
+ * get wrong. That is ADR 0002's central trick, and db_runner_lock() is what
  * produces a descriptor fit for it.
  *
  * Refuses before forking if the jar is unreadable, java does not run, or the
@@ -134,7 +134,7 @@ int tdb_runner_lock(const char *db_dir, char *path, size_t cap)
  * @returns The child's pid, or -1 with no child left behind (message on
  *          stderr).
  */
-pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd);
+pid_t db_runner_spawn(const db_runner_opts_t *opts, int err_fd);
 
 /**
  * Waits until the runner answers on ipc.
@@ -155,6 +155,6 @@ pid_t tdb_runner_spawn(const tdb_runner_opts_t *opts, int err_fd);
  *          (message on stderr, naming the JDK-mismatch trap when the child
  *          exited immediately).
  */
-int tdb_runner_wait(const char *ipc, pid_t pid, int timeout_ms);
+int db_runner_wait(const char *ipc, pid_t pid, int timeout_ms);
 
 #endif /* LIBTETRISDB_SOCKET_RUNNER_H */

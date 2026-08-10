@@ -1,21 +1,21 @@
 /**
- * @file tauth.c
+ * @fileauth.c
  * @brief The entry point session.c calls.
  *
  * Phase 4e (#55). The contract, the invariants and the rejected alternatives
- * are in include/libtetrisauth/tetrisauth.h. Read it before changing a line
+ * are in include/libtetrisauth/auth.h. Read it before changing a line
  * here; it is the deliverable this file implements, not a summary of it.
  *
  * What is in this file is the seam and nothing else: the file-static block,
  * the recv/reply loop, the method arms, both scrubs and the attempt counter.
  * The .tetrishrc read is authconf.c's, the username rules and PBKDF2 are
  * credential.c's, and the two database exchanges are account.c's. See
- * tauth_priv.h for why the line falls there.
+ *auth.h for why the line falls there.
  *
  * THE ONE THING THAT CAN BREAK THE DESIGN IS MOVING THE CALL. Being inside
  * session_main()'s poll loop is the proof of authentication, so there is no
  * flag anywhere to get out of step - and equally, nothing catches a
- * tauth_login() that gets moved below the loop or deleted. That is stated
+ *auth_login() that gets moved below the loop or deleted. That is stated
  * here, in the header, and at the call site, because it cannot be asserted.
  */
 
@@ -30,10 +30,10 @@
 #include "libtetrisutil/logmsg.h"
 #include "libtetrisauth/jwt.h"
 #include "libtetrisauth/provision.h"
-#include "libtetrisauth/tetrisauth.h"
+#include "libtetrisauth/auth.h"
 
 #include "libtetrisutil/authbudget.h"
-#include "tauth_priv.h"
+#include "auth.h"
 
 /* provision.h's upper bound on a usable secret. A local constant rather than
  * an exported one: this is the size of a buffer, and the rule it comes from is
@@ -58,7 +58,7 @@
  *
  * NOTHING HERE EVER RESETS. The counter is cumulative for the life of the
  * connection, and a new connection is a new process. There is deliberately no
- * tauth_reset_for_test(): a test that wants a fresh counter forks, because
+ *auth_reset_for_test(): a test that wants a fresh counter forks, because
  * that is the shape that ships.
  *
  * AND NOTHING HERE DESCRIBES WHETHER A DEPENDENCY IS REACHABLE. The
@@ -68,17 +68,17 @@
  * recovers. Reachability is discovered by the login that needs it, every time.
  */
 
-static session_t *g_sh; /**< The session tauth_login() was handed; retained
-                          because tauth_offer() takes no session_t and still
+static session_t *g_sh; /**< The sessionauth_login() was handed; retained
+                          becauseauth_offer() takes no session_t and still
                           has to answer 409 on the wire. */
 
 static char g_name[MAX_PLAYER_NAME]; /**< Display name AND the guest flag: a
                                        username is 1..15 characters, so empty
                                        means guest and the two cannot
-                                       disagree. Read by tauth_name(). */
+                                       disagree. Read byauth_name(). */
 
 /* Failed credential attempts on this connection: 401 and 404 only, never
- * reset (#56). Only tauth_login() can move it, because identity is fixed by
+ * reset (#56). Onlyauth_login() can move it, because identity is fixed by
  * the exchange it runs and no credential can be offered afterwards. */
 static auth_budget_t g_budget;
 
@@ -135,7 +135,7 @@ static bool attempts_exhausted(void)
 }
 
 /** Runs a LOGIN or REGISTER to completion and returns the status sent. Called
- * by the two method arms of tauth_login()'s loop.
+ * by the two method arms ofauth_login()'s loop.
  *
  * ONE FUNCTION, ONE EXIT, because the secret and the token are scrubbed on
  * every path including the failures - which is what makes the scrub correct
@@ -184,7 +184,7 @@ static int credential_flow(const htttp_request_t *req, bool is_register)
         goto done;
     }
 
-    secret_len = tauth_secret_load(".", secret, sizeof secret);
+    secret_len = auth_secret_load(".", secret, sizeof secret);
     if (secret_len < 0)
     {
         status = 500; /* secret.c already named the file and the defect */
@@ -263,8 +263,8 @@ static void accept_guest(void)
  * One classifier rather than a strcmp cascade in each of the two callers, so
  * that a fourth method - or a renamed one - is one edit. It is also the only
  * place that decides what "an auth method" means, which is what
- * tauth_offer()'s "returns false if the request is none of its business" and
- * tauth_login()'s pre-auth gate have to agree on.
+ *auth_offer()'s "returns false if the request is none of its business" and
+ *auth_login()'s pre-auth gate have to agree on.
  *
  * The path is not inspected, matching session_dispatch(), which routes on the
  * method alone. #48 decision 5 names /auth/login and friends, and refusing a
@@ -324,7 +324,7 @@ static bool pre_auth_frame(const htttp_request_t *req)
     }
 }
 
-int tauth_login(session_t *sh)
+int auth_login(session_t *sh)
 {
     log_send(LOG_DEBUG, "authentication gate opened fd=%d", sh->fd);
     uint8_t buf[SESSION_MAX_FRAME];
@@ -339,7 +339,7 @@ int tauth_login(session_t *sh)
 
         if (rc == SESSION_ERR_IO || rc == SESSION_ERR_TOOBIG)
         {
-            verdict = TAUTH_DROP;
+            verdict = AUTH_DROP;
             break;
         }
         if (rc != SESSION_OK)
@@ -360,24 +360,24 @@ int tauth_login(session_t *sh)
 
         if (resolved)
         {
-            verdict = TAUTH_OK;
+            verdict = AUTH_OK;
             break;
         }
         if (attempts_exhausted())
         {
             /* The final 401 or 404 has already gone out. */
-            verdict = TAUTH_DROP;
+            verdict = AUTH_DROP;
             break;
         }
     }
 
     OPENSSL_cleanse(buf, sizeof buf);
-    (void)log_send(LOG_INFO, "operation=tauth_login phase=complete status=%d",
+    (void)log_send(LOG_INFO, "operation=auth_login phase=complete status=%d",
                    verdict);
     return verdict;
 }
 
-bool tauth_offer(const htttp_request_t *req, const SessionState *st)
+bool auth_offer(const htttp_request_t *req, const SessionState *st)
 {
     (void)st;
 
@@ -389,7 +389,7 @@ bool tauth_offer(const htttp_request_t *req, const SessionState *st)
 
     reply(409, NULL);
     (void)log_send(LOG_WARN,
-                   "operation=tauth_offer phase=complete method=%s status=409",
+                   "operation=auth_offer phase=complete method=%s status=409",
                    req->method);
 
     if (req->body != NULL && req->body_len > 0)
@@ -398,7 +398,7 @@ bool tauth_offer(const htttp_request_t *req, const SessionState *st)
     return true;
 }
 
-void tauth_name(char *dst, size_t cap)
+void auth_name(char *dst, size_t cap)
 {
     if (dst == NULL || cap == 0)
         return;

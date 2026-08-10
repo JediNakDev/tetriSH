@@ -26,6 +26,10 @@
  * sit still when nothing is happening. */
 #define WAIT_POLL_MS 250
 
+#define HISTORY_POLL_MS 250 /* matches AUTH_POLL_MS's reasoning */
+#define HISTORY_LINES_MAX (HISTORY_VIEW_ROUNDS + 4)
+#define HISTORY_LINE_LEN 96
+
 /* --- helpers ------------------------------------------------------------- */
 
 static void status(const Client *c, const char *host)
@@ -153,31 +157,6 @@ ScreenResult screen_main_menu(Client *c)
     }
 }
 
-/* --- my history ------------------------------------------------------------
- *
- * Reachable only from the lobby menu above, where screens.h's file comment
- * already guarantees the server pushes nothing unsolicited - so, like
- * screen_auth.c's wait_auth_reply(), it is safe to poll for the one reply
- * being waited on and then hand the terminal to a modal widget.
- */
-
-#define HISTORY_POLL_MS 250 /* matches AUTH_POLL_MS's reasoning */
-
-/* Capacity of the lines build_history_lines() can hand tetrisui_list_view():
- * one line per round, plus the best-score/blank/"recent games" header lines
- * the HISTORY_VIEW_OK branch emits ahead of them. */
-#define HISTORY_LINES_MAX (HISTORY_VIEW_ROUNDS + 4)
-
-/* One rendered line's width. Comfortably fits every message and every round
- * row this screen builds (the longest, "  N. score NNNNNN  lines NNNN
- * survived NNNNNNs", is well under 60 chars); tetrisui_list_view() itself
- * clips to the pane's actual width, so this only bounds the snprintf. */
-#define HISTORY_LINE_LEN 96
-
-/* Poll until UPD_HISTORY answers the request client_history() just sent.
- * Returns CLI_EV_HISTORY, CLI_EV_DISCONNECT, or - unreachable from this
- * screen by construction, since history_offer() only refuses 409 while
- * SESSION_PLAYING - CLI_EV_REJECT. */
 static ClientEvent wait_history_reply(Client *c)
 {
     const char *steps[] = {"Waiting for your history"};
@@ -219,7 +198,7 @@ static ClientEvent wait_history_reply(Client *c)
 /* Renders h into buf/lines, and sets *n to how many of them are used. buf
  * backs lines - tetrisui_list_view takes pointers, and nothing else here
  * outlives this call, so the two must be sized and passed together. */
-static void build_history_lines(const PlayerHistory *h,
+static void build_history_lines(const player_history_t *h,
                                 char buf[][HISTORY_LINE_LEN],
                                 const char *lines[], int *n)
 {
@@ -247,7 +226,8 @@ static void build_history_lines(const PlayerHistory *h,
         break;
 
     case HISTORY_VIEW_EMPTY:
-        snprintf(buf[i], HISTORY_LINE_LEN, "You have not finished a round yet.");
+        snprintf(buf[i], HISTORY_LINE_LEN,
+                 "You have not finished a round yet.");
         lines[i] = buf[i];
         i++;
         break;
@@ -266,7 +246,7 @@ static void build_history_lines(const PlayerHistory *h,
         i++;
         for (int r = 0; r < h->recent_count && i < HISTORY_LINES_MAX; r++)
         {
-            const HistoryRound *rd = &h->recent[r];
+            const history_round_t *rd = &h->recent[r];
             long survived = history_survived_secs(rd->ts_start, rd->ts_end);
             snprintf(buf[i], HISTORY_LINE_LEN,
                      "  %d. score %-6d  lines %-4d  survived %lds", r + 1,

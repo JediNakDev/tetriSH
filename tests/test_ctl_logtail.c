@@ -5,7 +5,7 @@
  * harnesses this one runs under `make test`, exactly like
  * tests/test_ctl_client.c (this file's prior art, per its own comment).
  * Every case owns one scratch file under TEST_DIR and drives it with plain
- * write()/rename() calls - ctl_logtail.c's whole job is turning that into a
+ * write()/rename() calls - logtail.c's whole job is turning that into a
  * bounded, ordered ring of lines.
  */
 
@@ -54,17 +54,17 @@ static void test_appended_lines_in_order(void)
     unlink(path);
     write_all(path, "line one\nline two\n");
 
-    ctl_logtail_t *t = ctl_logtail_open(path);
+    logtail_t *t = logtail_init_at(path);
     check("open succeeds", t != NULL);
-    ctl_logtail_poll(t);
+    logtail_poll(t);
 
     const char *lines[16];
-    int n = ctl_logtail_lines(t, lines, 16);
+    int n = logtail_lines(t, lines, 16);
     check("two complete lines are read", n == 2);
     check("first line is first", n >= 1 && strcmp(lines[0], "line one") == 0);
     check("second line is second", n >= 2 && strcmp(lines[1], "line two") == 0);
 
-    ctl_logtail_close(t);
+    logtail_close(t);
 }
 
 /* Proves the poll is incremental, not a full re-read: re-reading the whole
@@ -76,20 +76,20 @@ static void test_second_poll_only_new_bytes(void)
     unlink(path);
     write_all(path, "first\n");
 
-    ctl_logtail_t *t = ctl_logtail_open(path);
-    ctl_logtail_poll(t);
+    logtail_t *t = logtail_init_at(path);
+    logtail_poll(t);
     const char *lines[16];
-    check("first poll sees one line", ctl_logtail_lines(t, lines, 16) == 1);
+    check("first poll sees one line", logtail_lines(t, lines, 16) == 1);
 
     append_all(path, "second\n");
-    ctl_logtail_poll(t);
-    int n = ctl_logtail_lines(t, lines, 16);
+    logtail_poll(t);
+    int n = logtail_lines(t, lines, 16);
     check("second poll sees two lines total, not a re-read of the first",
           n == 2);
     check("the appended line is exactly the new one",
           n >= 2 && strcmp(lines[1], "second") == 0);
 
-    ctl_logtail_close(t);
+    logtail_close(t);
 }
 
 static void test_ring_evicts_oldest(void)
@@ -106,11 +106,11 @@ static void test_ring_evicts_oldest(void)
     write_all(path, buf);
     free(buf);
 
-    ctl_logtail_t *t = ctl_logtail_open(path);
-    ctl_logtail_poll(t);
+    logtail_t *t = logtail_init_at(path);
+    logtail_poll(t);
 
     const char *lines[LOGTAIL_RING_LINES + 10];
-    int n = ctl_logtail_lines(t, lines, LOGTAIL_RING_LINES + 10);
+    int n = logtail_lines(t, lines, LOGTAIL_RING_LINES + 10);
     check("the ring caps at LOGTAIL_RING_LINES", n == LOGTAIL_RING_LINES);
     check("the oldest lines were evicted, not the newest",
           strcmp(lines[0], "l5") == 0);
@@ -120,11 +120,11 @@ static void test_ring_evicts_oldest(void)
     check("the newest line survives",
           n > 0 && strcmp(lines[n - 1], want_last) == 0);
 
-    ctl_logtail_close(t);
+    logtail_close(t);
 }
 
 /* Truncation: same path, same inode, smaller size - the heuristic
- * ctl_logtail.c documents as covering both this and rotation. The ring keeps
+ * logtail.c documents as covering both this and rotation. The ring keeps
  * what it already showed (a live tail does not erase scrollback); only the
  * read position resets to the file's new start. */
 static void test_truncated_file_read_from_start(void)
@@ -133,20 +133,20 @@ static void test_truncated_file_read_from_start(void)
     unlink(path);
     write_all(path, "aaaa\nbbbb\ncccc\n");
 
-    ctl_logtail_t *t = ctl_logtail_open(path);
-    ctl_logtail_poll(t);
+    logtail_t *t = logtail_init_at(path);
+    logtail_poll(t);
     const char *lines[16];
     check("before truncation: three lines seen",
-          ctl_logtail_lines(t, lines, 16) == 3);
+          logtail_lines(t, lines, 16) == 3);
 
     write_all(path, "zz\n"); /* O_TRUNC: same file, now much shorter */
-    ctl_logtail_poll(t);
-    int n = ctl_logtail_lines(t, lines, 16);
+    logtail_poll(t);
+    int n = logtail_lines(t, lines, 16);
     check("after truncation: the new content is read from the start, not "
           "lost or skipped",
           n == 4 && strcmp(lines[3], "zz") == 0);
 
-    ctl_logtail_close(t);
+    logtail_close(t);
 }
 
 /* Rotation: the path is replaced by a different inode. Only reopening by
@@ -159,20 +159,19 @@ static void test_rotated_file_is_reopened(void)
     unlink(rotated);
     write_all(path, "old one\nold two\nold three\nold four\n");
 
-    ctl_logtail_t *t = ctl_logtail_open(path);
-    ctl_logtail_poll(t);
+    logtail_t *t = logtail_init_at(path);
+    logtail_poll(t);
     const char *lines[16];
-    check("before rotation: four lines seen",
-          ctl_logtail_lines(t, lines, 16) == 4);
+    check("before rotation: four lines seen", logtail_lines(t, lines, 16) == 4);
 
     check("fixture: rotate the file aside", rename(path, rotated) == 0);
     write_all(path, "new one\n");
-    ctl_logtail_poll(t);
-    int n = ctl_logtail_lines(t, lines, 16);
+    logtail_poll(t);
+    int n = logtail_lines(t, lines, 16);
     check("after rotation: the new file's line is picked up",
           n == 5 && strcmp(lines[4], "new one") == 0);
 
-    ctl_logtail_close(t);
+    logtail_close(t);
     unlink(rotated);
 }
 
@@ -182,20 +181,20 @@ static void test_partial_line_waits_for_its_newline(void)
     unlink(path);
     write_all(path, "whole\nunfin"); /* no trailing newline */
 
-    ctl_logtail_t *t = ctl_logtail_open(path);
-    ctl_logtail_poll(t);
+    logtail_t *t = logtail_init_at(path);
+    logtail_poll(t);
     const char *lines[16];
-    int n = ctl_logtail_lines(t, lines, 16);
+    int n = logtail_lines(t, lines, 16);
     check("only the complete line is emitted",
           n == 1 && strcmp(lines[0], "whole") == 0);
 
     append_all(path, "ished\n"); /* completes "unfinished" across two writes */
-    ctl_logtail_poll(t);
-    n = ctl_logtail_lines(t, lines, 16);
+    logtail_poll(t);
+    n = logtail_lines(t, lines, 16);
     check("the completed line arrives whole, not split across two polls",
           n == 2 && strcmp(lines[1], "unfinished") == 0);
 
-    ctl_logtail_close(t);
+    logtail_close(t);
 }
 
 static void test_missing_file_reports_and_recovers(void)
@@ -203,25 +202,25 @@ static void test_missing_file_reports_and_recovers(void)
     const char *path = TEST_DIR "/missing.log";
     unlink(path);
 
-    ctl_logtail_t *t = ctl_logtail_open(path);
+    logtail_t *t = logtail_init_at(path);
     check("missing is reported once polled",
-          (ctl_logtail_poll(t), ctl_logtail_missing(t)));
+          (logtail_poll(t), is_logtail_missing(t)));
 
     write_all(path, "arrived\n");
-    ctl_logtail_poll(t);
-    check("no longer missing once the file exists", !ctl_logtail_missing(t));
+    logtail_poll(t);
+    check("no longer missing once the file exists", !is_logtail_missing(t));
 
     const char *lines[16];
-    int n = ctl_logtail_lines(t, lines, 16);
+    int n = logtail_lines(t, lines, 16);
     check("the first line is picked up once the file appears",
           n == 1 && strcmp(lines[0], "arrived") == 0);
 
-    ctl_logtail_close(t);
+    logtail_close(t);
 }
 
 int main(void)
 {
-    test_output_begin("test_ctl_logtail");
+    test_output_begin("test_logtail");
 
     (void)mkdir("var", 0700);
     (void)mkdir(TEST_DIR, 0700);
