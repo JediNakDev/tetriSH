@@ -1,11 +1,11 @@
-/* Tests for src/tetrisd/history.c's read functions: history_read_player(),
- * history_read_recent() and history_read_best_scores().
+/* Tests for src/tetrisd/history.c's read functions: history_db_read_player(),
+ * history_db_read_recent() and history_db_read_best_scores().
  *
  * One section, unlike test_db.c/test_auth.c: every case here needs the same
  * fixed SocketRunner and the same db_ipc, so - unlike test_auth.c, whose
  * cases fork because they vary .tetrishrc or rely on file-static state that
  * never resets - one process, one rc file, one runner serves the whole
- * suite. history_read_*() hold no state of their own between calls.
+ * suite. history_db_read_*() hold no state of their own between calls.
  *
  * Isolation between cases is by DISTINCT USER NAMES rather than by wiping the
  * table between them (SimpleDB has no DELETE, and this suite is not the place
@@ -177,7 +177,7 @@ static int start_runner(void)
 
 /* Points history.c's rc_get("db_ipc", ...) at TEST_SOCK for the rest of this
  * process's life. rc.c caches the file on first read, so this must happen
- * before the first history_read_*() call and needs no per-case repeat. No
+ * before the first history_db_read_*() call and needs no per-case repeat. No
  * chdir: TETRISH_ROOT only decides where the .tetrishrc file is read from
  * (ADR 0003 - libtetrisutil resolves no project root), and db_ipc's own value
  * below is written relative to the repo root, which stays this process's cwd
@@ -236,7 +236,7 @@ static int test_player_more_than_view_holds(void)
               "fixture: insert a round");
 
     player_history_t h;
-    history_read_player(name, &h);
+    history_db_read_player(name, &h);
     CHECK(h.status == HISTORY_VIEW_OK, "seven rounds must read back OK");
     CHECK(h.recent_count == HISTORY_VIEW_ROUNDS,
           "must cap at HISTORY_VIEW_ROUNDS, not return all seven");
@@ -257,7 +257,7 @@ static int test_player_fewer_than_view_holds(void)
     CHECK(insert_row(name, 75, 5, 2020, 2033) == 0, "fixture: round 2");
 
     player_history_t h;
-    history_read_player(name, &h);
+    history_db_read_player(name, &h);
     CHECK(h.status == HISTORY_VIEW_OK, "two rounds must read back OK");
     CHECK(h.recent_count == 2, "must report exactly the rounds that exist");
     CHECK(h.recent[0].score == 75, "newest round must be first");
@@ -269,7 +269,7 @@ static int test_player_fewer_than_view_holds(void)
 static int test_player_with_no_rounds_is_empty(void)
 {
     player_history_t h;
-    history_read_player("hist_never_played", &h);
+    history_db_read_player("hist_never_played", &h);
     CHECK(h.status == HISTORY_VIEW_EMPTY,
           "a name with no rows must report EMPTY, not OK with zeroes");
     CHECK(h.recent_count == 0, "an EMPTY result must carry no rounds");
@@ -287,7 +287,7 @@ static int test_recent_spans_several_players(void)
     CHECK(insert_row("hist_wide_z", 30, 3, 3020, 3028) == 0, "fixture: z");
 
     history_row_t rows[3];
-    int n = history_read_recent(rows, 3);
+    int n = history_db_read_recent(rows, 3);
     CHECK(n == 3, "must return exactly the 3 rows asked for");
     CHECK(strcmp(rows[0].user_name, "hist_wide_z") == 0 && rows[0].score == 30,
           "newest row must be first");
@@ -319,7 +319,7 @@ static int test_best_scores_is_max_not_latest(void)
           "fixture: bob's only round");
 
     history_row_t rows[HISTORY_BEST_SCORES_MAX];
-    int n = history_read_best_scores(rows, HISTORY_BEST_SCORES_MAX);
+    int n = history_db_read_best_scores(rows, HISTORY_BEST_SCORES_MAX);
     CHECK(n > 0, "best-scores query must return at least these rows");
 
     const history_row_t *alice = find_row(rows, n, "hist_best_alice");
@@ -340,7 +340,7 @@ static int test_name_with_a_quote_survives(void)
           "fixture: a round for a quoted name");
 
     player_history_t h;
-    history_read_player(name, &h);
+    history_db_read_player(name, &h);
     CHECK(h.status == HISTORY_VIEW_OK,
           "a name containing a quote must still read back its own round");
     CHECK(h.recent_count == 1, "exactly the one round must be found");
