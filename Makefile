@@ -42,10 +42,10 @@ SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisdb $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
 .PHONY: all client clean dirs rc start
+all: dirs rc $(LIBS) $(BINS)
+
 start: clean all
 	./tetrish
-
-all: dirs rc $(LIBS) $(BINS)
 
 client: dirs rc tetrish $(BIN_DIR)/tetrisu
 
@@ -275,9 +275,10 @@ test: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd \
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation \
       $(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
-      $(BIN_DIR)/test_load \
+      $(BIN_DIR)/test_load $(BIN_DIR)/test_client \
       $(BIN_DIR)/test_tetrisdb $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
+	./$(BIN_DIR)/test_client --history-frames
 	./tests/run_all.sh local $(BIN_DIR)/test_board $(BIN_DIR)/test_room \
 		$(BIN_DIR)/test_shell $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp \
 		$(BIN_DIR)/test_logd $(BIN_DIR)/test_rc $(BIN_DIR)/test_tetrisdb \
@@ -292,8 +293,9 @@ test-ci: dirs $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp $(BIN_DIR)/test_logd
       $(BIN_DIR)/test_auth $(BIN_DIR)/test_jwt $(BIN_DIR)/test_rc \
       $(BIN_DIR)/test_ctl $(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_tetrisu_terminal \
       $(BIN_DIR)/test_ctl_logtail $(BIN_DIR)/test_history \
-      $(BIN_DIR)/test_load \
+      $(BIN_DIR)/test_load $(BIN_DIR)/test_client \
       $(BIN_DIR)/tetrislogd $(BIN_DIR)/test_shell
+	./$(BIN_DIR)/test_client --history-frames
 	./tests/run_all.sh ci $(BIN_DIR)/test_board $(BIN_DIR)/test_room \
 		$(BIN_DIR)/test_shell $(BIN_DIR)/test_session $(BIN_DIR)/test_htttp \
 		$(BIN_DIR)/test_logd $(BIN_DIR)/test_rc $(BIN_DIR)/test_ctl \

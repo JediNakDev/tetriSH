@@ -1,8 +1,10 @@
 /*
  * test_client.c - headless integration check against a running tetrisd.
  *
- * Not a unit test: it needs a live server (bin/tetrisd) and real certificates,
- * so it is not part of `make test`. It exists because the interactive client
+ * The default integration mode needs a live server and real certificates.
+ * `--history-frames` is the exception: it uses a paired in-memory transport
+ * and runs under `make test` to pin malformed UPD_HISTORY handling. This file
+ * exists because the interactive client
  * cannot prove the push path on its own - tetrisu leaves the wait screen the
  * instant UPD_SESSION says PLAYING, which is before any UPD_GAME has arrived.
  *
@@ -21,12 +23,77 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "libhtttp/htttp.h"
 #include "tetrisu/client.h"
 
 #define WATCH_MS 2000 /* how long to count frames for */
+
+static int send_history_push(session_t *server, Client *client,
+                             const void *body, uint32_t body_len)
+{
+    htttp_request_t req;
+    memset(&req, 0, sizeof req);
+    snprintf(req.method, sizeof req.method, "UPD_HISTORY");
+    snprintf(req.path, sizeof req.path, "/player/history");
+    req.body = body;
+    req.body_len = body_len;
+
+    uint8_t frame[SESSION_MAX_FRAME];
+    uint32_t frame_len = sizeof frame;
+    if (htttp_serialize_request(&req, frame, &frame_len) != HTTTP_OK ||
+        session_send(server, frame, frame_len) != SESSION_OK)
+        return -1;
+    return client_service(client);
+}
+
+static int test_history_frame_lengths(void)
+{
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+        return 1;
+
+    Client client;
+    memset(&client, 0, sizeof client);
+    client.fd = sv[0];
+    client.sh.fd = sv[0];
+    client.sh.established = 1;
+
+    session_t server;
+    memset(&server, 0, sizeof server);
+    server.fd = sv[1];
+    server.established = 1;
+    for (size_t i = 0; i < sizeof server.key; i++)
+        client.sh.key[i] = server.key[i] = (uint8_t)(i + 1);
+
+    memset(&client.history, 0x5a, sizeof client.history);
+    PlayerHistory before = client.history;
+    uint8_t body[sizeof(PlayerHistory) + 1];
+    memset(body, 0, sizeof body);
+
+    int short_ev = send_history_push(&server, &client, body,
+                                     (uint32_t)sizeof(PlayerHistory) - 1);
+    int long_ev = send_history_push(&server, &client, body,
+                                    (uint32_t)sizeof(PlayerHistory) + 1);
+    int ok = short_ev == CLI_EV_NONE && long_ev == CLI_EV_NONE &&
+             !client.have_history &&
+             memcmp(&client.history, &before, sizeof before) == 0;
+
+    session_close(&server);
+    session_close(&client.sh);
+    close(sv[0]);
+    close(sv[1]);
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: malformed UPD_HISTORY changed client state\n");
+        return 1;
+    }
+    printf("PASS: short and oversized UPD_HISTORY frames were ignored\n");
+    return 0;
+}
 
 static long now_ms(void)
 {
@@ -63,6 +130,9 @@ static const char *ev_name(ClientEvent e)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--history-frames") == 0)
+        return test_history_frame_lengths();
+
     const char *ip = argc > 1 ? argv[1] : "127.0.0.1";
     int port = argc > 2 ? atoi(argv[2]) : 5555;
     /* Room to ask for (0 = create a new one) and whether to send START even
