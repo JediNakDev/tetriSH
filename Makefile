@@ -259,6 +259,10 @@ $(BIN_DIR)/test_client: tests/unit/test_client.c src/tetrisu/net.c $(LIBS) $(HEA
 $(BIN_DIR)/test_authbudget: tests/unit/test_authbudget.c src/libtetrisutil/authbudget.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
+$(BIN_DIR)/test_htttp_fuzz_smoke: tests/fuzz/test_htttp_fuzz_smoke.c \
+	$(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) -lhtttp -ltetrisutil
+
 UNIT_TEST_BINS := $(BIN_DIR)/test_board $(BIN_DIR)/test_htttp \
 	$(BIN_DIR)/test_jwt $(BIN_DIR)/test_authbudget $(BIN_DIR)/test_client \
 	$(BIN_DIR)/test_ctl_client $(BIN_DIR)/test_ctl_logtail
@@ -276,6 +280,9 @@ STRESS_TEST_BINS := $(BIN_DIR)/test_ctl_saturation $(BIN_DIR)/test_load \
 UI_TEST_BINS := $(BIN_DIR)/test_render_fixtures $(BIN_DIR)/test_gameui \
 	$(BIN_DIR)/test_render_playthrough $(BIN_DIR)/test_render_input
 
+RENDER_TEST_BINS := $(BIN_DIR)/test_render_fixtures \
+	$(BIN_DIR)/test_render_playthrough
+
 FAST_TEST_BINS := $(UNIT_TEST_BINS) $(INTEGRATION_TEST_BINS) $(E2E_TEST_BINS)
 TEST_BINS := $(FAST_TEST_BINS) $(STRESS_TEST_BINS) $(UI_TEST_BINS)
 
@@ -283,43 +290,67 @@ $(TEST_BINS): $(TEST_HEADERS)
 
 
 .PHONY: test test-fast test-unit test-integration test-e2e test-stress \
-	test-full test-live-runner test-endurance test-ci
+	test-full test-live-runner test-sanitizer test-fuzz-smoke test-endurance \
+	test-coverage test-runner-selftest test-ci
 
 test: test-fast
 
 test-fast: dirs $(FAST_TEST_BINS) $(BIN_DIR)/tetrislogd
-	./$(BIN_DIR)/test_client --history-frames
-	./tests/support/run_all.sh local \
+	./tests/support/run_all.sh fast \
+		$(BIN_DIR)/test_client::--history-frames \
 		$(filter-out $(BIN_DIR)/test_client,$(UNIT_TEST_BINS)) \
 		$(INTEGRATION_TEST_BINS) \
 		$(E2E_TEST_BINS)
 
 test-unit: dirs $(UNIT_TEST_BINS)
-	./$(BIN_DIR)/test_client --history-frames
-	./tests/support/run_all.sh local $(filter-out $(BIN_DIR)/test_client,$(UNIT_TEST_BINS))
+	./tests/support/run_all.sh fast $(BIN_DIR)/test_client::--history-frames \
+		$(filter-out $(BIN_DIR)/test_client,$(UNIT_TEST_BINS))
 
 test-integration: dirs $(INTEGRATION_TEST_BINS) $(BIN_DIR)/tetrislogd
-	./tests/support/run_all.sh local $(INTEGRATION_TEST_BINS)
+	./tests/support/run_all.sh fast $(INTEGRATION_TEST_BINS)
 
 test-e2e: dirs $(E2E_TEST_BINS)
-	./tests/support/run_all.sh local $(E2E_TEST_BINS)
+	./tests/support/run_all.sh fast $(E2E_TEST_BINS)
 
 test-stress: dirs $(STRESS_TEST_BINS)
-	./tests/support/run_all.sh local $(STRESS_TEST_BINS)
+	LOAD_IN_S=$${LOAD_IN_S:-10} TEST_TIMEOUT_S=$${TEST_TIMEOUT_S:-300} \
+		./tests/support/run_all.sh full $(STRESS_TEST_BINS)
 
-test-full: test-fast test-stress
+test-full: dirs $(FAST_TEST_BINS) $(STRESS_TEST_BINS) $(RENDER_TEST_BINS) \
+	$(BIN_DIR)/tetrislogd
+	LOAD_IN_S=$${LOAD_IN_S:-10} TEST_TIMEOUT_S=$${TEST_TIMEOUT_S:-300} \
+		./tests/support/run_all.sh full \
+		$(BIN_DIR)/test_client::--history-frames \
+		$(filter-out $(BIN_DIR)/test_client,$(UNIT_TEST_BINS)) \
+		$(INTEGRATION_TEST_BINS) $(E2E_TEST_BINS) $(STRESS_TEST_BINS) \
+		$(BIN_DIR)/test_render_fixtures::--check \
+		$(BIN_DIR)/test_render_playthrough::--dump
 
 test-live-runner: dirs $(BIN_DIR)/test_db $(BIN_DIR)/test_auth \
 	$(BIN_DIR)/test_history $(BIN_DIR)/test_race_cond $(BIN_DIR)/test_tetrisdb
-	./tests/support/run_all.sh local $(BIN_DIR)/test_db $(BIN_DIR)/test_auth \
+	./tests/support/run_all.sh live $(BIN_DIR)/test_db $(BIN_DIR)/test_auth \
 		$(BIN_DIR)/test_history $(BIN_DIR)/test_race_cond $(BIN_DIR)/test_tetrisdb
 
+test-sanitizer:
+	$(MAKE) clean
+	$(MAKE) test-fast CFLAGS="$(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
+		LDFLAGS="$(LDFLAGS) -fsanitize=address,undefined"
+
+test-fuzz-smoke: dirs $(BIN_DIR)/test_htttp_fuzz_smoke
+	./tests/support/run_all.sh full $(BIN_DIR)/test_htttp_fuzz_smoke
+
+test-coverage:
+	./tests/support/coverage.sh
+
+test-runner-selftest:
+	python3 tests/support/test_run_profile.py
+
 test-endurance: dirs $(BIN_DIR)/test_load
-	LOAD_IN_S=3600 ./tests/support/run_all.sh local $(BIN_DIR)/test_load
+	LOAD_IN_S=3600 TEST_TIMEOUT_S=3900 ./tests/support/run_all.sh full $(BIN_DIR)/test_load
 
 test-ci: dirs $(FAST_TEST_BINS) $(STRESS_TEST_BINS) $(BIN_DIR)/tetrislogd
-	./$(BIN_DIR)/test_client --history-frames
 	./tests/support/run_all.sh ci \
+		$(BIN_DIR)/test_client::--history-frames \
 		$(filter-out $(BIN_DIR)/test_client,$(UNIT_TEST_BINS)) \
 		$(INTEGRATION_TEST_BINS) \
 		$(E2E_TEST_BINS) $(STRESS_TEST_BINS)

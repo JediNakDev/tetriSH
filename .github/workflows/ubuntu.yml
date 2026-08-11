@@ -20,7 +20,7 @@ jobs:
         run: make all
 
       - name: Run tests
-        run: make test
+        run: make test-runner-selftest test-fast
 
       - name: Build interactive test harnesses
         run: make gui

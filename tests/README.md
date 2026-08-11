@@ -16,9 +16,17 @@ Tests are grouped by the boundary they exercise and the execution profile they r
 `make test` aliases `make test-fast` and runs unit, integration, and short end-to-end correctness suites.
 It intentionally excludes stress, endurance, manual visual checks, and benchmarks.
 
-`make test-full` adds the stress suites.
+`make test-full` builds every required binary before execution, requires the live database runner, and adds stress plus the deterministic renderer fixtures and scripted playthrough.
 `make test-live-runner` explicitly requires the database-backed cases that may be unavailable in reduced CI environments.
+`make test-sanitizer` clean-builds and runs the fast profile under AddressSanitizer and UndefinedBehaviorSanitizer.
+`make test-fuzz-smoke` sends 10,000 deterministic malformed frames through both HTTTP parsers.
 `make test-endurance` runs the 254-client load scenario for one hour.
-`make test-ci` runs all automated correctness groups with CI dependency handling.
+`make test-coverage` writes line and branch reports to `coverage/`, including `uncovered-error-paths.txt` for diagnostic review.
+Coverage is diagnostic and has no pass percentage.
+`make test-runner-selftest` verifies malformed summaries, inconsistent counts, non-zero exits, undeclared skips, and timeouts are rejected.
+`make test-ci` retains the reduced dependency behavior for environments without the database JAR.
+
+Every automated profile uses a monotonic per-suite deadline, validates exactly one machine-readable case summary, and terminates the suite process group after success, failure, or timeout.
+`TEST_TIMEOUT_S` overrides the ordinary 120-second suite deadline.
 
 Benchmarks live under `../benchmarks/` because they measure performance and do not define ordinary correctness gates.

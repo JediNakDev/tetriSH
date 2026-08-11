@@ -696,7 +696,12 @@ layout, and none should have to inherit the rules engine.
 ## Testing
 
 ```sh
-make test
+make test-fast          # ordinary local and pull-request gate
+make test-full          # live database, stress, and deterministic render gates
+make test-sanitizer     # ASan + UBSan fast profile
+make test-fuzz-smoke    # deterministic parser fuzz smoke
+make test-endurance     # one-hour load profile
+make test-coverage      # diagnostic line and branch reports
 ```
 
 Runs nine suites with no network and no server: `libhtttp` grammar including
@@ -715,7 +720,7 @@ Anything needing a live runner - the `tdb_start`/`tdb_submit`/`tdb_stop` path,
 that jar: `javac` needs `zql.jar` and `jline` on its classpath, and those are
 third-party binaries this repository does not carry.
 
-CI runs plain `make test`, same as locally. `make test-ci` still exists as a
+CI runs `make test-fast`, same as locally. `make test-ci` still exists as a
 narrower fallback - it drops `test_tetrisdb` whole and sets
 `TETRISH_NO_RUNNER=1` so `test_db`, `test_auth` and `test_history` skip their
 runner sections without even probing for java - because `test_tetrisdb`'s
@@ -732,10 +737,10 @@ anything that touches `libtetrisdb`, `libtetrisauth` or
 
 ```sh
 ant -f db/build.xml dist
-TETRISH_REQUIRE_RUNNER=1 make test
+make test-live-runner
 ```
 
-`TETRISH_REQUIRE_RUNNER=1` turns a skip into a failure, so a jar that is
+The live-runner and full profiles turn a dependency-backed skip into a failure, so a jar that is
 present but broken cannot pass quietly. The skips print one line each, so
 `make test` output always says which cases did not run.
 

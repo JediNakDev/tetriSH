@@ -543,8 +543,38 @@ static void build_frame(GameState *g, int upto)
         FIXTURES[i].build(g);
 }
 
-int main(void)
+static int run_check(void)
 {
+    FILE *sink = tmpfile();
+    SCREEN *screen = sink ? newterm("xterm", sink, stdin) : NULL;
+    if (!screen)
+    {
+        if (sink)
+            fclose(sink);
+        printf("test_render_fixtures\nFAIL  headless renderer setup\n");
+        printf("Summary: 0 passed, 1 failed, 0 skipped, 1 total\n");
+        return 1;
+    }
+    set_term(screen);
+    resizeterm(MIN_ROWS, MIN_COLS);
+    for (int i = 0; i < N_FIXTURES; i++)
+    {
+        GameState g;
+        build_frame(&g, i);
+        render_game(&g);
+    }
+    endwin();
+    delscreen(screen);
+    fclose(sink);
+    printf("test_render_fixtures\nPASS  all deterministic fixtures render\n");
+    printf("Summary: 1 passed, 0 failed, 0 skipped, 1 total\n");
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "--check") == 0)
+        return run_check();
     initscr();
     noecho();
     cbreak();

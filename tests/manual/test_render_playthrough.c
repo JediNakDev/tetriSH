@@ -515,8 +515,8 @@ static int run_dump(void)
         }
     }
 
-    printf("\n%s: %d/%d checks failed\n",
-           failures ? "FAILURES" : "ALL CHECKS PASSED", failures, N_STEPS);
+    printf("\nSummary: %d passed, %d failed, 0 skipped, %d total\n",
+           N_STEPS - failures, failures, N_STEPS);
     return failures ? 1 : 0;
 }
 

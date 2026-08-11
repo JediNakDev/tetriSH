@@ -162,10 +162,19 @@ static int write_secret(size_t len, mode_t mode)
         return -1;
 
     memset(buf, 'k', sizeof buf);
-    if (len > 0 && write(fd, buf, len) != (ssize_t)len)
+    size_t written = 0;
+    while (written < len)
     {
-        close(fd);
-        return -1;
+        size_t chunk = len - written;
+        if (chunk > sizeof buf)
+            chunk = sizeof buf;
+        ssize_t n = write(fd, buf, chunk);
+        if (n <= 0)
+        {
+            close(fd);
+            return -1;
+        }
+        written += (size_t)n;
     }
     close(fd);
 

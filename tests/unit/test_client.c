@@ -88,10 +88,14 @@ static int test_history_frame_lengths(void)
     close(sv[1]);
     if (!ok)
     {
-        fprintf(stderr, "FAIL: malformed UPD_HISTORY changed client state\n");
+        printf("test_client_history_frames\n");
+        printf("FAIL  malformed UPD_HISTORY frames are ignored\n");
+        printf("Summary: 0 passed, 1 failed, 0 skipped, 1 total\n");
         return 1;
     }
-    printf("PASS: short and oversized UPD_HISTORY frames were ignored\n");
+    printf("test_client_history_frames\n");
+    printf("PASS  malformed UPD_HISTORY frames are ignored\n");
+    printf("Summary: 1 passed, 0 failed, 0 skipped, 1 total\n");
     return 0;
 }
 
