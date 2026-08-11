@@ -25,27 +25,12 @@ _Static_assert(sizeof(((session_t *)0)->key) == SESSION_KEY_LEN,
  * lib-private and never seen by the application layer. */
 #define FRAME_PREFIX_BYTES 4
 
-/* Every traffic frame's plaintext is [8-byte BE sequence][payload].
+/* A traffic frame's plaintext is the caller's payload, nothing else.
  *
- * Inside the encryption, so common.c's HMAC over (IV || ciphertext) covers it
- * and a MITM cannot rewrite it. The HMAC alone stops nothing here: a replayed
- * frame is bit-for-bit valid and verifies. Its number being spent is what
- * defeats it. */
-#define SEQ_BYTES 8
-
-static void seq_put(unsigned char *p, uint64_t v)
-{
-    for (int i = 0; i < SEQ_BYTES; i++)
-        p[i] = (unsigned char)(v >> (8 * (SEQ_BYTES - 1 - i)));
-}
-
-static uint64_t seq_get(const unsigned char *p)
-{
-    uint64_t v = 0;
-    for (int i = 0; i < SEQ_BYTES; i++)
-        v = (v << 8) | p[i];
-    return v;
-}
+ * There is NO replay defence at this layer. The HMAC proves a frame was not
+ * altered, but a recorded frame is bit-for-bit valid and verifies, so nothing
+ * here stops one being replayed. Whatever supplies that guarantee must live
+ * above libtetrissh. */
 
 static int send_u32(int fd, uint32_t value)
 {
@@ -366,26 +351,17 @@ int session_send(session_t *s, const uint8_t *buf, uint32_t len)
         TSSH_LOG("tetrissh: send before handshake\n");
         return SESSION_ERR_PROTO;
     }
-    /* Ciphertext is never smaller than plaintext, and the sequence number
-     * rides inside it, so neither can fit. */
-    if (len > SESSION_MAX_FRAME - SEQ_BYTES)
+    /* Ciphertext is never smaller than plaintext, so a plaintext at the limit
+     * cannot fit either. */
+    if (len > SESSION_MAX_FRAME)
         return SESSION_ERR_TOOBIG;
 
-    /* One copy to put the counter in front: session_encrypt takes a single
-     * contiguous buffer, and common.c may not be changed. */
-    unsigned char *framed = malloc((size_t)len + SEQ_BYTES);
-    if (!framed)
-        return SESSION_ERR_CRYPTO;
-    seq_put(framed, s->send_seq);
-    if (len > 0)
-        memcpy(framed + SEQ_BYTES, buf, len);
-
+    /* The caller's buffer goes straight to the cipher: with no counter to
+     * prepend there is nothing to assemble, so no intermediate copy is made
+     * and none has to be scrubbed. */
     size_t enc_block;
     unsigned char *message =
-        session_encrypt(s->key, framed, (size_t)len + SEQ_BYTES, &enc_block);
-    /* Scrubbed, not just freed: for LOGIN this copy holds a password. */
-    OPENSSL_cleanse(framed, (size_t)len + SEQ_BYTES);
-    free(framed);
+        session_encrypt(s->key, buf, (size_t)len, &enc_block);
     if (!message)
         return SESSION_ERR_CRYPTO;
     /* Limit is defined on the wire frame — same quantity recv checks (A2). */
@@ -398,8 +374,6 @@ int session_send(session_t *s, const uint8_t *buf, uint32_t len)
     if (send_u32(s->fd, (uint32_t)enc_block) < 0 ||
         send_all(s->fd, message, enc_block) < 0)
         rc = SESSION_ERR_IO;
-    else
-        s->send_seq++; /* only a frame that actually went out spends a number */
     free(message);
     return rc;
 }
@@ -443,43 +417,16 @@ int session_recv(session_t *s, uint8_t *buf, uint32_t *len)
      * ~2000 ns decrypt, so the cost of the frames that carry nothing secret is
      * far below the cost of a caller forgetting which function to call.
      * plain_len, not the malloc'd ct_len: the padding tail is never written. */
-    /* A frame too short to hold a sequence number is not one we wrote. */
-    if (plain_len < SEQ_BYTES)
-    {
-        OPENSSL_cleanse(plain, plain_len);
-        free(plain);
-        s->recv_dead = 1;
-        return SESSION_ERR_PROTO;
-    }
-
-    /* Exactly the next number, not merely a larger one: TCP delivers in
-     * order and without duplicates, so a gap means the stream was edited.
-     * Fatal rather than skippable - reading on would leave an attacker free
-     * to keep injecting. */
-    uint64_t got = seq_get(plain);
-    if (got != s->recv_seq)
-    {
-        TSSH_LOG("tetrissh: frame out of sequence\n");
-        log_send(LOG_WARN,
-                 "operation=session_recv event=replay fd=%d expected=%llu "
-                 "got=%llu status=%d",
-                 s->fd, (unsigned long long)s->recv_seq,
-                 (unsigned long long)got, SESSION_ERR_PROTO);
-        OPENSSL_cleanse(plain, plain_len);
-        free(plain);
-        s->recv_dead = 1;
-        return SESSION_ERR_PROTO;
-    }
-    s->recv_seq++; /* spent, whether or not the caller had room for the body */
-
-    size_t body_len = plain_len - SEQ_BYTES;
+    /* No sequence check: a replayed frame decrypts and authenticates exactly
+     * like the original, and is handed to the caller as if it were new. */
+    size_t body_len = plain_len;
     if (body_len > *len)
     {
         OPENSSL_cleanse(plain, plain_len);
         free(plain);
         return SESSION_ERR_NOSPACE; /* frame consumed; stream still in sync */
     }
-    memcpy(buf, plain + SEQ_BYTES, body_len);
+    memcpy(buf, plain, body_len);
     *len = (uint32_t)body_len;
     OPENSSL_cleanse(plain, plain_len);
     free(plain);

@@ -331,7 +331,7 @@ static int test_nospace_recoverable(void)
  * The two session_t are built by hand with a shared key: this exercises the
  * traffic layer, and a real handshake puts the ends in separate processes.
  */
-static int test_replay_rejected(void)
+static int test_replay_accepted_no_defence(void)
 {
     unsigned char key[32];
     CHECK(RAND_bytes(key, sizeof key) == 1, "key");
@@ -371,18 +371,20 @@ static int test_replay_rejected(void)
     CHECK(out_len == 9 && memcmp(out, "MOVE LEFT", 9) == 0, "payload intact");
     CHECK(rx.recv_dead == 0, "session still alive");
 
-    /* Second delivery: the same bytes again. */
+    /* Second delivery: the same bytes again.
+     *
+     * This asserts a GAP, not a guarantee. The transport carries no counter,
+     * so a recorded frame decrypts, authenticates, and is handed back as if
+     * it were new. Replay protection is owed by a layer above libtetrissh;
+     * when that lands, this test should flip back to expecting a refusal. */
     out_len = sizeof out;
     CHECK(write(feed[1], hdr, 4) == 4 && write(feed[1], body, n) == (ssize_t)n,
           "deliver again");
-    CHECK(session_recv(&rx, out, &out_len) == SESSION_ERR_PROTO,
-          "replay refused");
-    CHECK(rx.recv_dead == 1, "and the session is dead");
-
-    /* Dead means dead: no later frame is accepted either. */
-    out_len = sizeof out;
-    CHECK(session_recv(&rx, out, &out_len) == SESSION_ERR_PROTO,
-          "stays refused");
+    CHECK(session_recv(&rx, out, &out_len) == SESSION_OK,
+          "replay is accepted - no defence at this layer");
+    CHECK(out_len == 9 && memcmp(out, "MOVE LEFT", 9) == 0,
+          "and delivers the original payload a second time");
+    CHECK(rx.recv_dead == 0, "session unaffected by the replay");
 
     close(cap[0]);
     close(cap[1]);
@@ -421,9 +423,8 @@ static int test_sequence_advances(void)
         CHECK(len == strlen((char *)msg) && memcmp(got, msg, len) == 0,
               "payload");
     }
-    CHECK(a.send_seq == 50 && b.recv_seq == 50, "counters advanced in step");
-    /* The reverse direction has its own counter, untouched by the above. */
-    CHECK(a.recv_seq == 0 && b.send_seq == 0, "directions are independent");
+    /* Frames carry no counters, so there is nothing to assert about their
+     * advance; that all 50 round-tripped intact above is the whole claim. */
 
     close(sv[0]);
     close(sv[1]);
@@ -466,7 +467,7 @@ int main(void)
     RUN(test_forged_cert);
     RUN(test_oversized_frame);
     RUN(test_nospace_recoverable);
-    RUN(test_replay_rejected);
+    RUN(test_replay_accepted_no_defence);
     RUN(test_sequence_advances);
 
     test_output_summary(tests_run, tests_failed, 0);

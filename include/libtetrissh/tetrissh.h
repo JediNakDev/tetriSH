@@ -22,10 +22,8 @@ typedef enum
                                  marked dead and the caller must close the
                                  fd (app sends 413 first if it can). On
                                  send nothing was written.                 */
-    SESSION_ERR_PROTO = -5,   /* malformed handshake message, traffic call
-                                 before a successful handshake, or a frame
-                                 whose sequence number is not the next one
-                                 expected - a replayed or reordered frame.
+    SESSION_ERR_PROTO = -5,   /* malformed handshake message, or a traffic
+                                 call before a successful handshake.
                                  The session is dead: close the fd.         */
     SESSION_ERR_NOSPACE = -6, /* recv: caller buffer too small; that frame
                                  is discarded, session stays usable        */
@@ -38,13 +36,10 @@ typedef struct
                         (16) — layout fixed by common.c; size checked by
                         _Static_assert in tetrissh.c */
     int established; /* 1 after successful handshake */
-    /* Per-direction frame counters, the replay defence. Each traffic frame
-       carries its sequence number INSIDE the authenticated plaintext, so a
-       MITM cannot rewrite it without breaking the HMAC, and cannot replay an
-       older frame because its number is one the peer has already used. Zeroed
-       by the handshake, so every session starts a fresh sequence. */
-    uint64_t send_seq; /* number the next frame we send will carry */
-    uint64_t recv_seq; /* number the next frame we accept must carry */
+    /* NO replay defence lives here. Frames carry no counter, so a recorded
+       frame replays cleanly: it decrypts, its HMAC verifies, and recv hands
+       it to the caller as new. Any replay guarantee must come from a layer
+       above this one. */
     int recv_dead;     /* 1 once the RECEIVE stream is out of sync. Send
                           still works: the desync is in what we are being
                           fed, not in what we write. That is the window an
@@ -73,10 +68,9 @@ int session_accept(session_t *s, int fd, EVP_PKEY *priv, const char *cert_path);
 /* --- Traffic (only valid after handshake) -------------------------------- */
 
 /* Encrypt buf with the session key, prepend 4-byte BE length, write all.
- * The frame's sequence number is prepended to the plaintext before encryption
- * (8 bytes, big-endian), so it costs 8 bytes of the frame budget.
- * Resulting wire frame > SESSION_MAX_FRAME → SESSION_ERR_TOOBIG (nothing
- * written). Handles partial writes internally. */
+ * The whole frame budget is the caller's — nothing is prepended to the
+ * plaintext. Resulting wire frame > SESSION_MAX_FRAME → SESSION_ERR_TOOBIG
+ * (nothing written). Handles partial writes internally. */
 int session_send(session_t *s, const uint8_t *buf, uint32_t len);
 
 /* Read one frame: 4-byte BE length, then exactly that many ciphertext
