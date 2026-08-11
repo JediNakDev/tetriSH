@@ -11,9 +11,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* Does this java run at all? Runs "java -version", which is cheap next to the
- * JVM startup the caller is about to pay anyway, and is the only portable way
- * to distinguish "not installed" from "installed and broken". */
+/* Runs "java -version" */
 static int java_runs(const char *java)
 {
     pid_t pid = fork();

@@ -34,7 +34,6 @@
 #include "libtetrissh/tetrissh.h"
 #include "tetrisd/adminmsg.h"
 #include "tetrisd/history.h"
-#include "tetrisd/logpath.h"
 #include "tetrisd/session.h"
 
 /*

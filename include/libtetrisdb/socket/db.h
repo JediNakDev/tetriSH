@@ -14,7 +14,7 @@ typedef struct
     int timeout_ms;      /**< Whole-exchange deadline; 0 means the default. */
 }db_socket_opts_t;
 
-void db_socket_opts_default(db_socket_opts_t *opts);
+void db_socket_opts_load(db_socket_opts_t *opts);
 
 db_socket_t *db_socket_open(const db_socket_opts_t *opts);
 

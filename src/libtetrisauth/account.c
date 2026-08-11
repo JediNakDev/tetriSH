@@ -79,7 +79,7 @@ static db_socket_t *conn_open(void)
     db_socket_opts_t opts;
     const auth_conf_t *conf = auth_conf();
 
-    db_socket_opts_default(&opts);
+    db_socket_opts_load(&opts);
     snprintf(opts.sock, sizeof opts.sock, "%s", conf->db_sock);
     opts.timeout_ms = conf->db_timeout_ms;
 

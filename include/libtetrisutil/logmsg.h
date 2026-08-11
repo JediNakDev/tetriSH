@@ -4,6 +4,12 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <sys/types.h>
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include "libtetrisutil/rc.h"
 
 #define LOG_MSG_MAX 256
 
@@ -46,5 +52,19 @@ int log_vsend(log_level_t level, const char *fmt, va_list ap);
 unsigned long get_log_dropped(void);
 
 void log_close(void);
+
+#define LOG_SOCK_DEFAULT "var/run/tetrislogd.sock"
+
+static inline void log_socket_path(char *out, size_t out_len)
+{
+    (void)rc_get("log_ipc", LOG_SOCK_DEFAULT, out, out_len);
+}
+
+static inline int log_open_configured(void)
+{
+    char sock[PATH_MAX];
+    log_socket_path(sock, sizeof sock);
+    return log_open(sock);
+}
 
 #endif /* LIBTETRISUTIL_LOGMSG_H */

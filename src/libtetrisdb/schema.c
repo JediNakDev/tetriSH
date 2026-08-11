@@ -1,11 +1,6 @@
 /**
  * @file schema.c
  * @brief Creating a table, and getting text safely into one.
- *
- * SimpleDB's parser has no DDL at all, so "CREATE TABLE IF NOT EXISTS" is
- * spelled here as two filesystem facts: a line in catalog.txt describing the
- * columns, and a <name>.dat heap file beside it. Both must exist before
- * PipeRunner starts, because it reads the catalog once and never rereads it.
  */
 
 #include "libtetrisdb/schema.h"
@@ -18,19 +13,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define DB_PAGE_SIZE 4096
+
 void db_catalog_path(char *dst, size_t cap, const char *dir)
 {
     snprintf(dst, cap, "%s/catalog.txt", dir != NULL ? dir : "");
 }
 
-/*
- * Does catalog already describe a table called name?
- *
- * Catalog lines look like "name (col type, ...)", so a table is present when
- * some line's text before its '(' is exactly name. Comparing that way (rather
- * than a substring search) keeps a table called "log" from being found inside
- * a line for "logmeta".
- */
 static int catalog_has(const char *catalog, const char *name)
 {
     FILE *f = fopen(catalog, "r");
@@ -62,8 +51,7 @@ static int catalog_has(const char *catalog, const char *name)
     return found;
 }
 
-/* Create every missing component of a directory path, like mkdir -p. Returns
- * 0 if the directory exists on return. */
+/* Create every missing component of a directory path, like mkdir -p. */
 int db_mkdir_p(const char *path)
 {
     char buf[PATH_MAX];
@@ -99,21 +87,7 @@ fail:
     return -1;
 }
 
-/*
- * Give a freshly created heap file one empty page.
- *
- * A zero-byte file is a heap file of zero pages, which SimpleDB will happily
- * insert into (it allocates page 0) but cannot read: a scan of it aborts the
- * transaction with "Failed to read page 0". Since a new table should be
- * queryable before anything is written to it, lay down one page up front.
- * All-zero bytes is exactly what HeapPage.createEmptyPageData() produces: an
- * empty slot header, so the page reads as zero tuples.
- *
- * DB_PAGE_SIZE must match SimpleDB's BufferPool.PAGE_SIZE (4096, and nothing
- * in this project calls setPageSize).
- */
-#define DB_PAGE_SIZE 4096
-
+/* Give a freshly created heap file one empty page. */
 static int write_empty_page(int fd, const char *path)
 {
     static const char zeros[DB_PAGE_SIZE];
@@ -156,9 +130,6 @@ int db_ensure_table(const char *dir, const char *name, const char *schema)
     db_catalog_path(catalog, sizeof(catalog), dir);
     snprintf(dat, sizeof(dat), "%s/%s.dat", dir, name);
 
-    /* The heap file first: a catalog line naming a .dat that does not exist
-     * makes PipeRunner fail at startup, so never leave that window open.
-     * O_CREAT|O_EXCL means an existing table's data is never truncated. */
     int fd = open(dat, O_WRONLY | O_CREAT | O_EXCL, 0640);
     if (fd >= 0)
     {
@@ -200,9 +171,7 @@ char *db_quote(char *dst, size_t cap, const char *src)
     if (cap == 0)
         return dst;
 
-    /* Reserve room for the closing quote and NUL up front, so truncation can
-     * never leave an unterminated literal - which would swallow the rest of
-     * the statement rather than merely losing characters. */
+    /* Reserve room for the closing quote and NUL up front */
     if (cap < 3)
     {
         snprintf(dst, cap, "%s", "");
@@ -210,17 +179,12 @@ char *db_quote(char *dst, size_t cap, const char *src)
     }
 
     dst[w++] = '\'';
-    for (const char *s = src; *s != '\0'; s++)
+    /* w = buffer write, '->'' so 2 and final 2 for ' and \0 */
+    while (*src && w + (*src == '\'' ? 2 : 1) + 2 <= cap)
     {
-        /* A quote inside the text is doubled: SimpleDB's parser reads '' as
-         * one literal quote and keeps scanning, so text can never terminate
-         * the literal early and inject SQL of its own. */
-        size_t need = (*s == '\'') ? 2 : 1;
-        if (w + need + 2 > cap)
-            break; /* truncate rather than emit half an escape */
-        if (*s == '\'')
+        if (*src == '\'')
             dst[w++] = '\'';
-        dst[w++] = *s;
+        dst[w++] = *src++;
     }
     dst[w++] = '\'';
     dst[w] = '\0';

@@ -8,7 +8,7 @@
 
 #include "libhtttp/htttp.h"
 #include "libtetrisdb/schema.h"
-#include "libtetrisdb/socket/conf.h"
+#include "libtetrisdb/socket/runner.h"
 #include "libtetrisdb/socket/db.h"
 #include "libtetrissh/tetrissh.h"
 #include "libtetrisutil/limits.h"
@@ -40,7 +40,7 @@ static db_socket_t *conn_open(void)
 {
     db_socket_opts_t opts;
 
-    db_socket_opts_default(&opts);
+    db_socket_opts_load(&opts);
     (void)rc_get("db_ipc", DB_DEFAULT_IPC, opts.sock, sizeof opts.sock);
     (void)rc_get_int("db_timeout", DB_DEFAULT_TIMEOUT_MS, DB_TIMEOUT_MIN_MS,
                      DB_TIMEOUT_MAX_MS, &opts.timeout_ms);

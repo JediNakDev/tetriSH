@@ -1,20 +1,6 @@
 /**
  * @file pipe/proc.c
- * @brief The PipeRunner child process, and starting and stopping it.
- *
- * The protocol (db/docs/c-daemon-integration.md, section 3) is strictly
- * half-duplex: one statement in, one response block out, in lock-step, with
- * no request ids. That makes it a hard error for two threads to be in here at
- * once, and pipe/queue.c is what guarantees they are not.
- *
- * The protocol itself is in wire.c, shared with socket/socket.c, because
- * SocketRunner speaks exactly the same one. What is left here is everything
- * that is about a CHILD PROCESS rather than about the protocol: fork, exec, the
- * startup handshake, and the two ways to end it.
- *
- * Nothing here passes a deadline. That is this transport's contract, not an
- * omission: the child is ours, its lifetime is the daemon's, and a wedged one
- * is handled by pipe/queue.c respawning it rather than by a clock.
+ * @brief The PipeRunner child process
  */
 
 #include "proc.h"
@@ -33,16 +19,6 @@
 #define DB_DEFAULT_JAR "db/dist/simpledb.jar"
 #define DB_DEFAULT_JAVA "java"
 #define DB_DEFAULT_QCAP 256
-
-void db_opts_default(db_opts_t *opts)
-{
-    opts->dir[0] = '\0';
-    snprintf(opts->jar, sizeof(opts->jar), "%s", DB_DEFAULT_JAR);
-    snprintf(opts->java, sizeof(opts->java), "%s", DB_DEFAULT_JAVA);
-    opts->queue_cap = DB_DEFAULT_QCAP;
-}
-
-/* The startup handshake, exactly as PipeRunner writes it. */
 #define DB_READY "<<READY>>"
 
 /* Lines consumed while waiting for the handshake before giving up. Loading a
@@ -66,10 +42,6 @@ int db_proc_spawn(db_proc_t *p, const db_opts_t *opts)
         return -1;
     }
 
-    /* Ask before forking. Without this the same two failures - no jar, no java
-     * - arrive as "never reported ready" after a fork and a handshake wait,
-     * which names neither. Shared with the SocketRunner's launcher (ADR 0001),
-     * so the message is identical wherever a runner fails to start. */
     if (db_jvm_check(opts->java, opts->jar) < 0)
         return -1;
 
@@ -101,27 +73,24 @@ int db_proc_spawn(db_proc_t *p, const db_opts_t *opts)
 
     if (pid == 0)
     {
-        /* Child. Only async-signal-safe calls until execvp: this fork can
-         * happen while the daemon's other threads are running. */
         dup2(to_child[0], STDIN_FILENO);
         dup2(from_child[1], STDOUT_FILENO);
         close(to_child[0]);
         close(to_child[1]);
         close(from_child[0]);
         close(from_child[1]);
+        /* PipeRunner folds its own stderr into each response body */
 
-        /* PipeRunner folds its own stderr into each response body, so the
-         * only thing left on fd 2 is a pre-startup usage error. Let it reach
-         * the daemon's stderr rather than routing it nowhere. */
         char cp[PATH_MAX + 16];
         snprintf(cp, sizeof(cp), "%s", opts->jar);
         execlp(opts->java, opts->java, "-cp", cp, "simpledb.PipeRunner",
                catalog, (char *)NULL);
-        _exit(127); /* exec failed - the parent sees this as a failed ready */
+        _exit(127);
     }
 
     close(to_child[0]);
     close(from_child[1]);
+    /* mark it so auto close when this process successfully calls exec()*/
     (void)fcntl(to_child[1], F_SETFD, FD_CLOEXEC);
     (void)fcntl(from_child[0], F_SETFD, FD_CLOEXEC);
 
@@ -136,7 +105,7 @@ int db_proc_spawn(db_proc_t *p, const db_opts_t *opts)
     {
         int r = db_wire_line(&p->out, line, sizeof(line), DB_NO_DEADLINE);
         if (r != DB_WIRE_LINE)
-            break; /* child exited (bad jar, exec failure) or the pipe broke */
+            break;
         if (strncmp(line, DB_READY, sizeof(DB_READY) - 1) == 0)
             return 0;
     }
@@ -156,11 +125,6 @@ int db_proc_exec(db_proc_t *p, const char *sql, char *body, size_t body_cap)
         db_wire_write(p->in_fd, "\n", 1, DB_NO_DEADLINE) != 0)
         return -1;
 
-    /* Three outcomes here, five on the wire. <<END retry>> collapses into "the
-     * statement failed" on purpose: this transport's caller is the lossy
-     * logging queue, which has no transaction to re-run and nothing a retry
-     * would repair. The read path that does care keeps them apart - see
-     * db_status_t in libtetrisdb/status.h. */
     switch (db_wire_response(&p->out, body, body_cap, DB_NO_DEADLINE))
     {
     case DB_OK:
@@ -185,9 +149,6 @@ void db_proc_close(db_proc_t *p)
 {
     if (p->pid < 0)
         return;
-
-    /* Closing stdin is the documented clean shutdown: PipeRunner flushes
-     * every dirty page and exits 0. Signalling it instead would skip that. */
     if (p->in_fd >= 0)
     {
         close(p->in_fd);

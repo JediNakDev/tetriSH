@@ -28,6 +28,7 @@ db_ipc      = var/run/tetrisdb.sock
 db_sessions = 16
 db_jar      = db/dist/simpledb.jar
 db_java     = java
+db_err_path = var/log/tetrisdb.err
 db_timeout  = 2000
 
 auth_max_attempts = 5

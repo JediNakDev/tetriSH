@@ -4,21 +4,6 @@
 /**
  * @file wire.h
  * @brief The line protocol, over a plain fd, shared by both runners.
- *
- * Included by pipe/proc.c and socket/socket.c. The protocol is identical for
- * PipeRunner and SocketRunner (db/docs/c-daemon-integration.md section 4), so
- * the line buffer, the <<END ...>> scan and the marker classification are
- * written once here. Everything above it - a child and a lossy queue on one
- * side, a connection and a deadline on the other - differs and deliberately
- * does not meet.
- *
- * THIS HEADER IS WHAT THE TWO PATHS SHARE, AND ALL OF IT. It pulls in
- * libtetrisdb/status.h and nothing else, so a file including only this one can
- * reach neither transport. That separation is checkable by the compiler
- * instead of being a rule someone has to keep.
- *
- * db_status_t is the shared public enum rather than a private twin because
- * the markers ARE the protocol, and a mapping table can drift.
  */
 
 #include "libtetrisdb/status.h"
@@ -29,28 +14,19 @@
  * line or two and the query path's one row is shorter, so a short cap costs
  * nothing and bounds a runaway runner's output. */
 #define DB_BODY_MAX 1024
-
-/** Wait indefinitely. Deadlines are absolute milliseconds on a monotonic
- * clock, so only differences are meaningful and a wall-clock change cannot
- * shorten or extend one. */
 #define DB_NO_DEADLINE (-1)
 
 /** Now, on that monotonic clock. Called wherever a deadline is built. */
 long long db_now_ms(void);
 
-/** Line-buffered reader over one fd. The protocol is line-oriented and a
- * response terminator is only recognisable on a line boundary, so reads are
- * buffered here rather than by each caller. */
 typedef struct
 {
     int fd;
-    char buf[4096];
-    size_t len; /**< Bytes held in buf. */
+    char buf[4096]; /**< Holds bytes already read from the file descriptor. */
+    size_t len; /**< Valid bytes are currently in the buffer. */
     size_t pos; /**< Next unread byte in buf. */
 } db_wire_t;
 
-/** What a read attempt did. Deliberately distinct from db_status_t: these are
- * facts about the fd, that one is a fact about a statement. */
 enum
 {
     DB_WIRE_LINE = 1, /**< A line was read. */

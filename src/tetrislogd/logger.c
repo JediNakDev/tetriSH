@@ -354,8 +354,8 @@ static logd_stats_t db_snapshot(const logd_mirror_t *mirror,
                                 const logd_stats_t *st)
 {
     logd_stats_t s = *st;
-    s.db_dropped = db_dropped(mirror->db);
-    s.db_errors = db_errors(mirror->db);
+    s.db_dropped = get_db_dropped(mirror->db);
+    s.db_errors = get_db_errors(mirror->db);
     return s;
 }
 
@@ -478,8 +478,8 @@ int logd_run(const logd_opts_t *opts, logd_stats_t *stats)
     }
 
 out:
-    local.db_dropped = db_dropped(mirror.db);
-    local.db_errors = db_errors(mirror.db);
+    local.db_dropped = get_db_dropped(mirror.db);
+    local.db_errors = get_db_errors(mirror.db);
 
     snprintf(banner, sizeof(banner),
              "tetrislogd stopping: received=%lu filtered=%lu malformed=%lu "

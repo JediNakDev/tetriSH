@@ -25,9 +25,7 @@
 #include "libtetrisutil/rc.h"
 #include "tetrisctl/control_plane.h"
 #include "tetrisd/adminmsg.h"
-#include "tetrisd/logpath.h"
 #include "tetrisd/room.h"
-#include "tetrisd/tetrisd.h"
 
 #define DEFAULT_PORT 5555 /* listen_port, when .tetrishrc is silent */
 #define LISTEN_BACKLOG 16
@@ -39,15 +37,8 @@ static int g_port = DEFAULT_PORT;
 /* How long a session gets to exit on its own before it is killed outright. */
 #define REAP_TIMEOUT_MS 500
 
-/*
- * Absolute path to the session binary, resolved once at startup by
- * resolve_root(). It CANNOT be a cwd-relative literal: bin/dspawn daemonises
- * us with chdir("/") and stderr on /dev/null, so "bin/session" became
- * "/bin/session", every exec failed, and the only evidence - "execl session:
- * No such file or directory" - went straight to the bit bucket. The client
- * just saw a socket that accepted and then did nothing.
- */
-static char g_session_bin[PATH_MAX];
+/* tetrisd and its session children run from the repository root. */
+static const char g_session_bin[] = "bin/session";
 /* MAX_SESSIONS / MAX_ROOMS / MAX_ROOM_MEMBERS come from tetrisd.h */
 
 /* One new session, announced by the listener thread to the admin thread. */
@@ -656,65 +647,11 @@ static void *admin_thread(void *arg)
 /* entry point                                                         */
 /* ------------------------------------------------------------------ */
 
-/*
- * Work out where tetriSH is installed, and make every later path absolute.
- *
- * Order of preference:
- *   1. $TETRISH_ROOT, if the caller set it - an explicit override always wins.
- *   2. The directory above our own executable. We live at <root>/bin/tetrisd,
- *      so /proc/self/exe gives the answer no matter what the cwd is. This is
- *      what makes `dspawn tetrisd` work without the caller knowing anything.
- *   3. ".", for a plain run from the repo root.
- *
- * The result is exported back into the environment so the forked session
- * inherits it and resolves auth/private_key.pem the same way (see session.c).
- */
-static void resolve_root(void)
-{
-    /* Sized below PATH_MAX so appending "/bin/session" cannot truncate. */
-    char root[PATH_MAX - 32];
-    const char *env = getenv("TETRISH_ROOT");
-
-    if (env != NULL && env[0] != '\0')
-    {
-        snprintf(root, sizeof root, "%s", env);
-    }
-    else
-    {
-        char exe[PATH_MAX - 32];
-        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-        if (n > 0)
-        {
-            exe[n] = '\0';
-            /* strip "/tetrisd", then strip "/bin" */
-            char *slash = strrchr(exe, '/');
-            if (slash)
-                *slash = '\0';
-            slash = strrchr(exe, '/');
-            if (slash)
-                *slash = '\0';
-            snprintf(root, sizeof root, "%s", exe[0] ? exe : "/");
-        }
-        else
-        {
-            snprintf(root, sizeof root, ".");
-        }
-        /* Children need it too, and only we know what we worked out. */
-        setenv("TETRISH_ROOT", root, 1);
-    }
-
-    snprintf(g_session_bin, sizeof g_session_bin, "%s/bin/session", root);
-}
-
 int main(void)
 {
     /* Writing to a socket whose peer already died must not kill us. */
     signal(SIGPIPE, SIG_IGN);
 
-    resolve_root();
-
-    /* After resolve_root() for the same reason as the logger below: the rc
-     * file is looked up under TETRISH_ROOT, which that call is what sets. */
     if (rc_get_int("listen_port", DEFAULT_PORT, 1, 65535, &g_port) !=
         RC_VALUE_FOUND)
     {
@@ -722,10 +659,8 @@ int main(void)
         return 1;
     }
 
-    /* After resolve_root(), never before: that call is what puts TETRISH_ROOT
-     * in the environment, and the socket path hangs off it. atexit rather than
-     * a close at the end of main, so the error returns below still hand over
-     * this process's drop count. */
+    /* atexit rather than a close at the end of main, so the error returns
+     * below still hand over this process's drop count. */
     (void)log_open_configured();
     atexit(log_close);
     (void)log_send(LOG_INFO,
