@@ -1,32 +1,6 @@
 /**
  * @file jwt.c
- * @brief JWT/HS256 mint and verify. #53.
- *
- * Contract, and the reasoning that produced it, in
- * include/libtetrisauth/jwt.h. Read that first; this file holds the how.
- *
- * THIS FILE MUST NOT INCLUDE ANYTHING FROM libtetrissh, libhtttp, libtetrisutil OR
- * libtetrisdb. Its only reason to exist as a separate pair is that it can be
- * copied into another tree and compile there against <openssl/hmac.h> and
- * <openssl/crypto.h> alone. bin/test_jwt links -lcrypto only, so breaking that
- * rule is a build failure rather than a review comment - which is the point.
- *
- * WHAT TRAVELS IS TWO FILES: jwt.c and jwt.h. base64url and the JSON reader
- * are statics below, which is what #53 decided - one file pair, "with
- * base64url and the JSON layer as statics inside it". Each had exactly one
- * consumer, so a header apiece exported a seam nothing varied across.
- *
- * What is left in here is the token: the fixed header string, the one snprintf
- * that is the whole JSON writer, the two HMAC call sites, and the two public
- * functions.
- *
- * Two mistakes in this file leave the tests green, which is why it is the one
- * file worth reading the header twice for:
- *   - reading a claim before the CRYPTO_memcmp;
- *   - signing over a re-encoding rather than the received bytes.
- * jwt_verify()'s shape is what makes both of those visible edits rather than
- * accidents: the signing input is a pointer into the caller's buffer, and the
- * decoded buffers are declared below the compare. Keep that shape.
+ * @brief JWT/HS256 mint and verify.
  */
 
 #include <limits.h>

@@ -15,11 +15,8 @@
 
 #include "libtetrisdb/socket/runner.h"
 #include "../jvm.h"
-#include "libtetrisutil/limits.h"
-#include "libtetrisutil/rc.h"
 #include "libtetrisdb/schema.h"
 
-#include "libtetrisdb/socket/conf.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -33,59 +30,6 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-
-/* The db_ namespace's values and bounds are libtetrisdb/socket/conf.h's,
- * shared with socket/socket.c and with libtetrisauth's login path. Only the
- * readiness wait is this file's alone. */
-#define DB_RUNNER_DEFAULT_WAIT_MS 10000
-
-/** Names the directive that stopped the launcher. Called by
- * db_runner_opts_load() at the first bad value. */
-static int refuse(const char *key)
-{
-    fprintf(stderr, "tetrisdb: %s: invalid directive '%s'\n", RC_PATH, key);
-    return -1;
-}
-
-void db_runner_opts_default(db_runner_opts_t *opts)
-{
-    snprintf(opts->dir, sizeof(opts->dir), "%s", DB_DEFAULT_DIR);
-    snprintf(opts->jar, sizeof(opts->jar), "%s", DB_DEFAULT_JAR);
-    snprintf(opts->java, sizeof(opts->java), "%s", DB_DEFAULT_JAVA);
-    snprintf(opts->ipc, sizeof(opts->ipc), "%s", DB_DEFAULT_IPC);
-    opts->sessions = DB_DEFAULT_SESSIONS;
-    opts->recover = 1;
-}
-
-int db_runner_opts_load(db_runner_opts_t *opts)
-{
-    if (opts == NULL)
-        return -1;
-
-    /* Every field is written by the call that reads it, with conf.h's default
-     * as that call's fallback, so nothing is seeded and then overwritten.
-     * recover is not a directive and is left as the caller set it. */
-    if (rc_get("db_dir", DB_DEFAULT_DIR, opts->dir, sizeof opts->dir) ==
-        RC_VALUE_INVALID)
-        return refuse("db_dir");
-    /* opts->ipc is MAX_IPC_PATH, so "longer than a unix socket path can be" is
-     * the same failure as "longer than the buffer" and needs no separate rule.
-     */
-    if (rc_get("db_ipc", DB_DEFAULT_IPC, opts->ipc, sizeof opts->ipc) ==
-        RC_VALUE_INVALID)
-        return refuse("db_ipc");
-    if (rc_get("db_jar", DB_DEFAULT_JAR, opts->jar, sizeof opts->jar) ==
-        RC_VALUE_INVALID)
-        return refuse("db_jar");
-    if (rc_get("db_java", DB_DEFAULT_JAVA, opts->java, sizeof opts->java) ==
-        RC_VALUE_INVALID)
-        return refuse("db_java");
-    if (rc_get_int("db_sessions", DB_DEFAULT_SESSIONS, 1, MAX_SESSIONS,
-                   &opts->sessions) == RC_VALUE_INVALID)
-        return refuse("db_sessions");
-
-    return 0;
-}
 
 /** The lockfile inside a data directory. Called by db_runner_lock(). */
 static int lock_path(const char *db_dir, char *path, size_t cap)
@@ -142,10 +86,9 @@ int db_runner_lock(const char *db_dir, char *path, size_t cap)
     return fd;
 }
 
-pid_t db_runner_spawn(const db_runner_opts_t *opts, int err_fd)
+static int check_db_config(const db_runner_opts_t *opts, char *catalog,
+                           size_t catalog_cap)
 {
-    char catalog[PATH_MAX + 16];
-    char sessions[32];
 
     if (opts == NULL || opts->dir[0] == '\0')
     {
@@ -166,8 +109,7 @@ pid_t db_runner_spawn(const db_runner_opts_t *opts, int err_fd)
     }
     if (db_jvm_check(opts->java, opts->jar) < 0)
         return -1;
-
-    db_catalog_path(catalog, sizeof(catalog), opts->dir);
+    db_catalog_path(catalog, catalog_cap, opts->dir);
     if (access(catalog, R_OK) != 0)
     {
         fprintf(stderr,
@@ -177,11 +119,20 @@ pid_t db_runner_spawn(const db_runner_opts_t *opts, int err_fd)
         return -1;
     }
 
+    return 0;
+}
+
+pid_t db_runner_spawn(const db_runner_opts_t *opts, int err_fd)
+{
+    char catalog[PATH_MAX + 16];
+    char sessions[32];
+
+    if (check_db_config(opts, catalog, sizeof(catalog)) < 0)
+        return -1;
+
     snprintf(sessions, sizeof(sessions), "--sessions=%d",
              opts->sessions > 0 ? opts->sessions : DB_DEFAULT_SESSIONS);
 
-    /* Built here rather than in the child: after fork() only async-signal-safe
-     * calls are allowed, and snprintf is not one of them. */
     char *argv[9];
     int n = 0;
     argv[n++] = (char *)opts->java;
@@ -221,17 +172,12 @@ pid_t db_runner_spawn(const db_runner_opts_t *opts, int err_fd)
         if (err_fd >= 0)
             dup2(err_fd, STDERR_FILENO);
 
-        /* Nothing else is closed: a lock the caller holds across this call must
-         * reach the JVM, which is what makes the runner's lifetime and the
-         * lock's lifetime the same thing. */
         execvp(opts->java, argv);
         _exit(127);
     }
     return pid;
 }
 
-/* Milliseconds on a monotonic clock. Local rather than wire.c's db_now_ms(),
- * so this file needs nothing from the protocol layer. */
 static long long now_ms(void)
 {
     struct timespec ts;

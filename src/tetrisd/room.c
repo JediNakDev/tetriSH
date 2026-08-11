@@ -16,7 +16,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "tetrisd/tetrisd.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_ROOM_MEMBERS */
 #include "tetrisd/room.h"
 #include "libtetrisutil/logmsg.h"
 
@@ -426,8 +425,7 @@ static void room_push_standings(Room *r)
             m.standing_count++;
     }
 
-    if (r->have_standings &&
-        memcmp(&r->last_standings, &m, sizeof m) == 0)
+    if (r->have_standings && memcmp(&r->last_standings, &m, sizeof m) == 0)
         return;
 
     r->last_standings = m;

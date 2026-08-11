@@ -42,7 +42,6 @@
 
 #include "tetrisd/room.h"
 #include "tetrisd/adminmsg.h"
-#include "tetrisd/tetrisd.h"
 
 /* ---- tiny test framework ------------------------------------------------ */
 
@@ -1173,8 +1172,7 @@ static int t_full_room_gameover_batch_stays_connected(void)
         drain(&players[i]);
 
     for (int i = 0; i < MAX_SESSIONS; i++)
-        op_deferred(&players[i], ADMIN_GAMEOVER, 0, 0,
-                    MAX_SESSIONS - i);
+        op_deferred(&players[i], ADMIN_GAMEOVER, 0, 0, MAX_SESSIONS - i);
     room_flush_updates();
 
     AdminMsg standings, result;
@@ -1262,8 +1260,7 @@ static int t_leave_during_game_resolves_room(void)
               standings.type == ADMIN_STANDINGS &&
               standings.standings[0].score == 600,
           "leave publishes the final standings first");
-    CHECK(recv_msg(&a, &result, 300) == 0 &&
-              result.type == ADMIN_RESULT,
+    CHECK(recv_msg(&a, &result, 300) == 0 && result.type == ADMIN_RESULT,
           "the last player leaving then resolves the room");
     AdminMsg session;
     CHECK(recv_type(&a, &session, ADMIN_SESSION, 300) == 0,
@@ -1306,8 +1303,8 @@ static int t_disconnect_during_game_resolves_room(void)
               standings.type == ADMIN_STANDINGS &&
               standings.standings[0].score == 250,
           "disconnect publishes the final standings first");
-    CHECK(recv_msg(&a, &result, 300) == 0 &&
-              result.type == ADMIN_RESULT && result.winner == 0,
+    CHECK(recv_msg(&a, &result, 300) == 0 && result.type == ADMIN_RESULT &&
+              result.winner == 0,
           "the last player disconnecting then resolves the room");
     AdminMsg session;
     CHECK(recv_type(&a, &session, ADMIN_SESSION, 300) == 0,

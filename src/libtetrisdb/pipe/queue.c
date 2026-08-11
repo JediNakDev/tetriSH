@@ -1,27 +1,10 @@
-/**
- * @file pipe/queue.c
- * @brief The bounded queue, the one worker thread, and the public * handle.
- *
- * This file exists to enforce one rule: exactly one thread ever touches the
- * pipe. Producers hand over a string and move on; the worker is alone with
- * the child for the whole request/response exchange. That is what makes
- * db_submit() callable from anywhere without the caller thinking about it.
- *
- * The queue is bounded and lossy on purpose. Blocking a producer would let a
- * slow JVM back-pressure into the daemon's receive loop, which is exactly the
- * failure logging is supposed to avoid: a record is worth dropping, a
- * stalled daemon is not.
- */
-
 #include "proc.h"
 
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Consecutive respawns before giving up on the child for good. A PipeRunner
- * that dies repeatedly is misconfigured, not unlucky, and refetching a JVM in
- * a tight loop would cost more than the records it saves. */
+/* Consecutive respawns before giving up on the child for good. */
 #define DB_RESPAWN_MAX 3
 
 struct db
@@ -44,8 +27,6 @@ struct db
     int worker_live;
 };
 
-/* Take the next statement, or NULL when the worker should exit. Blocks while
- * the queue is empty and we are still running. Caller owns the string. */
 static char *dequeue(db_t *db)
 {
     pthread_mutex_lock(&db->m);
@@ -63,13 +44,6 @@ static char *dequeue(db_t *db)
     return sql; /* NULL only when stopping with an empty queue */
 }
 
-/*
- * Run one statement, respawning the child if it died mid-flight.
- *
- * A restart is safe without replay: SimpleDB commits with FORCE, so every
- * statement that reported success is already on disk, and the one in flight
- * had not committed. It is retried once against the fresh child.
- */
 static void execute(db_t *db, const char *sql)
 {
     char body[DB_BODY_MAX];
@@ -78,8 +52,6 @@ static void execute(db_t *db, const char *sql)
     {
         if (db->dead)
         {
-            /* Queued before the child was written off: it never reached the
-             * table, so it is a drop like any other. */
             pthread_mutex_lock(&db->m);
             db->dropped++;
             pthread_mutex_unlock(&db->m);
@@ -91,8 +63,7 @@ static void execute(db_t *db, const char *sql)
         {
             if (r == 0)
             {
-                /* SQL the child rejected. Retrying cannot help - the
-                 * statement itself is wrong - so count it and move on. */
+                /* SQL the child rejected. Retrying cannot help */
                 pthread_mutex_lock(&db->m);
                 db->errors++;
                 pthread_mutex_unlock(&db->m);
@@ -153,14 +124,9 @@ db_t *db_start(const db_opts_t *opts, const char *probe, char *body,
     pthread_mutex_init(&db->m, NULL);
     pthread_cond_init(&db->not_empty, NULL);
 
-    /* Spawn before the worker exists, so the JVM's startup cost is paid on
-     * the caller's thread and a failure is reported synchronously. */
     if (db_proc_spawn(&db->proc, &db->opts) < 0)
         goto fail;
 
-    /* The one synchronous statement, run while this thread is still the only
-     * one that knows the pipe exists. A failure is reported but not fatal:
-     * the probe reads, and a daemon that cannot read can still write. */
     if (probe != NULL && db_proc_exec(&db->proc, probe, body, body_cap) < 0)
     {
         fprintf(stderr, "tetrisdb: PipeRunner died during startup probe\n");
@@ -217,7 +183,7 @@ int db_submit(db_t *db, const char *sql)
     return 0;
 }
 
-unsigned long db_dropped(db_t *db)
+unsigned long get_db_dropped(db_t *db)
 {
     if (db == NULL)
         return 0;
@@ -227,7 +193,7 @@ unsigned long db_dropped(db_t *db)
     return n;
 }
 
-unsigned long db_errors(db_t *db)
+unsigned long get_db_errors(db_t *db)
 {
     if (db == NULL)
         return 0;
@@ -248,9 +214,7 @@ void db_stop(db_t *db, unsigned long *dropped, unsigned long *errors)
         return;
     }
 
-    /* Ask the worker to finish what is queued and exit. Statements already
-     * accepted were "logged" from the producer's point of view, so they are
-     * drained, not discarded; new ones are refused from here on. */
+    /* Ask the worker to finish what is queued and exit. */
     pthread_mutex_lock(&db->m);
     db->stopping = 1;
     pthread_cond_broadcast(&db->not_empty);
@@ -261,8 +225,6 @@ void db_stop(db_t *db, unsigned long *dropped, unsigned long *errors)
 
     db_proc_close(&db->proc);
 
-    /* Anything still queued when the worker gave up (it only does so on a
-     * dead child) never reached the table. */
     while (db->count > 0)
     {
         free(db->items[db->head]);

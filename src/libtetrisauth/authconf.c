@@ -36,11 +36,11 @@
 #include "libtetrisutil/logmsg.h"
 #include "libtetrisutil/rc.h"
 #include "libtetrisauth/config.h"
-#include "libtetrisdb/socket/conf.h"
+#include "libtetrisdb/socket/runner.h"
 
 #include "auth.h"
 
-/* The two db_ values are libtetrisdb/socket/conf.h's. bin/tetrisdb owns that
+/* The two db_ values are libtetrisdb/socket/runner.h's. bin/tetrisdb owns that
  * namespace and validates it; this reader is the consumer, and taking the
  * default and the bounds from the owner is what stops the launcher and the
  * login path disagreeing about them when an operator omits a key. */
@@ -129,7 +129,7 @@ int auth_conf_load(void)
     }
 
     /* The two db_ values are libtetrisdb's; this reader is their consumer, and
-     * takes the bounds from the owner (socket/conf.h) so the launcher and the
+     * takes the bounds from the owner (socket/runner.h) so the launcher and the
      * login path cannot disagree about them. */
     const char *bad = take_auth_keys(&scratch);
     if (bad == NULL && rc_get_int("db_timeout", DB_DEFAULT_TIMEOUT_MS,

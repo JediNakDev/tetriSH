@@ -1,22 +1,11 @@
 /**
  * @file socket/socket.c
- * @brief One connection to the shared SocketRunner, under a * deadline.
- *
- * The contract and the reasoning are in include/libtetrisdb/socket/db.h. What
- * is here is the mechanics: connect, greeting, one statement at a time, close.
- *
- * The socket is non-blocking for its whole life and every wait goes through
- * wire.c's poll(). That is not an async design - every call here still blocks
- * the caller until it has an answer - it is what lets ONE deadline cover the
- * connect, the greeting and every statement, including the case the deadline
- * exists for: a connection queued behind a full --sessions pool, where the
- * runner is alive, the socket is connected, and nothing ever arrives.
+ * @brief One connection to the shared SocketRunner.
  */
 
-/* wire.h, not pipe/db.h: this path has no child process, no queue and no
- * db_t, and taking only the shared header is what keeps it that way. */
-#include "libtetrisdb/socket/conf.h"
+#include "libtetrisdb/socket/runner.h"
 #include "libtetrisdb/socket/db.h"
+#include "libtetrisutil/rc.h"
 
 #include "../wire.h"
 
@@ -30,14 +19,6 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-/* The default socket path and deadline are libtetrisdb/socket/conf.h's,
- * shared with the launcher and with libtetrisauth's login path. */
-
-/* The per-connection greeting, exactly as SocketRunner writes it. Unlike
- * PipeRunner's, this one is not preceded by catalog-loading noise: that goes
- * to the runner's own stderr, and the connection carries nothing but the
- * greeting and responses. So this is read as exactly one line, not scanned
- * for - anything else on the wire means we are not talking to a runner. */
 #define DB_READY "<<READY>>"
 
 struct db_socket
@@ -48,18 +29,13 @@ struct db_socket
         failed; /* DB_OK, or the terminal status this conn is stuck on */
 };
 
-void db_socket_opts_default(db_socket_opts_t *opts)
+void db_socket_opts_load(db_socket_opts_t *opts)
 {
-    snprintf(opts->sock, sizeof(opts->sock), "%s", DB_DEFAULT_IPC);
-    opts->timeout_ms = DB_DEFAULT_TIMEOUT_MS;
+    rc_get("db_ipc", DB_DEFAULT_IPC, opts->sock, sizeof(opts->sock));
+    rc_get_int("db_timeout", DB_DEFAULT_TIMEOUT_MS, 0,
+               DB_DEFAULT_TIMEOUT_MS * 10, &opts->timeout_ms);
 }
 
-/** Connect to path, non-blocking, bounded by deadline. Returns the fd or -1
- * (message on stderr).
- * A unix-socket connect() usually completes immediately, but it can return
- * EINPROGRESS when the listener's backlog is full - which is exactly the
- * overloaded runner this deadline is for, so it is waited on rather than
- * treated as an error. */
 static int connect_deadline(const char *path, long long deadline)
 {
     struct sockaddr_un addr;
@@ -164,8 +140,6 @@ db_socket_t *db_socket_open(const db_socket_opts_t *opts)
         return NULL;
     }
 
-    /* The clock starts before the connect, because the connect is one of the
-     * things that can hang. */
     int ms = opts->timeout_ms > 0 ? opts->timeout_ms : DB_DEFAULT_TIMEOUT_MS;
     c->deadline = db_now_ms() + ms;
     c->failed = DB_OK;
@@ -177,8 +151,7 @@ db_socket_t *db_socket_open(const db_socket_opts_t *opts)
         return NULL;
     }
 
-    /* The greeting. A queued connection sits here, silently, until a session
-     * slot frees up - which is the invisible hang the deadline exists for. */
+    /* greeting */
     char line[64];
     int r = db_wire_line(&c->wire, line, sizeof(line), c->deadline);
     if (r != DB_WIRE_LINE || strcmp(line, DB_READY) != 0)
@@ -201,27 +174,12 @@ db_status_t db_socket_exec(db_socket_t *c, const char *sql, char *body,
 {
     if (body != NULL && cap > 0)
         body[0] = '\0';
-
     if (c == NULL)
-    {
         return DB_IO;
-    }
-
-    /* Terminal statuses are sticky: after an abandoned exchange the socket
-     * still holds an unread response, so the next statement's reply cannot be
-     * told from this one's leftovers. This is also what stops a caller's retry
-     * loop from outrunning the deadline. */
     if (c->failed != DB_OK)
-    {
         return c->failed;
-    }
-
     if (strpbrk(sql, "\n\r") != NULL)
-    {
-        fprintf(stderr,
-                "tetrisdb: refusing a statement containing a newline\n");
         return DB_ERROR;
-    }
 
     int w = db_wire_write(c->wire.fd, sql, strlen(sql), c->deadline);
     if (w == 0)
@@ -243,9 +201,6 @@ void db_socket_close(db_socket_t *c)
     if (c == NULL)
         return;
 
-    /* Just close. The runner rolls back whatever transaction is open and
-     * releases its page locks when the connection ends, so sending a rollback
-     * first would only add a statement that can itself time out. */
     if (c->wire.fd >= 0)
         close(c->wire.fd);
     free(c);

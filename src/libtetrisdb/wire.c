@@ -31,21 +31,12 @@
 long long db_now_ms(void)
 {
     struct timespec ts;
-
-    /* CLOCK_MONOTONIC cannot be stepped by an operator setting the clock or by
-     * NTP, which a deadline covering a login must survive. */
     if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
         return 0;
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/*
- * Wait until fd is ready for events, or the deadline passes.
- *
- * Returns 0 when ready, DB_WIRE_LATE when the deadline passed, DB_WIRE_IO on
- * a broken poll. An interrupted wait is resumed against the same deadline, so
- * a signal cannot extend it.
- */
+/* Wait until fd is ready for events, or the deadline passes. */
 static int wait_ready(int fd, short events, long long deadline)
 {
     for (;;)
@@ -91,9 +82,11 @@ int db_wire_line(db_wire_t *w, char *out, size_t cap, long long deadline)
             ssize_t r = read(w->fd, w->buf, sizeof(w->buf));
             if (r < 0)
             {
-                /* EAGAIN is reachable on a non-blocking fd: poll can report a
-                 * socket readable that another wakeup drained, and on a
-                 * spurious one there is nothing to do but wait again. */
+                /*
+                 * EINTR        interrupted by signal
+                 * EAGAIN       no data right
+                 * EWOULDBLOCK  same general idea for nonblocking fd
+                 */
                 if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                     continue;
                 return DB_WIRE_IO;

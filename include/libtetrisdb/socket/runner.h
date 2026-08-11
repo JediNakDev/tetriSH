@@ -34,7 +34,20 @@
 #include "libtetrisutil/limits.h"
 #include <stddef.h>
 #include <sys/types.h>
+#include <sys/un.h>
 
+#define DB_DEFAULT_IPC "var/run/tetrisdb.sock"
+#define DB_IPC_MAX (sizeof(((struct sockaddr_un *)0)->sun_path) - 1)
+
+#define DB_DEFAULT_TIMEOUT_MS 2000
+#define DB_TIMEOUT_MIN_MS 100
+#define DB_TIMEOUT_MAX_MS 60000
+#define DB_DEFAULT_DIR "var/db"               /**< db_dir default. */
+#define DB_DEFAULT_JAR "db/dist/simpledb.jar" /**< db_jar default. */
+#define DB_DEFAULT_JAVA "java"                /**< db_java default. */
+#define DB_DEFAULT_ERR_PATH "var/log/tetrisdb.err"
+#define DB_DEFAULT_SESSIONS 16
+#define DB_RUNNER_DEFAULT_WAIT_MS 10000
 /** How to start a runner. Fixed buffers so an rc overlay can rewrite a field
  * in place, matching db_opts_t and db_socket_opts_t. */
 typedef struct
@@ -42,45 +55,11 @@ typedef struct
     char dir[PATH_MAX];  /**< Data directory holding catalog.txt and *.dat. */
     char jar[PATH_MAX];  /**< simpledb.jar for the classpath. */
     char java[PATH_MAX]; /**< java binary, resolved through PATH. */
+    char err_path[PATH_MAX]; /**< File receiving the runner's stderr. */
     char ipc[MAX_IPC_PATH]; /**< Unix socket to bind; the db_ipc rc key. */
     int sessions;           /**< Concurrent sessions served; 0 = the default. */
     int recover;            /**< Run the startup recovery pass; see below. */
 } db_runner_opts_t;
-
-/**
- * Seeds *opts with libtetrisdb/socket/conf.h's defaults.
- *
- * Unlike db_opts_default(), dir defaults to var/db: the one-shot launcher
- * protects that directory with an inherited flock and refuses a catalog that
- * declares tetrislogd's table, so its two guards replace the pipe module's
- * need to leave ownership unnamed.
- *
- * RECOVERY DEFAULTS ON AND SHOULD STAY ON. SimpleDB flushes a transaction's
- * pages before writing its commit record, so a crash in that window leaves
- * pages belonging to a transaction that never committed, and the startup pass
- * undoes exactly those. It is a no-op on a clean log. The field exists only
- * because SimpleDB's write-ahead log is a file named "log" in the CURRENT
- * DIRECTORY, shared by every runner started from the same place, so a test
- * that creates a fresh table each run recovers a previous run's records onto
- * it. That is a test's problem, not an operator's.
- *
- * @param opts  Receives the defaults.
- */
-void db_runner_opts_default(db_runner_opts_t *opts);
-
-/**
- * Overlays .tetrishrc's db_ directives onto *opts, asking for the keys it
- * owns by name and never seeing another namespace's line.
- *
- * Called by bin/tetrisdb after db_runner_opts_default(), so the result is
- * "default, unless the rc file says otherwise".
- *
- * @param opts  Seeded by the caller; unchanged on failure.
- * @returns 0, or -1 when a db_ value is invalid (named on stderr). A missing
- *          file is not a failure: every key is absent and the defaults stand.
- */
-int db_runner_opts_load(db_runner_opts_t *opts)
-    __attribute__((warn_unused_result));
 
 /**
  * Takes the directory lock that makes one runner per data directory.

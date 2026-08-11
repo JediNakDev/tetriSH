@@ -145,7 +145,7 @@ The shell runs rc commands synchronously, so the ordering is real rather than ho
 ```
 dspawn2 tetrislogd      # first, so the launcher's own report has somewhere to go
 tetrisdb start          # not under dspawn: it needs the child's exit status and its stderr
-dspawn2 tetrisd         # exports TETRISH_ROOT for its session children
+dspawn2 tetrisd         # preserves the project root for its session children
 ```
 
 `tetrisdb start`, in order.

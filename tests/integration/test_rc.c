@@ -180,20 +180,9 @@ static int test_defaults_stand_without_a_file(void)
 {
     CHECK(fixture(NULL) == 0, "create fixture");
 
-    db_runner_opts_t db;
-    db_runner_opts_default(&db);
-    int db_loaded = db_runner_opts_load(&db);
-
     logd_opts_t log;
     int log_loaded = config(&log);
     fixture_free();
-
-    CHECK(db_loaded == 0, "the db loader refused a checkout with no rc file");
-    CHECK(strcmp(db.dir, "var/db") == 0, "db_dir default");
-    CHECK(strcmp(db.ipc, "var/run/tetrisdb.sock") == 0, "db_ipc default");
-    CHECK(db.sessions == 16, "db_sessions default");
-    CHECK(strcmp(db.jar, "db/dist/simpledb.jar") == 0, "db_jar default");
-    CHECK(strcmp(db.java, "java") == 0, "db_java default");
 
     CHECK(log_loaded == 0, "the log loader refused a checkout with no rc file");
     CHECK(strcmp(log.log_path, "var/log/tetrisd.log") == 0, "log_path default");
@@ -234,10 +223,6 @@ static int test_every_namespace_overlays(void)
                   "log_db_queue = 1\n") == 0,
           "create fixture");
 
-    db_runner_opts_t db;
-    db_runner_opts_default(&db);
-    int db_loaded = db_runner_opts_load(&db);
-
     logd_opts_t log;
     int log_loaded = config(&log);
 
@@ -246,13 +231,6 @@ static int test_every_namespace_overlays(void)
 
     /* Each reader took its own namespace out of one file and was untroubled by
      * the other two. */
-    CHECK(db_loaded == 0, "the db loader rejected settled bounds");
-    CHECK(strcmp(db.dir, "data") == 0, "db_dir overlay");
-    CHECK(strcmp(db.ipc, "run/db.sock") == 0, "db_ipc overlay");
-    CHECK(db.sessions == 254, "db_sessions upper bound");
-    CHECK(strcmp(db.jar, "simpledb.jar") == 0, "db_jar overlay");
-    CHECK(strcmp(db.java, "/usr/bin/java") == 0, "db_java overlay");
-
     CHECK(log_loaded == 0, "the log loader rejected settled bounds");
     CHECK(strcmp(log.log_path, "-") == 0, "log_path overlay");
     CHECK(strcmp(log.socket_path, "run/log.sock") == 0, "log_ipc overlay");
@@ -266,17 +244,6 @@ static int test_every_namespace_overlays(void)
     return 0;
 }
 
-static int db_rejects(const char *line)
-{
-    if (fixture(line) != 0)
-        return 0;
-    db_runner_opts_t opts;
-    db_runner_opts_default(&opts);
-    int rejected = db_runner_opts_load(&opts) < 0;
-    fixture_free();
-    return rejected;
-}
-
 static int auth_rejects(const char *line)
 {
     if (fixture(line) != 0)
@@ -288,24 +255,17 @@ static int auth_rejects(const char *line)
 
 static int test_invalid_values(void)
 {
-    static const char *const bad_db[] = {
-        "db_dir =\n",          "db_ipc =\n", "db_sessions = 0\n",
-        "db_sessions = 255\n", "db_jar =\n", "db_java =\n",
-    };
     static const char *const bad_auth[] = {
         "auth_max_attempts = 0\n", "auth_max_attempts = 101\n",
         "auth_token_ttl = 59\n",   "auth_token_ttl = 31536001\n",
         "auth_pbkdf2_iters = 0\n", "auth_pbkdf2_iters = 10000001\n",
     };
 
-    for (size_t i = 0; i < sizeof(bad_db) / sizeof(bad_db[0]); i++)
-        CHECK(db_rejects(bad_db[i]), "invalid db_ directive accepted");
     for (size_t i = 0; i < sizeof(bad_auth) / sizeof(bad_auth[0]); i++)
         CHECK(auth_rejects(bad_auth[i]), "invalid auth_ directive accepted");
 
     /* A key nobody reads is nobody's error. It reaches no reader, so no reader
      * can refuse it - which is why the sample below is checked as a whole. */
-    CHECK(!db_rejects("db_typo = 1\n"), "an unread db_ key was refused");
     return 0;
 }
 
@@ -363,24 +323,6 @@ static int test_invalid_log_values_fall_back_to_defaults(void)
     return 0;
 }
 
-static int db_socket_path_result(size_t len)
-{
-    char value[sizeof(((struct sockaddr_un *)0)->sun_path) + 1];
-    memset(value, 's', len);
-    value[len] = '\0';
-
-    char line[sizeof(value) + 32];
-    snprintf(line, sizeof(line), "db_ipc = %s\n", value);
-
-    if (fixture(line) != 0)
-        return -1;
-    db_runner_opts_t opts;
-    db_runner_opts_default(&opts);
-    int result = db_runner_opts_load(&opts);
-    fixture_free();
-    return result;
-}
-
 /* Unlike db_ipc, an oversized log_ipc cannot refuse startup - config() falls
  * back to the default socket path instead. Returns 1 if opts.socket_path
  * ended up holding value (it fit), 0 if it fell back (it did not), -1 on
@@ -406,10 +348,6 @@ static int log_socket_path_kept(size_t len)
 static int test_socket_path_bounds(void)
 {
     size_t cap = sizeof(((struct sockaddr_un *)0)->sun_path);
-    CHECK(db_socket_path_result(cap - 1) == 0,
-          "db_ipc rejected the longest usable socket path");
-    CHECK(db_socket_path_result(cap) < 0,
-          "db_ipc accepted a socket path that cannot fit");
     CHECK(log_socket_path_kept(cap - 1) == 1,
           "log_ipc did not keep the longest usable socket path");
     CHECK(log_socket_path_kept(cap) == 0,
@@ -432,9 +370,6 @@ static int test_sample_is_usable(void)
     CHECK(n > 0 && n < sizeof(text) - 1, "sample.tetrishrc fits the buffer");
 
     CHECK(fixture(text) == 0, "create fixture");
-    db_runner_opts_t db;
-    db_runner_opts_default(&db);
-    int db_loaded = db_runner_opts_load(&db);
     logd_opts_t log;
     int log_loaded = config(&log);
     int auth_ok = auth_rc_validate();
@@ -442,7 +377,6 @@ static int test_sample_is_usable(void)
     int has_port = rc_get("listen_port", NULL, port, sizeof(port));
     fixture_free();
 
-    CHECK(db_loaded == 0, "sample has an invalid db_ value");
     CHECK(log_loaded == 0, "sample has an invalid log_ value");
     CHECK(auth_ok == 0, "sample has an invalid auth_ value");
     CHECK(has_port == 1, "sample no longer sets listen_port");

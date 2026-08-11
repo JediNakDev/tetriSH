@@ -36,7 +36,6 @@
 #include "tetrisctl/ctl_client.h"
 #include "tetrisctl/ctl_lifecycle.h"
 #include "tetrisctl/ctl_tui.h"
-#include "tetrisd/logpath.h"
 
 #define EXIT_OK 0
 #define EXIT_REFUSED 1
