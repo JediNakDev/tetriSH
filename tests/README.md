@@ -1,6 +1,7 @@
 # Test suite layout
 
 Tests are grouped by the boundary they exercise and the execution profile they require.
+All compiled test executables are written to `../bin/tests/`; production executables remain directly under `../bin/`.
 
 | Folder | Purpose | Default target |
 | --- | --- | --- |

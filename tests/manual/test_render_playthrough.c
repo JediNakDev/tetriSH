@@ -23,9 +23,9 @@
  * wrong.
  *
  * Build:  make gui
- * Run:    ./bin/test_render_playthrough
+ * Run:    ./bin/tests/test_render_playthrough
  *             interactive: n/space next, p prev, q quit
- *         ./bin/test_render_playthrough --dump
+ *         ./bin/tests/test_render_playthrough --dump
  *             headless: prints every milestone + PASS/FAIL, exit code =
  * failures
  *

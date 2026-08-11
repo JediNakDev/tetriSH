@@ -32,7 +32,7 @@ LLVM_PROFILE_FILE="$profile_pattern" make test-fast \
 
 $profdata merge -sparse "$report_dir"/*.profraw -o "$report_dir/coverage.profdata"
 set --
-for binary in bin/test_*; do
+for binary in bin/tests/test_*; do
     [ -f "$binary" ] && [ -x "$binary" ] || continue
     if [ "$#" -eq 0 ]; then
         set -- "$binary"

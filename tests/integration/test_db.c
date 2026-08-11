@@ -27,15 +27,19 @@
  * Run from the repo root: make test */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include "test_output.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "libtetrisdb/pipe/db.h"
@@ -59,6 +63,7 @@
 #define WATCHDOG_SECS 20
 
 static int tests_run = 0, tests_failed = 0, tests_skipped = 0;
+static char test_program[PATH_MAX];
 
 #define CHECK(cond, msg)                                                       \
     do                                                                         \
@@ -760,6 +765,358 @@ static int test_newline_statement_is_refused(void)
     return 0;
 }
 
+/* === C2. SocketRunner stream boundaries === */
+
+/*
+ * SocketRunner uses a marker-delimited line stream, not a length-prefixed
+ * frame protocol.  These peers control write boundaries at that public socket
+ * seam: the client must keep enough state to find the same lines regardless
+ * of how the kernel groups those writes into reads.
+ */
+typedef struct
+{
+    const char *greeting;
+    size_t greeting_split; /* 0: one write, otherwise split after this byte */
+    const char *response;
+    size_t response_split; /* 0: one write, otherwise split after this byte */
+    int bytewise;
+    int interrupt_parent;
+    int requests; /* Requests to consume after the greeting. */
+} stream_peer_opts_t;
+
+static int write_all_fd(int fd, const char *data, size_t len)
+{
+    while (len > 0)
+    {
+        ssize_t n = write(fd, data, len);
+        if (n < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        data += (size_t)n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+static int read_request_line(int fd)
+{
+    char byte;
+    for (;;)
+    {
+        ssize_t n = read(fd, &byte, 1);
+        if (n == 1)
+        {
+            if (byte == '\n')
+                return 0;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        return -1;
+    }
+}
+
+static int stream_write(int fd, const char *data, size_t len, size_t split,
+                        int bytewise, int interrupt_parent)
+{
+    size_t offset = 0;
+    while (offset < len)
+    {
+        size_t chunk = bytewise ? 1 : len - offset;
+        if (!bytewise && split > offset && split < len)
+            chunk = split - offset;
+        if (interrupt_parent)
+            (void)kill(getppid(), SIGUSR1);
+        if (write_all_fd(fd, data + offset, chunk) < 0)
+            return -1;
+        offset += chunk;
+    }
+    return 0;
+}
+
+static pid_t fork_stream_peer(int lfd, const stream_peer_opts_t *opts)
+{
+    pid_t pid = fork();
+    if (pid != 0)
+        return pid;
+
+    int c = accept(lfd, NULL, NULL);
+    if (c < 0)
+        _exit(1);
+    if (stream_write(c, opts->greeting, strlen(opts->greeting),
+                     opts->greeting_split, opts->bytewise,
+                     opts->interrupt_parent) < 0)
+        _exit(1);
+    for (int request = 0; request < opts->requests; request++)
+    {
+        if (read_request_line(c) < 0)
+            _exit(1);
+        if (request == 0 && opts->response != NULL &&
+            stream_write(c, opts->response, strlen(opts->response),
+                         opts->response_split, opts->bytewise,
+                         opts->interrupt_parent) < 0)
+            _exit(1);
+    }
+    close(c);
+    _exit(0);
+}
+
+static int socket_stream_case(const stream_peer_opts_t *script,
+                              db_status_t expected, const char *body)
+{
+    db_socket_opts_t opts;
+    int lfd = listen_unix(TEST_SOCK);
+    CHECK(lfd >= 0, "cannot listen for stream peer");
+    pid_t peer = fork_stream_peer(lfd, script);
+    CHECK(peer > 0, "cannot fork stream peer");
+
+    test_socket_opts(&opts);
+    opts.timeout_ms = 1000;
+    db_socket_t *c = db_socket_open(&opts);
+    CHECK(c != NULL, "fragmented greeting was not accepted");
+    char got[128];
+    db_status_t st = db_socket_exec(c, "select stream;", got, sizeof(got));
+    db_socket_close(c);
+    stop_peer(peer, lfd);
+
+    CHECK(st == expected, "fragmented response had the wrong status");
+    CHECK(strcmp(got, body) == 0, "fragmented response had the wrong body");
+    return 0;
+}
+
+/* A no-op handler makes the peer's SIGUSR1 a real EINTR source for poll/read
+ * without giving the test a scheduler-dependent time assertion. */
+static void stream_interrupt(int signal_number)
+{
+    (void)signal_number;
+}
+
+static int test_socket_stream_fragmentation(void)
+{
+    static const char greeting[] = "<<READY>>\n";
+    static const char response[] = "first line\nsecond line\n<<END ok>>\n";
+    stream_peer_opts_t script = {
+        .greeting = greeting, .response = response, .requests = 1};
+
+    alarm(WATCHDOG_SECS);
+    for (size_t split = 1; split < sizeof(greeting) - 1; split++)
+    {
+        script.greeting_split = split;
+        script.response_split = 0;
+        CHECK(socket_stream_case(&script, DB_OK, "first line\nsecond line") ==
+                  0,
+              "greeting split changed the response");
+    }
+    script.greeting_split = 0;
+    for (size_t split = 1; split < sizeof(response) - 1; split++)
+    {
+        script.response_split = split;
+        CHECK(socket_stream_case(&script, DB_OK, "first line\nsecond line") ==
+                  0,
+              "response split changed the response");
+    }
+
+    struct sigaction old_action, action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = stream_interrupt;
+    sigemptyset(&action.sa_mask);
+    CHECK(sigaction(SIGUSR1, &action, &old_action) == 0,
+          "cannot install stream interrupt handler");
+    script.response_split = 0;
+    script.bytewise = 1;
+    script.interrupt_parent = 1;
+    int bytewise_result =
+        socket_stream_case(&script, DB_OK, "first line\nsecond line");
+    CHECK(sigaction(SIGUSR1, &old_action, NULL) == 0,
+          "cannot restore stream interrupt handler");
+    CHECK(bytewise_result == 0,
+          "one-byte interrupted delivery changed the response");
+    alarm(0);
+    return 0;
+}
+
+/* The second response arrives in the same write as the first marker.  The
+ * first exec must leave it buffered, not consume or lose it. */
+static int test_socket_stream_coalescing(void)
+{
+    static const stream_peer_opts_t script = {
+        .greeting = "<<READY>>\n",
+        .response = "first\n<<END ok>>\nsecond\n<<END error>>\n",
+        .requests = 2};
+    db_socket_opts_t opts;
+    int lfd = listen_unix(TEST_SOCK);
+    CHECK(lfd >= 0, "cannot listen for coalescing peer");
+    pid_t peer = fork_stream_peer(lfd, &script);
+    CHECK(peer > 0, "cannot fork coalescing peer");
+
+    test_socket_opts(&opts);
+    db_socket_t *c = db_socket_open(&opts);
+    CHECK(c != NULL, "cannot open coalescing connection");
+    char first[32], second[32];
+    db_status_t one = db_socket_exec(c, "select one;", first, sizeof(first));
+    db_status_t two = db_socket_exec(c, "select two;", second, sizeof(second));
+    db_socket_close(c);
+    stop_peer(peer, lfd);
+
+    CHECK(one == DB_OK && strcmp(first, "first") == 0,
+          "first coalesced response was not preserved");
+    CHECK(two == DB_ERROR && strcmp(second, "second") == 0,
+          "second coalesced response was lost or desynchronized");
+    return 0;
+}
+
+static int socket_eof_case(const char *prefix, size_t len)
+{
+    stream_peer_opts_t script = {
+        .greeting = "<<READY>>\n", .response = prefix, .requests = 1};
+    char partial[64];
+    CHECK(len < sizeof(partial), "test prefix does not fit");
+    memcpy(partial, prefix, len);
+    partial[len] = '\0';
+    script.response = partial;
+
+    db_socket_opts_t opts;
+    int lfd = listen_unix(TEST_SOCK);
+    CHECK(lfd >= 0, "cannot listen for EOF peer");
+    pid_t peer = fork_stream_peer(lfd, &script);
+    CHECK(peer > 0, "cannot fork EOF peer");
+    test_socket_opts(&opts);
+    db_socket_t *c = db_socket_open(&opts);
+    CHECK(c != NULL, "cannot open EOF-test connection");
+    db_status_t st = db_socket_exec(c, "select eof;", NULL, 0);
+    db_socket_close(c);
+    stop_peer(peer, lfd);
+    CHECK(st == DB_IO, "premature EOF was not reported as DB_IO");
+    return 0;
+}
+
+static int test_socket_stream_malformed_and_truncated(void)
+{
+    static const char valid[] = "body\n<<END ok>>\n";
+    alarm(WATCHDOG_SECS);
+    for (size_t len = 0; len < sizeof(valid) - 1; len++)
+        CHECK(socket_eof_case(valid, len) == 0,
+              "a response truncated at one byte boundary was accepted");
+
+    static const stream_peer_opts_t bad_marker = {
+        .greeting = "<<READY>>\n",
+        .response = "bad\n<<END unknown>>\n",
+        .requests = 1};
+    CHECK(socket_stream_case(&bad_marker, DB_ERROR, "bad") == 0,
+          "unknown end marker was not DB_ERROR");
+
+    /* A separate valid connection must not inherit a prior malformed peer's
+     * partial parser state. */
+    static const stream_peer_opts_t valid_after_bad = {
+        .greeting = "<<READY>>\n", .response = "fresh\n<<END ok>>\n",
+        .requests = 1};
+    CHECK(socket_stream_case(&valid_after_bad, DB_OK, "fresh") == 0,
+          "a later connection inherited malformed stream state");
+    alarm(0);
+    return 0;
+}
+
+/* A nonblocking client may need several writes while the peer drains one byte
+ * at a time.  The returned status proves db_wire_write() retained progress
+ * across the short writes and EAGAIN waits. */
+static pid_t fork_short_write_peer(int lfd, size_t request_len)
+{
+    pid_t pid = fork();
+    if (pid != 0)
+        return pid;
+
+    int c = accept(lfd, NULL, NULL);
+    if (c < 0 || write_all_fd(c, "<<READY>>\n", 10) < 0)
+        _exit(1);
+    for (size_t received = 0; received < request_len; received++)
+    {
+        char byte;
+        for (;;)
+        {
+            ssize_t n = read(c, &byte, 1);
+            if (n == 1)
+                break;
+            if (n < 0 && errno == EINTR)
+                continue;
+            _exit(1);
+        }
+    }
+    if (write_all_fd(c, "<<END ok>>\n", 11) < 0)
+        _exit(1);
+    close(c);
+    _exit(0);
+}
+
+static int test_socket_stream_short_writes(void)
+{
+    const size_t sql_len = 128 * 1024;
+    char *sql = malloc(sql_len + 1);
+    CHECK(sql != NULL, "cannot allocate a large SQL statement");
+    memset(sql, 'x', sql_len);
+    sql[sql_len - 1] = ';';
+    sql[sql_len] = '\0';
+
+    int lfd = listen_unix(TEST_SOCK);
+    CHECK(lfd >= 0, "cannot listen for short-write peer");
+    pid_t peer = fork_short_write_peer(lfd, sql_len + 1);
+    CHECK(peer > 0, "cannot fork short-write peer");
+    db_socket_opts_t opts;
+    test_socket_opts(&opts);
+    opts.timeout_ms = 5000;
+    alarm(WATCHDOG_SECS);
+    db_socket_t *c = db_socket_open(&opts);
+    CHECK(c != NULL, "cannot open short-write connection");
+    db_status_t st = db_socket_exec(c, sql, NULL, 0);
+    db_socket_close(c);
+    alarm(0);
+    stop_peer(peer, lfd);
+    free(sql);
+
+    CHECK(st == DB_OK, "short writes did not complete the SQL request");
+    return 0;
+}
+
+/* Response collection is bounded by the caller buffer.  An oversized body is
+ * still consumed through its marker, so the connection remains framed. */
+static int test_socket_stream_oversized_body_is_bounded(void)
+{
+    enum
+    {
+        BODY_BYTES = 4096
+    };
+    char *response = malloc(BODY_BYTES + sizeof("\n<<END ok>>\n"));
+    CHECK(response != NULL, "cannot allocate oversized response");
+    memset(response, 'z', BODY_BYTES);
+    snprintf(response + BODY_BYTES, sizeof("\n<<END ok>>\n"),
+             "\n<<END ok>>\n");
+
+    stream_peer_opts_t script = {
+        .greeting = "<<READY>>\n", .response = response, .requests = 1};
+    db_socket_opts_t opts;
+    int lfd = listen_unix(TEST_SOCK);
+    CHECK(lfd >= 0, "cannot listen for oversized-response peer");
+    pid_t peer = fork_stream_peer(lfd, &script);
+    CHECK(peer > 0, "cannot fork oversized-response peer");
+    test_socket_opts(&opts);
+    db_socket_t *c = db_socket_open(&opts);
+    CHECK(c != NULL, "cannot open oversized-response connection");
+    char body[32];
+    db_status_t st = db_socket_exec(c, "select oversized;", body, sizeof(body));
+    db_socket_close(c);
+    stop_peer(peer, lfd);
+    free(response);
+
+    CHECK(st == DB_OK, "oversized response did not reach its marker");
+    CHECK(strlen(body) == sizeof(body) - 1,
+          "oversized response ignored the caller body bound");
+    CHECK(strspn(body, "z") == sizeof(body) - 1,
+          "oversized response corrupted the retained prefix");
+    return 0;
+}
+
 /* === D. End to end === */
 
 /* The two things a runner needs, asked separately: they are different
@@ -1090,8 +1447,972 @@ static int test_socket_transactions(void)
     return with_runner(conn_transactions);
 }
 
-int main(void)
+/* === E. PipeRunner queue ownership === */
+
+/*
+ * db_start() normally execs java.  For these queue tests, exec this test
+ * binary instead and dispatch the Java-shaped argv below.  That keeps the
+ * production spawn, worker, and pipe paths in play while giving the test a
+ * runner it can stop precisely after the first request reaches the wire.
+ */
+#define FAKE_CONTROL_FD "TETRISH_TEST_DB_CONTROL_FD"
+#define FAKE_EVENT_FD "TETRISH_TEST_DB_EVENT_FD"
+#define FAKE_WAIT_BEFORE_READ "TETRISH_TEST_DB_WAIT_BEFORE_READ"
+#define FAKE_PIPE_MODE "TETRISH_TEST_DB_PIPE_MODE"
+
+#define FAKE_EXIT_BEFORE_READY "exit-before-ready"
+#define FAKE_EXIT_ON_REQUEST "exit-on-request"
+#define FAKE_STALL_BEFORE_READY "stall-before-ready"
+#define FAKE_STALL_ON_REQUEST "stall-on-request"
+#define FAKE_STALL_ON_EOF "stall-on-eof"
+
+static volatile sig_atomic_t fake_socket_stop;
+static volatile sig_atomic_t fake_socket_fd = -1;
+
+static void fake_socket_stop_handler(int signal_number)
 {
+    (void)signal_number;
+    fake_socket_stop = 1;
+    if (fake_socket_fd >= 0)
+        close((int)fake_socket_fd);
+}
+
+/* db_runner_spawn() invokes the configured java executable with SocketRunner
+ * argv.  This self-exec stand-in leaves inherited descriptors alone, including
+ * .runner.lock, so the test observes the same one-owner lifecycle as a JVM. */
+static int fake_socket_runner_main(int argc, char *argv[])
+{
+    if (argc < 7)
+        return 2;
+
+    const char *socket_path = argv[5];
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", socket_path);
+    (void)unlink(socket_path); /* stale socket recovery after an unclean exit */
+
+    int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (lfd < 0 || bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        listen(lfd, 8) < 0)
+        return 3;
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = fake_socket_stop_handler;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGTERM, &action, NULL) < 0)
+        return 4;
+    action.sa_handler = SIG_IGN;
+    if (sigaction(SIGPIPE, &action, NULL) < 0)
+        return 5;
+    fake_socket_stop = 0;
+    fake_socket_fd = lfd;
+
+    while (!fake_socket_stop)
+    {
+        int client = accept(lfd, NULL, NULL);
+        if (client < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (write_all_fd(client, "<<READY>>\n", 10) == 0)
+        {
+            char sql[256];
+            ssize_t n;
+            do
+                n = read(client, sql, sizeof(sql));
+            while (n < 0 && errno == EINTR);
+            if (n > 0)
+                (void)write_all_fd(client, "<<END ok>>\n", 11);
+        }
+        close(client);
+    }
+
+    fake_socket_fd = -1;
+    close(lfd);
+    (void)unlink(socket_path);
+    return 0;
+}
+
+static int fd_from_env(const char *name)
+{
+    const char *value = getenv(name);
+    if (value == NULL || *value == '\0')
+        return -1;
+    return atoi(value);
+}
+
+static int fake_runner_main(int argc, char *argv[])
+{
+    if (argc == 2 && strcmp(argv[1], "-version") == 0)
+        return 0;
+    if (argc > 3 && strcmp(argv[1], "-cp") == 0 &&
+        strcmp(argv[3], "simpledb.SocketRunner") == 0)
+        return fake_socket_runner_main(argc, argv);
+    if (argc < 2 || strcmp(argv[1], "-cp") != 0)
+        return 2;
+
+    int control_fd = fd_from_env(FAKE_CONTROL_FD);
+    int event_fd = fd_from_env(FAKE_EVENT_FD);
+    int wait_before_read = getenv(FAKE_WAIT_BEFORE_READ) != NULL;
+    const char *mode = getenv(FAKE_PIPE_MODE);
+    int held = 0;
+    char *sql = NULL;
+    size_t sql_cap = 0;
+
+    if (mode != NULL && strcmp(mode, FAKE_EXIT_BEFORE_READY) == 0)
+        return 3;
+    if (mode != NULL && strcmp(mode, FAKE_STALL_BEFORE_READY) == 0)
+        for (;;)
+            pause();
+
+    if (fputs("<<READY>>\n", stdout) == EOF || fflush(stdout) != 0)
+        return 1;
+
+    if (wait_before_read && control_fd >= 0)
+    {
+        char release;
+        while (read(control_fd, &release, 1) < 0 && errno == EINTR)
+            ;
+        held = 1;
+    }
+
+    while (getline(&sql, &sql_cap, stdin) >= 0)
+    {
+        sql[strcspn(sql, "\n")] = '\0';
+        size_t sql_len = strlen(sql);
+        int event_result = 0;
+        if (event_fd >= 0)
+            event_result = strncmp(sql, "copy:", 5) == 0
+                               ? dprintf(event_fd, "C %zu %c\n", sql_len,
+                                         sql_len > 0 ? sql[sql_len - 1] : '?')
+                               : dprintf(event_fd, "S %s\n", sql);
+        if (event_result < 0)
+        {
+            free(sql);
+            return 1;
+        }
+
+        if (mode != NULL && strcmp(mode, FAKE_EXIT_ON_REQUEST) == 0)
+        {
+            free(sql);
+            return 3;
+        }
+        if (mode != NULL && strcmp(mode, FAKE_STALL_ON_REQUEST) == 0)
+            for (;;)
+                pause();
+
+        if (!held && control_fd >= 0)
+        {
+            char release;
+            held = 1;
+            while (read(control_fd, &release, 1) < 0 && errno == EINTR)
+                ;
+        }
+
+        if (fputs("<<END ok>>\n", stdout) == EOF || fflush(stdout) != 0)
+        {
+            free(sql);
+            return 1;
+        }
+    }
+
+    free(sql);
+    if (mode != NULL && strcmp(mode, FAKE_STALL_ON_EOF) == 0)
+        for (;;)
+            pause();
+    return event_fd < 0 || dprintf(event_fd, "E\n") >= 0 ? 0 : 1;
+}
+
+static int make_inheritable(int fd)
+{
+    int flags = fcntl(fd, F_GETFD);
+    if (flags < 0)
+        return -1;
+    return fcntl(fd, F_SETFD, flags & ~FD_CLOEXEC);
+}
+
+static int set_fd_env(const char *name, int fd)
+{
+    char value[32];
+    snprintf(value, sizeof(value), "%d", fd);
+    return setenv(name, value, 1);
+}
+
+static int read_event(FILE *events, char *event, size_t cap)
+{
+    return fgets(event, cap, events) != NULL ? 0 : -1;
+}
+
+static void fake_opts(db_opts_t *opts, int control_fd, int event_fd,
+                      size_t queue_cap)
+{
+    memset(opts, 0, sizeof(*opts));
+    snprintf(opts->dir, sizeof(opts->dir), "%s", TEST_DIR);
+    /* db_jvm_check() only requires a readable jar.  This executable is one. */
+    snprintf(opts->jar, sizeof(opts->jar), "%s", test_program);
+    snprintf(opts->java, sizeof(opts->java), "%s", test_program);
+    opts->queue_cap = queue_cap;
+    (void)make_inheritable(control_fd);
+    (void)make_inheritable(event_fd);
+    (void)set_fd_env(FAKE_CONTROL_FD, control_fd);
+    (void)set_fd_env(FAKE_EVENT_FD, event_fd);
+}
+
+static void fake_socket_opts(db_runner_opts_t *opts)
+{
+    memset(opts, 0, sizeof(*opts));
+    snprintf(opts->dir, sizeof(opts->dir), "%s", TEST_DIR);
+    snprintf(opts->jar, sizeof(opts->jar), "%s", test_program);
+    snprintf(opts->java, sizeof(opts->java), "%s", test_program);
+    snprintf(opts->ipc, sizeof(opts->ipc), "%s", TEST_SOCK);
+    opts->sessions = 1;
+    opts->recover = 0;
+}
+
+static void stop_fake_socket_runner(pid_t pid)
+{
+    if (pid <= 0)
+        return;
+    (void)kill(pid, SIGTERM);
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+        ;
+}
+
+/* Two launchers released together may race for the directory, but exactly one
+ * flock acquisition can win.  Keep the winner open until the parent has
+ * observed the loser and independently verified that no third owner fits. */
+static int test_shared_runner_lock_race_has_one_owner(void)
+{
+    int start[2] = {-1, -1}, result[2] = {-1, -1}, release[2] = {-1, -1};
+    pid_t children[2];
+    char lock_path[PATH_MAX];
+
+    reset_dir();
+    CHECK(pipe(start) == 0 && pipe(result) == 0 && pipe(release) == 0,
+          "cannot create shared-runner lock-race pipes");
+    for (int i = 0; i < 2; i++)
+    {
+        children[i] = fork();
+        CHECK(children[i] >= 0, "cannot fork shared-runner starter");
+        if (children[i] == 0)
+        {
+            close(start[1]);
+            close(result[0]);
+            close(release[1]);
+            char gate;
+            if (read(start[0], &gate, 1) != 1)
+                _exit(1);
+            int fd = db_runner_lock(TEST_DIR, lock_path, sizeof(lock_path));
+            char won = fd >= 0 ? '1' : '0';
+            if (write(result[1], &won, 1) != 1)
+                _exit(1);
+            if (fd >= 0)
+            {
+                if (read(release[0], &gate, 1) != 1)
+                    _exit(1);
+                close(fd);
+            }
+            _exit(0);
+        }
+    }
+    close(start[0]);
+    close(result[1]);
+    close(release[0]);
+    CHECK(write(start[1], "ss", 2) == 2,
+          "cannot release shared-runner starters");
+    close(start[1]);
+
+    int winners = 0;
+    for (int i = 0; i < 2; i++)
+    {
+        char won;
+        CHECK(read(result[0], &won, 1) == 1,
+              "starter did not report lock acquisition");
+        winners += won == '1';
+    }
+    close(result[0]);
+    CHECK(winners == 1, "simultaneous starters did not yield one owner");
+    CHECK(db_runner_lock(TEST_DIR, lock_path, sizeof(lock_path)) < 0,
+          "a third starter acquired the winning directory lock");
+
+    CHECK(write(release[1], "rr", 2) == 2,
+          "cannot release shared-runner lock winner");
+    close(release[1]);
+    for (int i = 0; i < 2; i++)
+        while (waitpid(children[i], NULL, 0) < 0 && errno == EINTR)
+            ;
+    reset_dir();
+    return 0;
+}
+
+/* Lock acquisition happens before spawn, and the child inherits the unlocked
+ * descriptor deliberately.  This covers both orderly and SIGKILL restart:
+ * only one child owns the directory at a time, and a new owner clears a stale
+ * Unix socket before binding its reachable replacement. */
+static int test_shared_runner_ownership_and_restart(void)
+{
+    db_runner_opts_t opts;
+    char lock_path[PATH_MAX];
+    int lock_fd = -1;
+    pid_t pid = -1;
+
+    reset_dir();
+    CHECK(db_ensure_table(TEST_DIR, "log", TEST_SCHEMA) == 0,
+          "cannot create shared-runner catalog");
+    fake_socket_opts(&opts);
+    lock_fd = db_runner_lock(TEST_DIR, lock_path, sizeof(lock_path));
+    CHECK(lock_fd >= 0, "first shared-runner starter did not acquire lock");
+    pid = db_runner_spawn(&opts, -1);
+    CHECK(pid > 0, "cannot spawn shared runner");
+    alarm(WATCHDOG_SECS);
+    CHECK(db_runner_wait(TEST_SOCK, pid, 1000) == 0,
+          "shared runner did not become reachable");
+    close(lock_fd);
+    lock_fd = -1;
+
+    CHECK(db_runner_lock(TEST_DIR, lock_path, sizeof(lock_path)) < 0,
+          "second simultaneous starter acquired the live directory lock");
+    db_socket_opts_t client;
+    test_socket_opts(&client);
+    client.timeout_ms = 1000;
+    db_socket_t *connection = db_socket_open(&client);
+    CHECK(connection != NULL, "live owner did not serve a connection");
+    CHECK(db_socket_exec(connection, "select owner;", NULL, 0) == DB_OK,
+          "live owner did not complete a request");
+    db_socket_close(connection);
+
+    stop_fake_socket_runner(pid);
+    pid = -1;
+    CHECK(access(TEST_SOCK, F_OK) != 0,
+          "clean shared-runner shutdown left a socket behind");
+
+    lock_fd = db_runner_lock(TEST_DIR, lock_path, sizeof(lock_path));
+    CHECK(lock_fd >= 0, "clean restart did not reacquire directory lock");
+    pid = db_runner_spawn(&opts, -1);
+    CHECK(pid > 0, "cannot spawn clean shared-runner restart");
+    CHECK(db_runner_wait(TEST_SOCK, pid, 1000) == 0,
+          "clean shared-runner restart was not reachable");
+    close(lock_fd);
+    lock_fd = -1;
+
+    CHECK(kill(pid, SIGKILL) == 0, "cannot SIGKILL shared runner");
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+        ;
+    pid = -1;
+    CHECK(access(TEST_SOCK, F_OK) == 0,
+          "SIGKILL did not leave the expected stale socket");
+
+    lock_fd = db_runner_lock(TEST_DIR, lock_path, sizeof(lock_path));
+    CHECK(lock_fd >= 0, "unclean restart did not reacquire directory lock");
+    pid = db_runner_spawn(&opts, -1);
+    CHECK(pid > 0, "cannot spawn stale-socket recovery runner");
+    CHECK(db_runner_wait(TEST_SOCK, pid, 1000) == 0,
+          "stale-socket recovery runner was not reachable");
+    close(lock_fd);
+    lock_fd = -1;
+    connection = db_socket_open(&client);
+    CHECK(connection != NULL, "recovered runner did not serve a connection");
+    CHECK(db_socket_exec(connection, "select recovered;", NULL, 0) == DB_OK,
+          "recovered runner did not complete a request");
+    db_socket_close(connection);
+    stop_fake_socket_runner(pid);
+    alarm(0);
+
+    reset_dir();
+    return 0;
+}
+
+/* db_start() must fail before starting a worker when the configured child
+ * cannot report ready or dies while answering its synchronous probe.  The
+ * fake executable still takes the real fork, exec, pipe, and reap path. */
+static int test_piperunner_startup_and_probe_failures(void)
+{
+    db_opts_t opts;
+
+    reset_dir();
+    CHECK(mkdir(TEST_DIR, 0755) == 0 || errno == EEXIST,
+          "cannot create fake runner directory");
+    fake_opts(&opts, -1, -1, 1);
+    CHECK(setenv(FAKE_PIPE_MODE, FAKE_EXIT_BEFORE_READY, 1) == 0,
+          "cannot configure readiness failure");
+    alarm(WATCHDOG_SECS);
+    CHECK(db_start(&opts, NULL, NULL, 0) == NULL,
+          "returned a database after readiness failure");
+
+    CHECK(setenv(FAKE_PIPE_MODE, FAKE_EXIT_ON_REQUEST, 1) == 0,
+          "cannot configure probe failure");
+    char body[64];
+    CHECK(db_start(&opts, "select probe;", body, sizeof(body)) == NULL,
+          "returned a database after probe failure");
+    alarm(0);
+
+    opts.jar[0] = '\0';
+    CHECK(db_start(&opts, NULL, NULL, 0) == NULL,
+          "accepted a missing PipeRunner jar");
+    fake_opts(&opts, -1, -1, 1);
+    snprintf(opts.java, sizeof(opts.java), "%s", "definitely-not-a-java");
+    CHECK(db_start(&opts, NULL, NULL, 0) == NULL,
+          "accepted an invalid PipeRunner Java executable");
+
+    unsetenv(FAKE_PIPE_MODE);
+    unsetenv(FAKE_CONTROL_FD);
+    unsetenv(FAKE_EVENT_FD);
+    reset_dir();
+    return 0;
+}
+
+/* A child that repeatedly dies while serving one accepted request eventually
+ * becomes terminal.  db_stop() must reap every failed child, then account for
+ * the requests that were still pending when the worker gave up. */
+static int test_piperunner_terminal_child_drains_pending_work(void)
+{
+    db_opts_t opts;
+    unsigned long dropped = 0, errors = 0;
+
+    reset_dir();
+    CHECK(mkdir(TEST_DIR, 0755) == 0 || errno == EEXIST,
+          "cannot create fake runner directory");
+    fake_opts(&opts, -1, -1, 4);
+    CHECK(setenv(FAKE_PIPE_MODE, FAKE_EXIT_ON_REQUEST, 1) == 0,
+          "cannot configure execution failure");
+    db_t *db = db_start(&opts, NULL, NULL, 0);
+    CHECK(db != NULL, "cannot start execution-failure PipeRunner");
+
+    alarm(WATCHDOG_SECS);
+    CHECK(db_submit(db, "select terminal;") == 0,
+          "initial terminal request was rejected");
+    CHECK(db_submit(db, "select pending-one;") == 0,
+          "first pending request was rejected");
+    CHECK(db_submit(db, "select pending-two;") == 0,
+          "second pending request was rejected");
+    db_stop(db, &dropped, &errors);
+    alarm(0);
+
+    int all_accepted_accounted = dropped == 3;
+    int errors_classified = errors == 0;
+    unsetenv(FAKE_PIPE_MODE);
+    unsetenv(FAKE_CONTROL_FD);
+    unsetenv(FAKE_EVENT_FD);
+    reset_dir();
+
+    CHECK(all_accepted_accounted,
+          "terminal child did not account for every accepted request");
+    CHECK(errors_classified, "child death was misclassified as a SQL error");
+    return 0;
+}
+
+typedef enum
+{
+    PIPE_STALL_READINESS,
+    PIPE_STALL_PROBE,
+    PIPE_STALL_EXECUTION,
+    PIPE_STALL_SHUTDOWN
+} pipe_stall_phase_t;
+
+/* The public PipeRunner API exposes no per-phase deadline.  Run each stalled
+ * phase in a separate process group and enforce the contract from outside so
+ * a regression cannot strand the integration suite or leave its fake child
+ * behind. */
+#define PIPE_STALL_DEADLINE_MS 1000
+
+static long long test_now_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
+        return -1;
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void run_pipe_stall_phase(pipe_stall_phase_t phase)
+{
+    db_opts_t opts;
+    fake_opts(&opts, -1, -1, 1);
+
+    switch (phase)
+    {
+    case PIPE_STALL_READINESS:
+        (void)setenv(FAKE_PIPE_MODE, FAKE_STALL_BEFORE_READY, 1);
+        (void)db_start(&opts, NULL, NULL, 0);
+        break;
+    case PIPE_STALL_PROBE:
+        (void)setenv(FAKE_PIPE_MODE, FAKE_STALL_ON_REQUEST, 1);
+        (void)db_start(&opts, "select stalled probe;", NULL, 0);
+        break;
+    case PIPE_STALL_EXECUTION:
+        (void)setenv(FAKE_PIPE_MODE, FAKE_STALL_ON_REQUEST, 1);
+        {
+            db_t *db = db_start(&opts, NULL, NULL, 0);
+            if (db != NULL)
+            {
+                (void)db_submit(db, "select stalled execution;");
+                db_stop(db, NULL, NULL);
+            }
+        }
+        break;
+    case PIPE_STALL_SHUTDOWN:
+        (void)setenv(FAKE_PIPE_MODE, FAKE_STALL_ON_EOF, 1);
+        {
+            db_t *db = db_start(&opts, NULL, NULL, 0);
+            if (db != NULL)
+                db_stop(db, NULL, NULL);
+        }
+        break;
+    }
+}
+
+/* Returns 0 only if the API returns before the monotonic deadline.  On a
+ * timeout, kill the whole harness group: the stalled fake is a grandchild of
+ * the harness and must not escape into later cases. */
+static int pipe_stall_returns_within_deadline(pipe_stall_phase_t phase)
+{
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0)
+    {
+        (void)setpgid(0, 0);
+        run_pipe_stall_phase(phase);
+        _exit(0);
+    }
+    (void)setpgid(pid, pid);
+
+    long long deadline = test_now_ms() + PIPE_STALL_DEADLINE_MS;
+    int status = 0;
+    for (;;)
+    {
+        pid_t waited = waitpid(pid, &status, WNOHANG);
+        if (waited == pid)
+            return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+        if (waited < 0)
+            return -1;
+        if (test_now_ms() >= deadline)
+            break;
+        struct timespec pause_for = {.tv_sec = 0, .tv_nsec = 1000000};
+        while (nanosleep(&pause_for, &pause_for) < 0 && errno == EINTR)
+            ;
+    }
+
+    (void)kill(-pid, SIGKILL);
+    (void)kill(pid, SIGKILL);
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+        ;
+    return -1;
+}
+
+static int test_piperunner_stalled_readiness_is_bounded(void)
+{
+    CHECK(pipe_stall_returns_within_deadline(PIPE_STALL_READINESS) == 0,
+          "stalled PipeRunner readiness escaped its deadline");
+    return 0;
+}
+
+static int test_piperunner_stalled_probe_is_bounded(void)
+{
+    CHECK(pipe_stall_returns_within_deadline(PIPE_STALL_PROBE) == 0,
+          "stalled PipeRunner probe escaped its deadline");
+    return 0;
+}
+
+static int test_piperunner_stalled_execution_is_bounded(void)
+{
+    CHECK(pipe_stall_returns_within_deadline(PIPE_STALL_EXECUTION) == 0,
+          "stalled PipeRunner execution escaped its deadline");
+    return 0;
+}
+
+static int test_piperunner_stalled_shutdown_is_bounded(void)
+{
+    CHECK(pipe_stall_returns_within_deadline(PIPE_STALL_SHUTDOWN) == 0,
+          "stalled PipeRunner shutdown escaped its deadline");
+    return 0;
+}
+
+typedef struct
+{
+    db_t *db;
+    const char *sql;
+    int start_fd;
+    int result;
+} submit_task_t;
+
+static void *submit_after_start(void *arg)
+{
+    submit_task_t *task = arg;
+    char start;
+    while (read(task->start_fd, &start, 1) < 0 && errno == EINTR)
+        ;
+    task->result = db_submit(task->db, task->sql);
+    return NULL;
+}
+
+typedef struct
+{
+    db_t *db;
+    int entered_fd;
+    unsigned long dropped;
+    unsigned long errors;
+} stop_task_t;
+
+static void *stop_after_signal(void *arg)
+{
+    stop_task_t *task = arg;
+    char entered = 's';
+    (void)!write(task->entered_fd, &entered, 1);
+    db_stop(task->db, &task->dropped, &task->errors);
+    return NULL;
+}
+
+static int event_is_one_of(const char *event, const char *const sql[], int n)
+{
+    for (int i = 0; i < n; i++)
+    {
+        char expected[256];
+        snprintf(expected, sizeof(expected), "S %s\n", sql[i]);
+        if (strcmp(event, expected) == 0)
+            return i;
+    }
+    return -1;
+}
+
+/*
+ * A blocked child fixes the worker on its first request.  Concurrent callers
+ * must then fill exactly the configured queue, each accepted string must be
+ * the copied value, and EOF must reach the child only after those accepted
+ * statements have crossed the one worker-owned pipe.
+ */
+static int test_piperunner_queue_admission_and_serialization(void)
+{
+    enum
+    {
+        SUBMITTERS = 8,
+        QUEUE_CAP = 2
+    };
+    int control[2] = {-1, -1}, event_pipe[2] = {-1, -1}, start[2] = {-1, -1};
+    pthread_t submitters[SUBMITTERS], stopper;
+    submit_task_t tasks[SUBMITTERS];
+    const char *sql[SUBMITTERS] = {
+        "queued-0", "queued-1", "queued-2", "queued-3",
+        "queued-4", "queued-5", "queued-6", "queued-7"};
+    db_opts_t opts;
+    db_t *db = NULL;
+    FILE *events = NULL;
+    stop_task_t stop = {0};
+    int result = -1;
+
+    reset_dir();
+    CHECK(mkdir(TEST_DIR, 0755) == 0 || errno == EEXIST,
+          "cannot create fake runner directory");
+    CHECK(pipe(control) == 0 && pipe(event_pipe) == 0 && pipe(start) == 0,
+          "cannot create fake runner pipes");
+    fake_opts(&opts, control[0], event_pipe[1], QUEUE_CAP);
+    db = db_start(&opts, NULL, NULL, 0);
+    CHECK(db != NULL, "cannot start controllable PipeRunner");
+    close(control[0]);
+    control[0] = -1;
+    close(event_pipe[1]);
+    event_pipe[1] = -1;
+    events = fdopen(event_pipe[0], "r");
+    CHECK(events != NULL, "cannot read fake runner events");
+    event_pipe[0] = -1;
+
+    char caller_owned[] = "first-original";
+    CHECK(db_submit(db, caller_owned) == 0, "first statement was rejected");
+    snprintf(caller_owned, sizeof(caller_owned), "%s", "first-mutated");
+
+    char event[256];
+    alarm(WATCHDOG_SECS);
+    CHECK(read_event(events, event, sizeof(event)) == 0,
+          "blocked runner never observed the first statement");
+    CHECK(strcmp(event, "S first-original\n") == 0,
+          "submission did not copy caller-owned SQL");
+
+    for (int i = 0; i < SUBMITTERS; i++)
+    {
+        tasks[i] = (submit_task_t){.db = db, .sql = sql[i], .start_fd = start[0],
+                                   .result = -2};
+        CHECK(pthread_create(&submitters[i], NULL, submit_after_start,
+                             &tasks[i]) == 0,
+              "cannot start concurrent submitter");
+    }
+    for (int i = 0; i < SUBMITTERS; i++)
+        CHECK(write(start[1], "q", 1) == 1, "cannot release submitter");
+    for (int i = 0; i < SUBMITTERS; i++)
+        CHECK(pthread_join(submitters[i], NULL) == 0, "cannot join submitter");
+    close(start[0]);
+    close(start[1]);
+    start[0] = start[1] = -1;
+
+    int accepted = 0;
+    for (int i = 0; i < SUBMITTERS; i++)
+        accepted += tasks[i].result == 0;
+    CHECK(accepted == QUEUE_CAP, "queue capacity was not enforced");
+    CHECK(get_db_dropped(db) == SUBMITTERS - QUEUE_CAP,
+          "rejected submissions were not counted as dropped");
+
+    int entered[2];
+    CHECK(pipe(entered) == 0, "cannot create stop signal pipe");
+    stop = (stop_task_t){.db = db, .entered_fd = entered[1]};
+    CHECK(pthread_create(&stopper, NULL, stop_after_signal, &stop) == 0,
+          "cannot start stopper");
+    char started;
+    CHECK(read(entered[0], &started, 1) == 1, "stopper did not enter db_stop");
+    close(entered[0]);
+    close(entered[1]);
+
+    CHECK(write(control[1], "r", 1) == 1, "cannot release fake runner");
+    close(control[1]);
+    control[1] = -1;
+    CHECK(pthread_join(stopper, NULL) == 0, "cannot join stopper");
+    alarm(0);
+    db = NULL;
+
+    int seen[SUBMITTERS] = {0};
+    int completed = 0;
+    int saw_eof = 0;
+    while (read_event(events, event, sizeof(event)) == 0)
+    {
+        if (strcmp(event, "E\n") == 0)
+        {
+            saw_eof = 1;
+            break;
+        }
+        int index = event_is_one_of(event, sql, SUBMITTERS);
+        CHECK(index >= 0, "wire carried an unexpected or interleaved statement");
+        CHECK(!seen[index], "one accepted statement crossed the wire twice");
+        seen[index] = 1;
+        completed++;
+    }
+    fclose(events);
+    events = NULL;
+
+    CHECK(saw_eof, "PipeRunner child did not receive EOF during shutdown");
+    CHECK(completed == accepted, "accepted statements did not drain before EOF");
+    CHECK(stop.errors == 0, "fake runner reported an unexpected error");
+    CHECK(stop.dropped == (unsigned long)(SUBMITTERS - accepted),
+          "final dropped accounting does not reconcile");
+    result = 0;
+
+    unsetenv(FAKE_CONTROL_FD);
+    unsetenv(FAKE_EVENT_FD);
+    reset_dir();
+    return result;
+}
+
+/*
+ * Keep the child from reading until the submitted pages are inaccessible to
+ * the caller.  A queue that stores the caller pointer reaches the blocked pipe
+ * with protected memory; a queue that copied before returning succeeds and
+ * the runner reports the original final byte.
+ */
+static int test_piperunner_submission_owns_sql_memory(void)
+{
+    const size_t sql_bytes = 128 * 1024;
+    int control[2] = {-1, -1}, event_pipe[2] = {-1, -1};
+    db_opts_t opts;
+    db_t *db = NULL;
+    FILE *events = NULL;
+    unsigned long dropped = 0, errors = 0;
+    long page_size = sysconf(_SC_PAGESIZE);
+    size_t allocation;
+
+    CHECK(page_size > 0, "cannot determine memory page size");
+    allocation = (sql_bytes + 1 + (size_t)page_size - 1) /
+                 (size_t)page_size * (size_t)page_size;
+    char *sql = mmap(NULL, allocation, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANON, -1, 0);
+    CHECK(sql != MAP_FAILED, "cannot allocate caller-owned SQL pages");
+    memset(sql, 'a', sql_bytes);
+    memcpy(sql, "copy:", 5);
+    sql[sql_bytes - 1] = 'q';
+    sql[sql_bytes] = '\0';
+
+    reset_dir();
+    CHECK(mkdir(TEST_DIR, 0755) == 0 || errno == EEXIST,
+          "cannot create fake runner directory");
+    CHECK(pipe(control) == 0 && pipe(event_pipe) == 0,
+          "cannot create ownership-test pipes");
+    CHECK(setenv(FAKE_WAIT_BEFORE_READ, "1", 1) == 0,
+          "cannot configure fake runner");
+    fake_opts(&opts, control[0], event_pipe[1], 1);
+    db = db_start(&opts, NULL, NULL, 0);
+    CHECK(db != NULL, "cannot start controllable PipeRunner");
+    close(control[0]);
+    control[0] = -1;
+    close(event_pipe[1]);
+    event_pipe[1] = -1;
+    events = fdopen(event_pipe[0], "r");
+    CHECK(events != NULL, "cannot read fake runner events");
+    event_pipe[0] = -1;
+
+    alarm(WATCHDOG_SECS);
+    CHECK(db_submit(db, sql) == 0, "large statement was rejected");
+    CHECK(mprotect(sql, allocation, PROT_NONE) == 0,
+          "cannot protect caller SQL pages");
+    CHECK(write(control[1], "r", 1) == 1, "cannot release fake runner");
+    close(control[1]);
+    control[1] = -1;
+
+    char event[64], expected[64];
+    snprintf(expected, sizeof(expected), "C %zu q\n", sql_bytes);
+    CHECK(read_event(events, event, sizeof(event)) == 0,
+          "runner did not receive copied SQL");
+    CHECK(strcmp(event, expected) == 0,
+          "submission retained caller-owned SQL memory");
+    CHECK(mprotect(sql, allocation, PROT_READ | PROT_WRITE) == 0,
+          "cannot restore caller SQL pages");
+    db_stop(db, &dropped, &errors);
+    db = NULL;
+    alarm(0);
+
+    CHECK(read_event(events, event, sizeof(event)) == 0 &&
+              strcmp(event, "E\n") == 0,
+          "copied-SQL runner did not receive shutdown EOF");
+    fclose(events);
+    CHECK(dropped == 0 && errors == 0,
+          "copied SQL unexpectedly dropped or failed");
+
+    CHECK(munmap(sql, allocation) == 0, "cannot release caller SQL pages");
+    unsetenv(FAKE_WAIT_BEFORE_READ);
+    unsetenv(FAKE_CONTROL_FD);
+    unsetenv(FAKE_EVENT_FD);
+    reset_dir();
+    return 0;
+}
+
+/*
+ * This is the shutdown race in the public API: submissions begin only after a
+ * second thread has entered db_stop(), while the first request holds the child
+ * open.  A submission may win the admission race or lose it, but no outcome
+ * may disappear: winners reach the serialized wire before EOF and losers are
+ * reported in the final dropped count.
+ */
+static int test_piperunner_stop_race_reconciles_outcomes(void)
+{
+    enum
+    {
+        SUBMITTERS = 8,
+        QUEUE_CAP = 16
+    };
+    int control[2] = {-1, -1}, event_pipe[2] = {-1, -1}, start[2] = {-1, -1};
+    int entered[2] = {-1, -1};
+    pthread_t submitters[SUBMITTERS], stopper;
+    submit_task_t tasks[SUBMITTERS];
+    const char *sql[SUBMITTERS] = {
+        "race-0", "race-1", "race-2", "race-3",
+        "race-4", "race-5", "race-6", "race-7"};
+    db_opts_t opts;
+    db_t *db = NULL;
+    FILE *events = NULL;
+    stop_task_t stop = {0};
+
+    reset_dir();
+    CHECK(mkdir(TEST_DIR, 0755) == 0 || errno == EEXIST,
+          "cannot create fake runner directory");
+    CHECK(pipe(control) == 0 && pipe(event_pipe) == 0 && pipe(start) == 0 &&
+              pipe(entered) == 0,
+          "cannot create shutdown-race pipes");
+    fake_opts(&opts, control[0], event_pipe[1], QUEUE_CAP);
+    db = db_start(&opts, NULL, NULL, 0);
+    CHECK(db != NULL, "cannot start controllable PipeRunner");
+    close(control[0]);
+    control[0] = -1;
+    close(event_pipe[1]);
+    event_pipe[1] = -1;
+    events = fdopen(event_pipe[0], "r");
+    CHECK(events != NULL, "cannot read fake runner events");
+    event_pipe[0] = -1;
+
+    alarm(WATCHDOG_SECS);
+    CHECK(db_submit(db, "race-first") == 0, "first statement was rejected");
+    char event[256];
+    CHECK(read_event(events, event, sizeof(event)) == 0 &&
+              strcmp(event, "S race-first\n") == 0,
+          "runner did not block at the first race statement");
+
+    stop = (stop_task_t){.db = db, .entered_fd = entered[1]};
+    CHECK(pthread_create(&stopper, NULL, stop_after_signal, &stop) == 0,
+          "cannot start race stopper");
+    char stopping;
+    CHECK(read(entered[0], &stopping, 1) == 1,
+          "race stopper did not enter db_stop");
+
+    for (int i = 0; i < SUBMITTERS; i++)
+    {
+        tasks[i] = (submit_task_t){.db = db, .sql = sql[i], .start_fd = start[0],
+                                   .result = -2};
+        CHECK(pthread_create(&submitters[i], NULL, submit_after_start,
+                             &tasks[i]) == 0,
+              "cannot start shutdown-race submitter");
+    }
+    for (int i = 0; i < SUBMITTERS; i++)
+        CHECK(write(start[1], "r", 1) == 1,
+              "cannot release shutdown-race submitter");
+    for (int i = 0; i < SUBMITTERS; i++)
+        CHECK(pthread_join(submitters[i], NULL) == 0,
+              "cannot join shutdown-race submitter");
+    close(start[0]);
+    close(start[1]);
+    start[0] = start[1] = -1;
+    close(entered[0]);
+    close(entered[1]);
+    entered[0] = entered[1] = -1;
+
+    int accepted = 0;
+    for (int i = 0; i < SUBMITTERS; i++)
+        accepted += tasks[i].result == 0;
+
+    CHECK(write(control[1], "r", 1) == 1, "cannot release fake runner");
+    close(control[1]);
+    control[1] = -1;
+    CHECK(pthread_join(stopper, NULL) == 0, "cannot join race stopper");
+    alarm(0);
+    db = NULL;
+
+    int seen[SUBMITTERS] = {0};
+    int completed = 0;
+    int saw_eof = 0;
+    while (read_event(events, event, sizeof(event)) == 0)
+    {
+        if (strcmp(event, "E\n") == 0)
+        {
+            saw_eof = 1;
+            break;
+        }
+        int index = event_is_one_of(event, sql, SUBMITTERS);
+        CHECK(index >= 0, "shutdown race interleaved a wire statement");
+        CHECK(!seen[index], "shutdown race duplicated an accepted statement");
+        seen[index] = 1;
+        completed++;
+    }
+    fclose(events);
+
+    CHECK(saw_eof, "shutdown did not close the child input");
+    CHECK(completed == accepted,
+          "accepted shutdown-race work did not complete before EOF");
+    CHECK(stop.errors == 0, "shutdown race produced an unexpected error");
+    CHECK(stop.dropped == (unsigned long)(SUBMITTERS - accepted),
+          "shutdown-race outcomes do not reconcile");
+
+    unsetenv(FAKE_CONTROL_FD);
+    unsetenv(FAKE_EVENT_FD);
+    reset_dir();
+    return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    if (argc > 1)
+        return fake_runner_main(argc, argv);
+    if (realpath(argv[0], test_program) == NULL)
+    {
+        perror("test_db: cannot resolve its executable path");
+        return 1;
+    }
+
     test_output_begin("test_db");
 
     run("creates catalog entry and one-page data file", test_creates_table);
@@ -1135,6 +2456,38 @@ int main(void)
     run("reports a runner that hangs up as DB_IO", test_hangup_is_reported);
     run("refuses a statement carrying a newline",
         test_newline_statement_is_refused);
+    run("keeps SocketRunner replies stable across stream fragments",
+        test_socket_stream_fragmentation);
+    run("keeps coalesced SocketRunner replies aligned",
+        test_socket_stream_coalescing);
+    run("rejects truncated and malformed SocketRunner replies",
+        test_socket_stream_malformed_and_truncated);
+    run("completes SocketRunner requests across short writes",
+        test_socket_stream_short_writes);
+    run("bounds oversized SocketRunner response bodies",
+        test_socket_stream_oversized_body_is_bounded);
+    run("allows one shared-runner lock owner in a simultaneous start race",
+        test_shared_runner_lock_race_has_one_owner);
+    run("keeps one shared runner owner across clean and unclean restarts",
+        test_shared_runner_ownership_and_restart);
+    run("fails PipeRunner readiness, probe, and invalid configuration cleanly",
+        test_piperunner_startup_and_probe_failures);
+    run("reaps terminal PipeRunner failures and drops pending work",
+        test_piperunner_terminal_child_drains_pending_work);
+    run("bounds a stalled PipeRunner readiness phase",
+        test_piperunner_stalled_readiness_is_bounded);
+    run("bounds a stalled PipeRunner probe phase",
+        test_piperunner_stalled_probe_is_bounded);
+    run("bounds a stalled PipeRunner execution phase",
+        test_piperunner_stalled_execution_is_bounded);
+    run("bounds a stalled PipeRunner shutdown phase",
+        test_piperunner_stalled_shutdown_is_bounded);
+    run("bounds concurrent PipeRunner submissions and drains serially",
+        test_piperunner_queue_admission_and_serialization);
+    run("copies SQL before a caller can reclaim its memory",
+        test_piperunner_submission_owns_sql_memory);
+    run("reconciles PipeRunner submissions raced with shutdown",
+        test_piperunner_stop_race_reconciles_outcomes);
 
     if (!runner_disabled() && have_jar() && have_java())
     {

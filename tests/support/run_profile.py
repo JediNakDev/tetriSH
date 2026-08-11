@@ -12,18 +12,20 @@ SUMMARY = re.compile(
     r"^Summary: (\d+) passed, (\d+) failed, (\d+) skipped, (\d+) total$"
 )
 DEPENDENCY_SUITES = {
-    "bin/test_db",
-    "bin/test_auth",
-    "bin/test_history",
-    "bin/test_race_cond",
-    "bin/test_tetrisdb",
+    "bin/tests/test_db",
+    "bin/tests/test_auth",
+    "bin/tests/test_history",
+    "bin/tests/test_race_cond",
+    "bin/tests/test_tetrisdb",
 }
 
 
-def terminate(group):
+def terminate(group, wait=True):
     try:
         os.killpg(group, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
+        return
+    if not wait:
         return
     deadline = time.monotonic() + 1.0
     while time.monotonic() < deadline:
@@ -68,7 +70,7 @@ def run_suite(spec, mode, timeout):
         terminate(process.pid)
         output, _ = process.communicate()
     finally:
-        terminate(process.pid)
+        terminate(process.pid, wait=False)
 
     sys.stdout.write(output)
     summaries = [SUMMARY.fullmatch(line) for line in output.splitlines()]

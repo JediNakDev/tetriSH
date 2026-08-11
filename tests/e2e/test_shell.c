@@ -6,7 +6,7 @@
  * or a script piping commands in would. Every case asserts the shell survives:
  * no signal, no non-zero exit, no line smuggled in behind a refused one.
  *
- * Run from the repo root: make bin/test_shell && ./bin/test_shell
+ * Run from the repo root: make bin/tests/test_shell && ./bin/tests/test_shell
  */
 #include <errno.h>
 #include <signal.h>

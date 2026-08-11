@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "test_output.h"
@@ -36,12 +37,14 @@
 
 #define RACERS 254
 #define REGISTER_ATTEMPTS 3
-#define WATCHDOG_SECS 60
+#define WORKER_TIMEOUT_MS 15000
 
 static int tests_run;
 static int tests_failed;
 static int tests_skipped;
 static pid_t runner = -1;
+static unsigned long race_seed;
+static const char *last_phase = "setup";
 
 #define CHECK(cond, msg)                                                       \
     do                                                                         \
@@ -60,9 +63,136 @@ static void run(const char *name, int (*fn)(void))
         test_output_pass(name);
     else
     {
+        test_output_failure_detailf(__FILE__, __LINE__,
+                                    "seed=%lu phase=%s", race_seed,
+                                    last_phase);
         tests_failed++;
         test_output_fail(name);
     }
+}
+
+static long monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
+
+static void nap_ms(int milliseconds)
+{
+    struct timespec pause = {.tv_sec = milliseconds / 1000,
+                             .tv_nsec =
+                                 (long)(milliseconds % 1000) * 1000000L};
+    nanosleep(&pause, NULL);
+}
+
+static int worker_order(int index)
+{
+    unsigned long mixed = race_seed + (unsigned long)index * 1103515245UL;
+    return (int)(mixed % RACERS);
+}
+
+static int release_workers(int fd)
+{
+    char release = 'R';
+    for (int i = 0; i < RACERS; i++)
+    {
+        ssize_t written;
+        do
+            written = write(fd, &release, 1);
+        while (written < 0 && errno == EINTR);
+        if (written != 1)
+        {
+            close(fd);
+            return -1;
+        }
+    }
+    return close(fd);
+}
+
+static int reap_workers(pid_t workers[], const char *kind)
+{
+    int remaining = RACERS;
+    int failed = 0;
+    long deadline = monotonic_ms() + WORKER_TIMEOUT_MS;
+    int status[RACERS];
+    memset(status, 0, sizeof status);
+
+    while (remaining > 0 && monotonic_ms() < deadline)
+    {
+        for (int i = 0; i < RACERS; i++)
+        {
+            if (workers[i] <= 0)
+                continue;
+            pid_t done = waitpid(workers[i], &status[i], WNOHANG);
+            if (done == workers[i])
+            {
+                workers[i] = -1;
+                remaining--;
+                if (!WIFEXITED(status[i]) || WEXITSTATUS(status[i]) != 0)
+                {
+                    test_output_failure_detailf(
+                        __FILE__, __LINE__,
+                        "worker=%s index=%d seed=%lu phase=%s status=%d",
+                        kind, i, race_seed, last_phase, status[i]);
+                    failed = 1;
+                }
+            }
+            else if (done < 0)
+            {
+                workers[i] = -1;
+                remaining--;
+                failed = 1;
+            }
+        }
+        if (remaining > 0)
+            nap_ms(5);
+    }
+
+    if (remaining == 0)
+        return failed ? -1 : 0;
+    for (int i = 0; i < RACERS; i++)
+        if (workers[i] > 0)
+            kill(workers[i], SIGTERM);
+    for (int i = 0; i < RACERS; i++)
+        if (workers[i] > 0)
+        {
+            if (waitpid(workers[i], NULL, WNOHANG) == 0)
+                kill(workers[i], SIGKILL);
+            while (waitpid(workers[i], NULL, 0) < 0 && errno == EINTR)
+                ;
+        }
+    test_output_failure_detailf(__FILE__, __LINE__,
+                                "worker=%s deadline_ms=%d seed=%lu phase=%s",
+                                kind, WORKER_TIMEOUT_MS, race_seed,
+                                last_phase);
+    return -1;
+}
+
+static void abort_workers(pid_t workers[], int count)
+{
+    for (int i = 0; i < count; i++)
+        if (workers[i] > 0)
+            (void)kill(workers[i], SIGTERM);
+    for (int i = 0; i < count; i++)
+    {
+        if (workers[i] <= 0)
+            continue;
+        while (waitpid(workers[i], NULL, 0) < 0 && errno == EINTR)
+            ;
+        workers[i] = -1;
+    }
+}
+
+static int load_seed(void)
+{
+    const char *text = getenv("TETRISH_RACE_SEED");
+    char *end;
+    errno = 0;
+    race_seed = text != NULL ? strtoul(text, &end, 10) : 20260811UL;
+    if (text != NULL && (errno != 0 || end == text || *end != '\0'))
+        return -1;
+    return 0;
 }
 
 static int runner_disabled(void)
@@ -186,6 +316,37 @@ static void stop_fixture(void)
     reset_fixture();
 }
 
+static int restart_fixture_runner(void)
+{
+    if (runner > 0)
+    {
+        CHECK(kill(runner, SIGTERM) == 0, "stop runner before restart");
+        long deadline = monotonic_ms() + WORKER_TIMEOUT_MS;
+        int status = 0;
+        pid_t done = 0;
+        while ((done = waitpid(runner, &status, WNOHANG)) == 0 &&
+               monotonic_ms() < deadline)
+            nap_ms(10);
+        CHECK(done == runner, "runner did not exit before restart");
+        runner = -1;
+    }
+    unlink(TEST_SOCK);
+
+    db_runner_opts_t opts;
+    memset(&opts, 0, sizeof(opts));
+    snprintf(opts.java, sizeof(opts.java), "%s", DB_DEFAULT_JAVA);
+    snprintf(opts.dir, sizeof(opts.dir), "%s", TEST_DB_DIR);
+    snprintf(opts.jar, sizeof(opts.jar), "%s", TEST_JAR);
+    snprintf(opts.ipc, sizeof(opts.ipc), "%s", TEST_SOCK);
+    opts.sessions = 8;
+    opts.recover = 0;
+    runner = db_runner_spawn(&opts, -1);
+    CHECK(runner > 0, "restart SocketRunner");
+    CHECK(db_runner_wait(TEST_SOCK, runner, 20000) == 0,
+          "restarted SocketRunner must accept connections");
+    return 0;
+}
+
 static int query(const char *sql, char *body, size_t cap)
 {
     db_socket_opts_t opts;
@@ -206,6 +367,16 @@ static void fake_session(session_t *session, int fd)
     memset(session->key, 0x5a, sizeof session->key);
     session->fd = fd;
     session->established = 1;
+}
+
+static void silence_worker_stderr(void)
+{
+    int fd = open("/dev/null", O_WRONLY);
+    if (fd >= 0)
+    {
+        dup2(fd, STDERR_FILENO);
+        close(fd);
+    }
 }
 
 static int put(session_t *client, const char *method, const char *path,
@@ -254,9 +425,10 @@ static void *run_auth(void *arg)
 static int register_worker(int ordinal, int barrier_fd)
 {
     char released;
-    if (read(barrier_fd, &released, 1) != 0)
+    if (read(barrier_fd, &released, 1) != 1)
         return 1;
     close(barrier_fd);
+    silence_worker_stderr();
     if (chdir(TEST_ROOT) != 0)
         return 1;
 
@@ -295,6 +467,92 @@ static int register_worker(int ordinal, int barrier_fd)
                    auth.result == AUTH_OK
                ? 0
                : 1;
+}
+
+static int login_worker(int ordinal, int barrier_fd, int shared)
+{
+    char released;
+    if (read(barrier_fd, &released, 1) != 1)
+        return 1;
+    close(barrier_fd);
+    silence_worker_stderr();
+    if (chdir(TEST_ROOT) != 0)
+        return 1;
+
+    int sockets[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) != 0)
+        return 1;
+    auth_thread_t auth;
+    fake_session(&auth.session, sockets[1]);
+    auth.result = AUTH_DROP;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, run_auth, &auth) != 0)
+        return 1;
+
+    int account = shared ? 0 : ordinal;
+    char expected[MAX_PLAYER_NAME];
+    char body[64];
+    snprintf(expected, sizeof(expected), "herd%03d", account);
+    snprintf(body, sizeof(body), "%s\nrace-password", expected);
+    session_t client;
+    fake_session(&client, sockets[0]);
+    int status = 500;
+    for (int attempt = 0; attempt < REGISTER_ATTEMPTS; attempt++)
+    {
+        if (put(&client, "LOGIN", "/auth/login", body) != 0)
+            break;
+        status = get_status(&client);
+        if (status != 500)
+            break;
+    }
+    close(sockets[0]);
+    (void)pthread_join(thread, NULL);
+    close(sockets[1]);
+
+    char actual[MAX_PLAYER_NAME];
+    auth_name(actual, sizeof(actual));
+    return status == 200 && auth.result == AUTH_OK &&
+                   strcmp(actual, expected) == 0
+               ? 0
+               : 1;
+}
+
+static int test_login_race(int shared)
+{
+    int barrier[2];
+    CHECK(pipe(barrier) == 0, "create login barrier");
+    pid_t workers[RACERS];
+    last_phase = shared ? "shared-account login workers"
+                        : "distinct-account login workers";
+    for (int i = 0; i < RACERS; i++)
+    {
+        workers[i] = fork();
+        if (workers[i] < 0)
+        {
+            close(barrier[0]);
+            close(barrier[1]);
+            abort_workers(workers, i);
+            CHECK(0, "fork login worker");
+        }
+        if (workers[i] == 0)
+        {
+            close(barrier[1]);
+            _exit(login_worker(worker_order(i), barrier[0], shared));
+        }
+    }
+    close(barrier[0]);
+    CHECK(release_workers(barrier[1]) == 0, "release login workers");
+    return reap_workers(workers, shared ? "shared-login" : "distinct-login");
+}
+
+static int test_distinct_login_race(void)
+{
+    return test_login_race(0);
+}
+
+static int test_shared_login_race(void)
+{
+    return test_login_race(1);
 }
 
 static int compare_ll(const void *left, const void *right)
@@ -336,34 +594,35 @@ static int test_registration_race(void)
     int barrier[2];
     CHECK(pipe(barrier) == 0, "create registration barrier");
     pid_t workers[RACERS];
+    last_phase = "registration workers";
     for (int i = 0; i < RACERS; i++)
     {
         workers[i] = fork();
-        CHECK(workers[i] >= 0, "fork registration worker");
+        if (workers[i] < 0)
+        {
+            close(barrier[0]);
+            close(barrier[1]);
+            abort_workers(workers, i);
+            CHECK(0, "fork registration worker");
+        }
         if (workers[i] == 0)
         {
             close(barrier[1]);
-            alarm(WATCHDOG_SECS);
-            _exit(register_worker(i, barrier[0]));
+            _exit(register_worker(worker_order(i), barrier[0]));
         }
     }
     close(barrier[0]);
-    close(barrier[1]);
-    for (int i = 0; i < RACERS; i++)
-    {
-        int status = 0;
-        while (waitpid(workers[i], &status, 0) < 0 && errno == EINTR)
-            ;
-        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-              "registration worker must finish the full auth gate");
-    }
+    CHECK(release_workers(barrier[1]) == 0, "release registration workers");
+    CHECK(reap_workers(workers, "registration") == 0,
+          "registration workers must finish the full auth gate");
 
     long long ids[RACERS];
     int inserted = registration_ids(ids, RACERS);
-    CHECK(inserted > 0, "at least one registration must commit");
+    CHECK(inserted == RACERS,
+          "every distinct login account must commit before login races");
     qsort(ids, (size_t)inserted, sizeof ids[0], compare_ll);
     for (int i = 0; i < inserted; i++)
-        CHECK(ids[i] == i + 1,
+        CHECK(ids[i] == ids[0] + i,
               "committed registration ids must be unique and gap-free");
     return 0;
 }
@@ -371,9 +630,10 @@ static int test_registration_race(void)
 static int history_worker(int ordinal, int barrier_fd)
 {
     char released;
-    if (read(barrier_fd, &released, 1) != 0)
+    if (read(barrier_fd, &released, 1) != 1)
         return 1;
     close(barrier_fd);
+    silence_worker_stderr();
     char name[MAX_PLAYER_NAME];
     snprintf(name, sizeof name, "history%03d", ordinal);
     history_db_insert(900000 + ordinal, name, 1000 + ordinal, ordinal,
@@ -386,27 +646,27 @@ static int test_history_race(void)
     int barrier[2];
     CHECK(pipe(barrier) == 0, "create history barrier");
     pid_t workers[RACERS];
+    last_phase = "history workers";
     for (int i = 0; i < RACERS; i++)
     {
         workers[i] = fork();
-        CHECK(workers[i] >= 0, "fork history worker");
+        if (workers[i] < 0)
+        {
+            close(barrier[0]);
+            close(barrier[1]);
+            abort_workers(workers, i);
+            CHECK(0, "fork history worker");
+        }
         if (workers[i] == 0)
         {
             close(barrier[1]);
-            alarm(WATCHDOG_SECS);
-            _exit(history_worker(i, barrier[0]));
+            _exit(history_worker(worker_order(i), barrier[0]));
         }
     }
     close(barrier[0]);
-    close(barrier[1]);
-    for (int i = 0; i < RACERS; i++)
-    {
-        int status = 0;
-        while (waitpid(workers[i], &status, 0) < 0 && errno == EINTR)
-            ;
-        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-              "history worker must return, including allowed failures");
-    }
+    CHECK(release_workers(barrier[1]) == 0, "release history workers");
+    CHECK(reap_workers(workers, "history") == 0,
+          "history workers must return, including allowed failures");
 
     char body[65536];
     CHECK(query("select id from " HISTORY_DB_TABLE " order by id asc;", body,
@@ -425,16 +685,83 @@ static int test_history_race(void)
         CHECK(len[0] < sizeof text, "history id is too wide");
         memcpy(text, field[0], len[0]);
         text[len[0]] = '\0';
-        CHECK(strtoll(text, NULL, 10) == row + 1,
+        CHECK(strtoll(text, NULL, 10) == 1 + row,
               "committed history ids must be unique and gap-free");
     }
+    return 0;
+}
+
+static int test_runner_restart_and_shutdown(void)
+{
+    last_phase = "runner restart";
+    CHECK(restart_fixture_runner() == 0, "runner restart failed");
+    char body[1024];
+    CHECK(query("select id from " TETRISAUTH_DB_TABLE ";", body,
+                sizeof(body)) == 0,
+          "restarted runner did not serve login table");
+
+    int barrier[2];
+    CHECK(pipe(barrier) == 0, "create shutdown barrier");
+    pid_t workers[RACERS];
+    last_phase = "runner shutdown history workers";
+    for (int i = 0; i < RACERS; i++)
+    {
+        workers[i] = fork();
+        if (workers[i] < 0)
+        {
+            close(barrier[0]);
+            close(barrier[1]);
+            abort_workers(workers, i);
+            CHECK(0, "fork shutdown history worker");
+        }
+        if (workers[i] == 0)
+        {
+            close(barrier[1]);
+            _exit(history_worker(worker_order(i), barrier[0]));
+        }
+    }
+    close(barrier[0]);
+    CHECK(release_workers(barrier[1]) == 0, "release shutdown workers");
+    nap_ms(10);
+    CHECK(kill(runner, SIGTERM) == 0, "stop runner during history race");
+    int status = 0;
+    long deadline = monotonic_ms() + WORKER_TIMEOUT_MS;
+    pid_t done = 0;
+    while ((done = waitpid(runner, &status, WNOHANG)) == 0 &&
+           monotonic_ms() < deadline)
+        nap_ms(10);
+    CHECK(done == runner,
+          "runner did not stop during history race");
+    runner = -1;
+    CHECK(reap_workers(workers, "shutdown-history") == 0,
+          "history workers deadlocked during runner shutdown");
+
+    sem_t *sem = sem_open(HISTORY_SEM_NAME, O_CREAT, 0600, 1);
+    CHECK(sem != SEM_FAILED, "open history semaphore after shutdown");
+    int acquired = sem_trywait(sem);
+    if (acquired == 0)
+        sem_post(sem);
+    sem_close(sem);
+    CHECK(acquired == 0, "runner shutdown leaked history semaphore ownership");
     return 0;
 }
 
 int main(void)
 {
     test_output_begin("race conditions");
-    if (runner_disabled() || access(TEST_JAR, R_OK) != 0 || !have_java())
+    if (load_seed() != 0)
+    {
+        test_output_failure_detail("TETRISH_RACE_SEED must be an unsigned integer",
+                                   __FILE__, __LINE__);
+        tests_run = 5;
+        tests_failed = 5;
+        test_output_fail("registration race");
+        test_output_fail("distinct-account login race");
+        test_output_fail("shared-account login race");
+        test_output_fail("history race");
+        test_output_fail("runner restart and shutdown race");
+    }
+    else if (runner_disabled() || access(TEST_JAR, R_OK) != 0 || !have_java())
     {
         const char *reason = runner_disabled() ? "TETRISH_NO_RUNNER is set"
                              : access(TEST_JAR, R_OK) != 0
@@ -445,32 +772,46 @@ int main(void)
             test_output_failure_detail(
                 "TETRISH_REQUIRE_RUNNER is set and the runner is unavailable",
                 __FILE__, __LINE__);
-            tests_run = 2;
-            tests_failed = 2;
+            tests_run = 5;
+            tests_failed = 5;
             test_output_fail("registration race");
+            test_output_fail("distinct-account login race");
+            test_output_fail("shared-account login race");
             test_output_fail("history race");
+            test_output_fail("runner restart and shutdown race");
         }
         else
         {
             test_output_skip("registration race", reason);
+            test_output_skip("distinct-account login race", reason);
+            test_output_skip("shared-account login race", reason);
             test_output_skip("history race", reason);
-            tests_skipped = 2;
+            test_output_skip("runner restart and shutdown race", reason);
+            tests_skipped = 5;
         }
     }
     else if (setup_fixture() != 0)
     {
-        tests_run = 2;
-        tests_failed = 2;
+        tests_run = 5;
+        tests_failed = 5;
         test_output_fail("registration race");
+        test_output_fail("distinct-account login race");
+        test_output_fail("shared-account login race");
         test_output_fail("history race");
+        test_output_fail("runner restart and shutdown race");
     }
     else
     {
-        alarm(WATCHDOG_SECS * 3);
+        printf("RACE seed=%lu workers=%d\n", race_seed, RACERS);
         run("254 registrations with three immediate attempts",
             test_registration_race);
+        run("254 distinct-account logins retain their identity",
+            test_distinct_login_race);
+        run("254 shared-account logins retain their identity",
+            test_shared_login_race);
         run("254 best-effort history inserts", test_history_race);
-        alarm(0);
+        run("runner restart and shutdown release all workers",
+            test_runner_restart_and_shutdown);
     }
     stop_fixture();
     test_output_summary(tests_run + tests_skipped, tests_failed,

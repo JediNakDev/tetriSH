@@ -25,8 +25,8 @@
  * sess_close(), which calls client_close() before closing the fds - otherwise a
  * later case can collide with a stale entry once the kernel recycles the fd.
  *
- * Build:  make gui   (or: make bin/test_room)
- * Run:    ./bin/test_room        exit code = failing cases
+ * Build:  make gui   (or: make bin/tests/test_room)
+ * Run:    ./bin/tests/test_room        exit code = failing cases
  *
  * Author: Phatsakorn Ukanchanakitti
  */

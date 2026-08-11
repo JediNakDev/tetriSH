@@ -23,7 +23,7 @@
  * Build (renderer + piece table only - no brain logic, no net, no crypto):
  *   make gui
  * Run:
- *   ./bin/test_render_fixtures     (n/space next, p prev, q quit)
+ *   ./bin/tests/test_render_fixtures     (n/space next, p prev, q quit)
  *
  * Author: Phatsakorn Ukanchanakitti
  */

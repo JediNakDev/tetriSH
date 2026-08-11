@@ -17,8 +17,8 @@
  * "no change" instead of looking like a missed keypress.
  *
  * Build:  make gui
- * Run:    ./bin/test_render_input           seed 0 (reproducible)
- *         ./bin/test_render_input 12345     pick a seed
+ * Run:    ./bin/tests/test_render_input           seed 0 (reproducible)
+ *         ./bin/tests/test_render_input 12345     pick a seed
  *
  * Keys:
  *   a / <-    move left            s / v     soft drop
