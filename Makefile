@@ -22,6 +22,7 @@ endif
 
 BIN_DIR := bin
 TEST_BIN_DIR := $(BIN_DIR)/tests
+BENCHMARK_BIN_DIR := $(BIN_DIR)/benchmark
 LIB_DIR := lib
 
 HEADERS := $(shell find include src -name '*.h' 2>/dev/null)
@@ -51,7 +52,7 @@ start: clean all
 client: dirs rc tetrish $(BIN_DIR)/tetrisu
 
 dirs:
-	@mkdir -p $(BIN_DIR) $(TEST_BIN_DIR) $(LIB_DIR) var/log var/run
+	@mkdir -p $(BIN_DIR) $(TEST_BIN_DIR) $(BENCHMARK_BIN_DIR) $(LIB_DIR) var/log var/run
 
 # Installs .tetrishrc from sample.tetrishrc, resolving PATH_TO_THIS_PROGRAM to
 # this checkout so the one line that has to be absolute is not hand-edited.
@@ -257,10 +258,60 @@ $(TEST_BIN_DIR)/test_client: tests/unit/test_client.c src/tetrisu/net.c $(LIBS) 
 $(TEST_BIN_DIR)/test_authbudget: tests/unit/test_authbudget.c src/libtetrisutil/authbudget.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
-$(TEST_BIN_DIR)/test_benchmark_support: tests/unit/test_benchmark_support.c \
+$(BENCHMARK_BIN_DIR)/test_benchmark_support: tests/unit/test_benchmark_support.c \
 	benchmarks/support/benchmark.c benchmarks/support/benchmark.h $(TEST_HEADERS)
 	$(CC) $(CFLAGS) -Ibenchmarks/support tests/unit/test_benchmark_support.c \
 		benchmarks/support/benchmark.c -o $@ -lm
+
+BENCHMARK_TEST_CFLAGS := $(CFLAGS) -Ibenchmarks/support -Ibenchmarks/system \
+	-Ibenchmarks/lifecycle -Ibenchmarks/logger -Ibenchmarks/database \
+	-Ibenchmarks/auth -Ibenchmarks/battle_royale
+
+$(BENCHMARK_BIN_DIR)/test_system_metrics: tests/unit/test_system_metrics.c \
+	benchmarks/system/system_metrics.c benchmarks/support/benchmark.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@ -lm
+
+$(BENCHMARK_BIN_DIR)/test_system_rate_saturation: \
+	tests/unit/test_system_rate_saturation.c benchmarks/system/rate_saturation.c \
+	benchmarks/support/benchmark.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@ -lm
+
+$(BENCHMARK_BIN_DIR)/test_lifecycle_benchmark: \
+	tests/unit/test_lifecycle_benchmark.c benchmarks/lifecycle/lifecycle.c \
+	benchmarks/support/benchmark.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@ -lm
+
+$(BENCHMARK_BIN_DIR)/test_logger_benchmark: tests/unit/test_logger_benchmark.c \
+	benchmarks/logger/logger_metrics.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+$(BENCHMARK_BIN_DIR)/test_piperunner_benchmark: \
+	tests/unit/test_piperunner_benchmark.c benchmarks/database/piperunner.c \
+	benchmarks/support/benchmark.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@ -lm
+
+$(BENCHMARK_BIN_DIR)/test_socketrunner_benchmark: \
+	tests/unit/test_socketrunner_benchmark.c benchmarks/database/socketrunner.c \
+	benchmarks/support/benchmark.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@ -lm
+
+$(BENCHMARK_BIN_DIR)/test_auth_benchmark: tests/unit/test_auth_benchmark.c \
+	benchmarks/auth/auth_metrics.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+$(BENCHMARK_BIN_DIR)/test_baseline_comparison: \
+	tests/unit/test_baseline_comparison.c \
+	benchmarks/support/baseline_comparison.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@ -lm
+
+$(BENCHMARK_BIN_DIR)/test_tick_fanout_benchmark: \
+	tests/unit/test_tick_fanout_benchmark.c benchmarks/system/tick_fanout.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+$(BENCHMARK_BIN_DIR)/test_battle_royale_benchmark: \
+	tests/unit/test_battle_royale_benchmark.c \
+	benchmarks/battle_royale/battle_royale.c benchmarks/support/benchmark.c
+	$(CC) $(BENCHMARK_TEST_CFLAGS) $(filter %.c,$^) -o $@ -lm
 
 $(TEST_BIN_DIR)/test_htttp_fuzz_smoke: tests/fuzz/test_htttp_fuzz_smoke.c \
 	$(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
@@ -305,7 +356,17 @@ $(TEST_BIN_DIR)/test_db_wire_fuzz_smoke: tests/fuzz/test_db_wire_fuzz_smoke.c \
 UNIT_TEST_BINS := $(TEST_BIN_DIR)/test_board $(TEST_BIN_DIR)/test_htttp \
 	$(TEST_BIN_DIR)/test_jwt $(TEST_BIN_DIR)/test_authbudget $(TEST_BIN_DIR)/test_client \
 	$(TEST_BIN_DIR)/test_ctl_client $(TEST_BIN_DIR)/test_ctl_logtail \
-	$(TEST_BIN_DIR)/test_benchmark_support
+	$(BENCHMARK_BIN_DIR)/test_benchmark_support \
+	$(BENCHMARK_BIN_DIR)/test_system_metrics \
+	$(BENCHMARK_BIN_DIR)/test_system_rate_saturation \
+	$(BENCHMARK_BIN_DIR)/test_lifecycle_benchmark \
+	$(BENCHMARK_BIN_DIR)/test_logger_benchmark \
+	$(BENCHMARK_BIN_DIR)/test_piperunner_benchmark \
+	$(BENCHMARK_BIN_DIR)/test_socketrunner_benchmark \
+	$(BENCHMARK_BIN_DIR)/test_auth_benchmark \
+	$(BENCHMARK_BIN_DIR)/test_baseline_comparison \
+	$(BENCHMARK_BIN_DIR)/test_tick_fanout_benchmark \
+	$(BENCHMARK_BIN_DIR)/test_battle_royale_benchmark
 
 INTEGRATION_TEST_BINS := $(TEST_BIN_DIR)/test_session $(TEST_BIN_DIR)/test_logd \
 	$(TEST_BIN_DIR)/test_db $(TEST_BIN_DIR)/test_auth \

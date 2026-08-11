@@ -45,3 +45,15 @@ Build targets should define `BENCHMARK_BUILD_FLAGS` to the effective compiler fl
 `benchmark_measure_instrumentation_overhead()` runs the same deterministic loop with histogram recording disabled and enabled.
 It reports both raw durations and applies no machine-dependent pass threshold.
 Benchmark families can publish the observed difference alongside representative profiles.
+
+## Same-host revision comparison
+
+`baseline_comparison.c` compares the retained raw repetitions from two revisions.
+Each repetition carries an exact environment fingerprint and workload/configuration fingerprint.
+The comparison refuses environment or configuration mismatches, including cross-host runs.
+
+Run the baseline revision on an otherwise-idle host and retain every JSON result file.
+Check out the candidate revision on that same host, use the same benchmark profile and retain every resulting JSON file.
+Parse those files into `benchmark_baseline_run_t` values, then call `benchmark_baseline_compare()` and `benchmark_baseline_write_json()`.
+The report keeps every repetition, compares medians, reports population standard deviation, and writes the configured review budget for each metric.
+Budgets only set `review_requested`; they never modify or discard the raw files.
