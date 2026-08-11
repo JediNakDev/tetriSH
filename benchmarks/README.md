@@ -14,3 +14,5 @@ Benchmarks are separate from correctness tests and never run as part of `make te
 
 Benchmark targets will be added with their implementing issues.
 They must emit machine-readable results and must not enforce cross-host timing thresholds in correctness CI.
+
+The shared support API and versioned result contract are documented in [`support/README.md`](support/README.md).

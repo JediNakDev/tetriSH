@@ -257,6 +257,11 @@ $(TEST_BIN_DIR)/test_client: tests/unit/test_client.c src/tetrisu/net.c $(LIBS) 
 $(TEST_BIN_DIR)/test_authbudget: tests/unit/test_authbudget.c src/libtetrisutil/authbudget.c $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
+$(TEST_BIN_DIR)/test_benchmark_support: tests/unit/test_benchmark_support.c \
+	benchmarks/support/benchmark.c benchmarks/support/benchmark.h $(TEST_HEADERS)
+	$(CC) $(CFLAGS) -Ibenchmarks/support tests/unit/test_benchmark_support.c \
+		benchmarks/support/benchmark.c -o $@ -lm
+
 $(TEST_BIN_DIR)/test_htttp_fuzz_smoke: tests/fuzz/test_htttp_fuzz_smoke.c \
 	$(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) -lhtttp -ltetrisutil
@@ -299,7 +304,8 @@ $(TEST_BIN_DIR)/test_db_wire_fuzz_smoke: tests/fuzz/test_db_wire_fuzz_smoke.c \
 
 UNIT_TEST_BINS := $(TEST_BIN_DIR)/test_board $(TEST_BIN_DIR)/test_htttp \
 	$(TEST_BIN_DIR)/test_jwt $(TEST_BIN_DIR)/test_authbudget $(TEST_BIN_DIR)/test_client \
-	$(TEST_BIN_DIR)/test_ctl_client $(TEST_BIN_DIR)/test_ctl_logtail
+	$(TEST_BIN_DIR)/test_ctl_client $(TEST_BIN_DIR)/test_ctl_logtail \
+	$(TEST_BIN_DIR)/test_benchmark_support
 
 INTEGRATION_TEST_BINS := $(TEST_BIN_DIR)/test_session $(TEST_BIN_DIR)/test_logd \
 	$(TEST_BIN_DIR)/test_db $(TEST_BIN_DIR)/test_auth \
