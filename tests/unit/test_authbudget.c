@@ -3,26 +3,26 @@
  *
  * Replaces test_authcount.c, which pinned the same rule but reached it through
  * tetrisu's mock backend. The mock is gone, and the rule did not live in it:
- * libtetrisutil/authbudget.c is where "a response counts if and only if it means
- * the credentials were wrong" is actually written, and it is pure - no socket,
- * no fd, no clock - so it can be driven directly.
+ * libtetrisutil/authbudget.c is where "a response counts if and only if it
+ * means the credentials were wrong" is actually written, and it is pure - no
+ * socket, no fd, no clock - so it can be driven directly.
  *
  * docs/libtetrisauth.md says the rule is implemented twice and tabulates a
- * Server column and a Client column. tests/integration/test_auth.c pins the server's
- * enforcement; this pins the shared predicate and its bookkeeping, which is
- * what both columns now call.
+ * Server column and a Client column. tests/integration/test_auth.c pins the
+ * server's enforcement; this pins the shared predicate and its bookkeeping,
+ * which is what both columns now call.
  *
  * Not covered here, and deliberately: the client's *reaction* to a hangup
  * arriving behind a counted 401 (net.c:418-429 turning
  * auth_budget_hangup_is_cap into c->reconnect_ok). That spans the poll path, so
- * it needs a live server - tests/unit/test_client.c is where it belongs. The bit
- * this file checks is the one that decision reads.
+ * it needs a live server - tests/unit/test_client.c is where it belongs. The
+ * bit this file checks is the one that decision reads.
  */
 
 #include <stdio.h>
 #include "test_output.h"
 
-#include "libtetrisutil/authbudget.h"
+#include "libtetrisauth/budget.h"
 
 static int g_failed;
 static int g_cases_failed;

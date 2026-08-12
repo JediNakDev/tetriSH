@@ -1,92 +1,27 @@
-/**
- * @fileauth.c
- * @brief The entry point session.c calls.
- *
- * Phase 4e (#55). The contract, the invariants and the rejected alternatives
- * are in include/libtetrisauth/auth.h. Read it before changing a line
- * here; it is the deliverable this file implements, not a summary of it.
- *
- * What is in this file is the seam and nothing else: the file-static block,
- * the recv/reply loop, the method arms, both scrubs and the attempt counter.
- * The .tetrishrc read is authconf.c's, the username rules and PBKDF2 are
- * credential.c's, and the two database exchanges are account.c's. See
- *auth.h for why the line falls there.
- *
- * THE ONE THING THAT CAN BREAK THE DESIGN IS MOVING THE CALL. Being inside
- * session_main()'s poll loop is the proof of authentication, so there is no
- * flag anywhere to get out of step - and equally, nothing catches a
- *auth_login() that gets moved below the loop or deleted. That is stated
- * here, in the header, and at the call site, because it cannot be asserted.
- */
-
+#include "libtetrisauth/auth.h"
+#include "lib/auth.h"
+#include "lib/jwt.h"
+#include "lib/secret.h"
+#include "libtetrisauth/budget.h"
+#include "libtetrisutil/limits.h"
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/name.h"
+#include <openssl/crypto.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
-#include <openssl/crypto.h>
-
-#include "libtetrisutil/limits.h"
-#include "libtetrisutil/logmsg.h"
-#include "libtetrisauth/jwt.h"
-#include "libtetrisauth/provision.h"
-#include "libtetrisauth/auth.h"
-
-#include "libtetrisutil/authbudget.h"
-#include "auth.h"
-
-/* provision.h's upper bound on a usable secret. A local constant rather than
- * an exported one: this is the size of a buffer, and the rule it comes from is
- * stated where the rule lives. */
 #define SECRET_MAX 64
-
-/* A status line, a Date, a Content-Length and at most a JWT_MAX_LEN body. The
- * serializer refuses rather than truncates, and a refusal is logged, so an
- * undersized buffer here could never become a half-written frame. */
 #define REPLY_MAX 1024
 
-/*
- * === The file-static block ===
- *
- * THE SESSION BINARY IS ONE PROCESS SERVING EXACTLY ONE CLIENT FOR ITS ENTIRE
- * LIFE: tetrisd forks and execs it per accept, and session.c's own header
- * comment says so. One process, one identity. So there is no second instance
- * for a global to collide with, and the alternative that avoids file-statics -
- * an opaque auth_t the session author declares and threads through - costs a
- * member on his struct, a line in session_reset() and an extra parameter, all
- * to model a multiplicity that cannot exist.
- *
- * NOTHING HERE EVER RESETS. The counter is cumulative for the life of the
- * connection, and a new connection is a new process. There is deliberately no
- *auth_reset_for_test(): a test that wants a fresh counter forks, because
- * that is the shape that ships.
- *
- * AND NOTHING HERE DESCRIBES WHETHER A DEPENDENCY IS REACHABLE. The
- * one-process-one-client argument makes such a field look harmless, which is
- * exactly why it needs saying: a cached "the database is down" would still be
- * wrong within one connection, and it would be a degradation that never
- * recovers. Reachability is discovered by the login that needs it, every time.
- */
+#define CRED_PASS_MIN 8
+#define CRED_PASS_MAX 128
 
-static session_t *g_sh; /**< The sessionauth_login() was handed; retained
-                          becauseauth_offer() takes no session_t and still
-                          has to answer 409 on the wire. */
+static session_t *glb_sh;
+static char glb_name[MAX_USER_NAME];
+static auth_budget_t glb_budget;
 
-static char g_name[MAX_PLAYER_NAME]; /**< Display name AND the guest flag: a
-                                       username is 1..15 characters, so empty
-                                       means guest and the two cannot
-                                       disagree. Read byauth_name(). */
-
-/* Failed credential attempts on this connection: 401 and 404 only, never
- * reset (#56). Onlyauth_login() can move it, because identity is fixed by
- * the exchange it runs and no credential can be offered afterwards. */
-static auth_budget_t g_budget;
-
-/** Answer on the wire. body is NUL-terminated or NULL.
- * The serialize buffer is scrubbed because the 200 carries a JWT in its body,
- * and a token left on the stack of a process that goes on to run a game is the
- * same class of residue #59 removed from session_recv(). It costs a memset of
- * one kilobyte per response. */
 static void reply(int status, const char *body)
 {
     htttp_response_t res;
@@ -102,7 +37,7 @@ static void reply(int status, const char *body)
     }
 
     if (htttp_serialize_response(&res, out, &out_len) == HTTTP_OK)
-        session_send(g_sh, out, out_len);
+        session_send(glb_sh, out, out_len);
     else
         /* Only reachable if a status reaches here that htttp_reason() has no
          * phrase for, which would be a bug in this file rather than in the
@@ -124,35 +59,17 @@ static void reply(int status, const char *body)
  */
 static int counted(int status)
 {
-    (void)auth_budget_reply(&g_budget, status);
+    (void)auth_budget_reply(&glb_budget, status);
     return status;
 }
 
-/** Has this connection spent its auth_max_attempts. */
-static bool attempts_exhausted(void)
-{
-    return auth_budget_exhausted(&g_budget, auth_conf()->max_attempts);
-}
-
-/** Runs a LOGIN or REGISTER to completion and returns the status sent. Called
- * by the two method arms ofauth_login()'s loop.
- *
- * ONE FUNCTION, ONE EXIT, because the secret and the token are scrubbed on
- * every path including the failures - which is what makes the scrub correct
- * and also untestable, so it is closed by review of this shape.
- *
- * The order of the first four steps is #58's and #60's: config and secret are
- * read BEFORE the semaphore, so a broken one never stalls every other
- * registration, and BEFORE any row is written, so REGISTER cannot create an
- * account and then fail to mint - which would answer 500 and then 409 on the
- * retry, corrupting the meaning 409 was given. */
 static int credential_flow(const htttp_request_t *req, bool is_register)
 {
     log_send(LOG_DEBUG, "authentication request method=%s body_len=%u",
              is_register ? "REGISTER" : "LOGIN", req->body_len);
     unsigned char secret[SECRET_MAX];
     char token[JWT_MAX_LEN];
-    char name[MAX_PLAYER_NAME];
+    char name[MAX_USER_NAME];
     cred_t c;
     jwt_claims_t claims;
     long long id = 0;
@@ -168,17 +85,16 @@ static int credential_flow(const htttp_request_t *req, bool is_register)
         goto done;
     }
     if (cred_split(req->body, req->body_len, &c) != 0 ||
-        cred_name(&c, name, sizeof name) != 0)
+        user_name_fold(name, sizeof name, c.user, c.user_len) != 0)
     {
         status = 400;
         goto done;
     }
     log_send(LOG_DEBUG, "authentication credentials parsed method=%s user=%s",
              is_register ? "REGISTER" : "LOGIN", name);
-    /* The password bounds are REGISTER's only. Enforcing a minimum at LOGIN
-     * would make every existing account permanently unloggable the day the
-     * minimum is raised (#47 decision 8). */
-    if (is_register && cred_password_ok_for_register(&c) != 0)
+
+    if (is_register &&
+        (c.pass_len < CRED_PASS_MIN || c.pass_len > CRED_PASS_MAX))
     {
         status = 400;
         goto done;
@@ -227,7 +143,7 @@ static int credential_flow(const htttp_request_t *req, bool is_register)
     /* The account is this client's identity from here to process exit. Written
      * only on the path where the row is known to exist and the token is known
      * to have been produced. */
-    snprintf(g_name, sizeof g_name, "%s", name);
+    snprintf(glb_name, sizeof glb_name, "%s", name);
     status = 200;
 
 done:
@@ -245,33 +161,13 @@ done:
     return status;
 }
 
-/* GUEST. Touches no database, no socket under db_ipc and no file under db_dir,
- * which is Invariant A (#52 decision 6) and is what makes "the database is
- * down but the game still works" true rather than hoped for. It does not even
- * read .tetrishrc. A future change that consults anything here breaks it, and
- * the test that guards it runs with the runner provably absent. */
 static void accept_guest(void)
 {
-    g_name[0] = '\0';
+    glb_name[0] = '\0';
     reply(200, NULL);
     log_send(LOG_INFO, "operation=accept_guest phase=complete status=200");
 }
 
-/*
- * Which of the three this request is, or AUTH_NONE.
- *
- * One classifier rather than a strcmp cascade in each of the two callers, so
- * that a fourth method - or a renamed one - is one edit. It is also the only
- * place that decides what "an auth method" means, which is what
- *auth_offer()'s "returns false if the request is none of its business" and
- *auth_login()'s pre-auth gate have to agree on.
- *
- * The path is not inspected, matching session_dispatch(), which routes on the
- * method alone. #48 decision 5 names /auth/login and friends, and refusing a
- * LOGIN that arrived on a different path would be a fourth failure mode for
- * the client to render while buying nothing: the method already says what the
- * request is, and the credentials are in the body either way.
- */
 typedef enum
 {
     AUTH_NONE = 0,
@@ -330,7 +226,7 @@ int auth_login(session_t *sh)
     uint8_t buf[SESSION_MAX_FRAME];
     int verdict;
 
-    g_sh = sh;
+    glb_sh = sh;
 
     for (;;)
     {
@@ -363,7 +259,7 @@ int auth_login(session_t *sh)
             verdict = AUTH_OK;
             break;
         }
-        if (attempts_exhausted())
+        if (glb_budget.failures >= auth_conf()->max_attempts)
         {
             /* The final 401 or 404 has already gone out. */
             verdict = AUTH_DROP;
@@ -384,7 +280,7 @@ bool auth_offer(const htttp_request_t *req, const SessionState *st)
     if (auth_method_of(req) == AUTH_NONE)
         return false;
 
-    if (g_sh == NULL)
+    if (glb_sh == NULL)
         return false;
 
     reply(409, NULL);
@@ -398,10 +294,10 @@ bool auth_offer(const htttp_request_t *req, const SessionState *st)
     return true;
 }
 
-void auth_name(char *dst, size_t cap)
+void auth_get_name(char *dst, size_t cap)
 {
     if (dst == NULL || cap == 0)
         return;
 
-    snprintf(dst, cap, "%s", g_name);
+    snprintf(dst, cap, "%s", glb_name);
 }

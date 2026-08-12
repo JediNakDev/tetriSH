@@ -22,7 +22,7 @@
 #include "libtetrisauth/provision.h"
 #include "libtetrisdb/schema.h"
 #include "libtetrisdb/socket/db.h"
-#include "libtetrisdb/socket/runner.h"
+#include "tetrisdb/runner.h"
 #include "libtetrissh/tetrissh.h"
 #include "libtetrisutil/limits.h"
 #include "tetrisd/history.h"
@@ -63,9 +63,8 @@ static void run(const char *name, int (*fn)(void))
         test_output_pass(name);
     else
     {
-        test_output_failure_detailf(__FILE__, __LINE__,
-                                    "seed=%lu phase=%s", race_seed,
-                                    last_phase);
+        test_output_failure_detailf(__FILE__, __LINE__, "seed=%lu phase=%s",
+                                    race_seed, last_phase);
         tests_failed++;
         test_output_fail(name);
     }
@@ -81,8 +80,7 @@ static long monotonic_ms(void)
 static void nap_ms(int milliseconds)
 {
     struct timespec pause = {.tv_sec = milliseconds / 1000,
-                             .tv_nsec =
-                                 (long)(milliseconds % 1000) * 1000000L};
+                             .tv_nsec = (long)(milliseconds % 1000) * 1000000L};
     nanosleep(&pause, NULL);
 }
 
@@ -133,8 +131,8 @@ static int reap_workers(pid_t workers[], const char *kind)
                 {
                     test_output_failure_detailf(
                         __FILE__, __LINE__,
-                        "worker=%s index=%d seed=%lu phase=%s status=%d",
-                        kind, i, race_seed, last_phase, status[i]);
+                        "worker=%s index=%d seed=%lu phase=%s status=%d", kind,
+                        i, race_seed, last_phase, status[i]);
                     failed = 1;
                 }
             }
@@ -164,8 +162,7 @@ static int reap_workers(pid_t workers[], const char *kind)
         }
     test_output_failure_detailf(__FILE__, __LINE__,
                                 "worker=%s deadline_ms=%d seed=%lu phase=%s",
-                                kind, WORKER_TIMEOUT_MS, race_seed,
-                                last_phase);
+                                kind, WORKER_TIMEOUT_MS, race_seed, last_phase);
     return -1;
 }
 
@@ -260,8 +257,7 @@ static int setup_fixture(void)
     CHECK(mkdir(TEST_ROOT, 0700) == 0, "create race fixture root");
     CHECK(mkdir(TEST_ROOT "/auth", 0700) == 0,
           "create race fixture auth directory");
-    CHECK(mkdir(TEST_RUN_DIR, 0700) == 0,
-          "create race fixture run directory");
+    CHECK(mkdir(TEST_RUN_DIR, 0700) == 0, "create race fixture run directory");
     memset(secret, 0x2b, sizeof secret);
     CHECK(write_file(TEST_SECRET, secret, sizeof secret) == 0,
           "write race fixture JWT secret");
@@ -284,10 +280,8 @@ static int setup_fixture(void)
                  "auth_pbkdf2_iters = 1000\n",
                  socket_path);
     CHECK(n > 0 && (size_t)n < sizeof rc, "build race fixture rc");
-    CHECK(write_file(TEST_RC, rc, (size_t)n) == 0,
-          "write race fixture rc");
-    CHECK(setenv("TETRISH_ROOT", root_path, 1) == 0,
-          "set race fixture root");
+    CHECK(write_file(TEST_RC, rc, (size_t)n) == 0, "write race fixture rc");
+    CHECK(setenv("TETRISH_ROOT", root_path, 1) == 0, "set race fixture root");
 
     db_runner_opts_t opts;
     memset(&opts, 0, sizeof(opts));
@@ -455,9 +449,8 @@ static int register_worker(int ordinal, int barrier_fd)
         if (status != 500)
             break;
     }
-    if (status != 200 &&
-        (put(&client, "GUEST", "/auth/guest", NULL) != 0 ||
-         get_status(&client) != 200))
+    if (status != 200 && (put(&client, "GUEST", "/auth/guest", NULL) != 0 ||
+                          get_status(&client) != 200))
         status = -1;
 
     close(sockets[0]);
@@ -490,7 +483,7 @@ static int login_worker(int ordinal, int barrier_fd, int shared)
         return 1;
 
     int account = shared ? 0 : ordinal;
-    char expected[MAX_PLAYER_NAME];
+    char expected[MAX_USER_NAME];
     char body[64];
     snprintf(expected, sizeof(expected), "herd%03d", account);
     snprintf(body, sizeof(body), "%s\nrace-password", expected);
@@ -509,8 +502,8 @@ static int login_worker(int ordinal, int barrier_fd, int shared)
     (void)pthread_join(thread, NULL);
     close(sockets[1]);
 
-    char actual[MAX_PLAYER_NAME];
-    auth_name(actual, sizeof(actual));
+    char actual[MAX_USER_NAME];
+    auth_get_name(actual, sizeof(actual));
     return status == 200 && auth.result == AUTH_OK &&
                    strcmp(actual, expected) == 0
                ? 0
@@ -634,7 +627,7 @@ static int history_worker(int ordinal, int barrier_fd)
         return 1;
     close(barrier_fd);
     silence_worker_stderr();
-    char name[MAX_PLAYER_NAME];
+    char name[MAX_USER_NAME];
     snprintf(name, sizeof name, "history%03d", ordinal);
     history_db_insert(900000 + ordinal, name, 1000 + ordinal, ordinal,
                       6000 + ordinal, 7000 + ordinal);
@@ -730,8 +723,7 @@ static int test_runner_restart_and_shutdown(void)
     while ((done = waitpid(runner, &status, WNOHANG)) == 0 &&
            monotonic_ms() < deadline)
         nap_ms(10);
-    CHECK(done == runner,
-          "runner did not stop during history race");
+    CHECK(done == runner, "runner did not stop during history race");
     runner = -1;
     CHECK(reap_workers(workers, "shutdown-history") == 0,
           "history workers deadlocked during runner shutdown");
@@ -751,8 +743,9 @@ int main(void)
     test_output_begin("race conditions");
     if (load_seed() != 0)
     {
-        test_output_failure_detail("TETRISH_RACE_SEED must be an unsigned integer",
-                                   __FILE__, __LINE__);
+        test_output_failure_detail(
+            "TETRISH_RACE_SEED must be an unsigned integer", __FILE__,
+            __LINE__);
         tests_run = 5;
         tests_failed = 5;
         test_output_fail("registration race");
@@ -814,7 +807,6 @@ int main(void)
             test_runner_restart_and_shutdown);
     }
     stop_fixture();
-    test_output_summary(tests_run + tests_skipped, tests_failed,
-                        tests_skipped);
+    test_output_summary(tests_run + tests_skipped, tests_failed, tests_skipped);
     return tests_failed == 0 ? 0 : 1;
 }

@@ -69,7 +69,7 @@ typedef struct
     int is_owner;
     int score;
     int lines;
-    char name[MAX_PLAYER_NAME];
+    char name[MAX_USER_NAME];
 } PlayerInfo;
 
 /* How many session slots / rooms are currently in use. */

@@ -8,7 +8,7 @@
 
 #include "libhtttp/htttp.h"
 #include "libtetrisdb/schema.h"
-#include "libtetrisdb/socket/runner.h"
+#include "libtetrisdb/socket/conf.h"
 #include "libtetrisdb/socket/db.h"
 #include "libtetrissh/tetrissh.h"
 #include "libtetrisutil/limits.h"
@@ -29,7 +29,7 @@
 
 /** A quoted username: two quotes, a NUL, and room for the doubling
  *db_quote() applies to any inner quote. */
-#define QUOTED_MAX (MAX_PLAYER_NAME * 2 + 4)
+#define QUOTED_MAX (MAX_USER_NAME * 2 + 4)
 
 static unsigned poll_delay_us(void)
 {

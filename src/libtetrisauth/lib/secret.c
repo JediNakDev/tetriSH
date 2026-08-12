@@ -1,47 +1,16 @@
-/**
- * @file secret.c
- * @brief Auth/jwt_secret: created by the launcher, read by a session.
- *
- * Phase 4d (#58). Contract in include/libtetrisauth/provision.h.
- *
- * A separate pair from auth.c because two binaries need it: bin/tetrisdb
- * creates, bin/session reads. #55's file-statics are private to the entry
- * point by design, and this cannot be.
- *
- * It does not travel to the reuse project, which is why it is not in jwt.c.
- * The arrow points only inward, into jwt_mint()'s injected (pointer, length):
- * jwt.c never includes this header.
- *
- * NO O_CREAT ANYWHERE IN auth_secret_load(). The retry was deleted rather
- * than written, because O_EXCL does not make create-and-fill atomic and a
- * creator that dies in that window leaves a zero-length file the length rule
- * then refuses forever. The header carries the full argument; do not helpfully
- * add creation back.
- *
- * No file-static and no cached failure, so chmod 0600 fixes live sessions on
- * their next attempt.
- *
- * auth_secret_provision() has exactly one caller (bin/tetrisdb start, inside
- * its flock) and therefore exactly one writer at a time - that precondition
- * is the caller's to hold, not this file's to re-derive, so a link() failure
- * here is treated as a real error rather than a race to retry around.
- */
-
+#include "secret.h"
+#include "libtetrisutil/logmsg.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-#include <openssl/crypto.h>
-#include <openssl/rand.h>
-
-#include "libtetrisutil/logmsg.h"
-#include "libtetrisauth/provision.h"
 
 #define AUTH_SECRET_REL "auth/jwt_secret"
 #define AUTH_SECRET_MIN 32
@@ -150,62 +119,7 @@ static int open_validated(const char *path, long *len, char *defect,
     return fd;
 }
 
-int auth_secret_load(const char *root, unsigned char *out, size_t outlen)
-{
-    char path[PATH_MAX];
-    char defect[128];
-
-    if (build_path(root, path, sizeof path) != 0)
-    {
-        log_send(LOG_DEBUG, "auth/jwt_secret: path too long for root '%s'",
-                 root);
-        return -1;
-    }
-
-    long len;
-    int fd = open_validated(path, &len, defect, sizeof defect, NULL);
-    if (fd < 0)
-    {
-        log_send(LOG_DEBUG, "%s: %s", path, defect);
-        return -1;
-    }
-
-    if ((size_t)len > outlen)
-    {
-        log_send(LOG_DEBUG,
-                 "%s: %ld bytes does not fit the caller's %zu-byte buffer",
-                 path, len, outlen);
-        close(fd);
-        return -1;
-    }
-
-    size_t total = 0;
-    while (total < (size_t)len)
-    {
-        ssize_t n = read(fd, out + total, (size_t)len - total);
-        if (n < 0)
-        {
-            if (errno == EINTR)
-                continue;
-            log_send(LOG_DEBUG, "%s: read failed: %s", path, strerror(errno));
-            close(fd);
-            return -1;
-        }
-        if (n == 0)
-        {
-            log_send(LOG_DEBUG, "%s: short read (%zu of %ld bytes)", path,
-                     total, len);
-            close(fd);
-            return -1;
-        }
-        total += (size_t)n;
-    }
-
-    close(fd);
-    return (int)total;
-}
-
-int auth_secret_provision(const char *root, char *err, size_t errlen)
+static int auth_secret_provision(const char *root, char *err, size_t errlen)
 {
     log_send(LOG_DEBUG, "provisioning authentication secret root=%s", root);
     char path[PATH_MAX];
@@ -345,4 +259,65 @@ fail:
     (void)log_send(LOG_INFO,
                    "operation=auth_secret_provision phase=complete status=-1");
     return -1;
+}
+
+int auth_secret_load(const char *root, unsigned char *out, size_t outlen)
+{
+    char path[PATH_MAX];
+    char defect[128];
+    char error[256];
+    if (auth_secret_provision(".", error, sizeof error) != 0)
+    {
+        log_send(LOG_ERROR, "cannot provision auth/jwt_secret: %s", error);
+        return -1;
+    }
+
+    if (build_path(root, path, sizeof path) != 0)
+    {
+        log_send(LOG_DEBUG, "auth/jwt_secret: path too long for root '%s'",
+                 root);
+        return -1;
+    }
+
+    long len;
+    int fd = open_validated(path, &len, defect, sizeof defect, NULL);
+    if (fd < 0)
+    {
+        log_send(LOG_DEBUG, "%s: %s", path, defect);
+        return -1;
+    }
+
+    if ((size_t)len > outlen)
+    {
+        log_send(LOG_DEBUG,
+                 "%s: %ld bytes does not fit the caller's %zu-byte buffer",
+                 path, len, outlen);
+        close(fd);
+        return -1;
+    }
+
+    size_t total = 0;
+    while (total < (size_t)len)
+    {
+        ssize_t n = read(fd, out + total, (size_t)len - total);
+        if (n < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            log_send(LOG_DEBUG, "%s: read failed: %s", path, strerror(errno));
+            close(fd);
+            return -1;
+        }
+        if (n == 0)
+        {
+            log_send(LOG_DEBUG, "%s: short read (%zu of %ld bytes)", path,
+                     total, len);
+            close(fd);
+            return -1;
+        }
+        total += (size_t)n;
+    }
+
+    close(fd);
+    return (int)total;
 }

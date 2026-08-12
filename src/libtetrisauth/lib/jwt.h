@@ -1,54 +1,6 @@
 #ifndef LIBTETRISAUTH_JWT_H
 #define LIBTETRISAUTH_JWT_H
 
-/**
- * @file jwt.h
- * @brief A JWT/HS256 minter and verifier that depends on nothing but OpenSSL.
- *
- * Called by libtetrisauth's login path to mint the token in the LOGIN and
- * REGISTER 200 body, which the client discards (#46 decision 5). Nothing in
- * tetriSH ever verifies one; verify exists because this layer is intended for
- * reuse in a more security-serious system, which wants the risky half too.
- *
- * WHAT TRAVELS IS TWO FILES: this header and jwt.c. base64url and the JSON
- * reader are statics inside jwt.c (#53), each having exactly one consumer.
- * The single requirement that constrains the pair is that it compiles in
- * another tree against <openssl/hmac.h> and <openssl/crypto.h> alone, which is
- * why it sits outside src/libtetrissh/ despite that library already having the
- * HMAC and CRYPTO_memcmp patterns - common.h drags in the whole certificate
- * surface, and buying a transport library to reach 15 lines is the wrong
- * trade. bin/test_jwt links -lcrypto only, so the boundary is a build failure.
- * It catches USING a symbol, not merely including a header: a bare #include
- * still compiles, and has to be caught by review.
- *
- * No allocation anywhere. Fixed buffers off JWT_MAX_LEN, no cleanup path,
- * nothing to leak in a forked session process.
- *
- * Two rules are held structurally rather than by comment. RFC 7519 s7.2's
- * "verify before you read claims": the buffers a claim would be read from live
- * inside check_header() and read_claims(), which jwt_verify() calls only after
- * check_signature() returns JWT_OK, so reading one early means moving a CALL.
- * And "sign the received bytes, never a re-encoding": split_token() is the only
- * thing that ever produces a signing input, and it does so before anything is
- * decoded.
- *
- * One deliberate deviation from s7.2's step order: alg is checked AFTER the
- * MAC. The RFC's order lets a multi-algorithm library learn which key to use;
- * we hard-code HS256 and never dispatch on alg, so deferring the header parse
- * reduces attacker-controlled parsing before the signature is trusted. An
- * `alg: none` token still fails either way.
- *
- * Header and payload strictness are asymmetric on purpose, and RFC-mandated:
- * the header rejects any key but alg and typ (s7.2 step 5), the payload
- * tolerates unknown claims (s4). All four claims are required - a jwt_claims_t
- * whose iat is permanently zero after a successful verify is a trap, and every
- * JWT claim being OPTIONAL means a token with no exp otherwise reads as
- * non-expiring. Leeway is zero: issuer and verifier are the same machine, and
- * s4.1.4 gives a ceiling but no number.
- *
- * Rationale in full: #45 (research), #46 (scheme), #53 (encoding).
- */
-
 #include <stddef.h>
 #include <time.h>
 

@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 #include "libtetrissh/tetrissh.h"
-#include "libtetrisutil/authbudget.h"
+#include "libtetrisauth/budget.h"
 #include "libtetrisutil/gamestate.h"
 #include "libtetrisutil/historyview.h"
 #include "libtetrisutil/sessionstate.h"

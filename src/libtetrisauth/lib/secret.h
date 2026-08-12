@@ -91,39 +91,6 @@
 
 #include <stddef.h>
 
-/* The catalog line tetrisdb start creates before spawning the JVM. */
-#define TETRISAUTH_DB_TABLE "user"
-#define TETRISAUTH_DB_SCHEMA                                                   \
-    "id int, name string, salt string, digest string, iters int, created_at "  \
-    "int"
-
-/*
- * Create <root>/auth/jwt_secret if absent, validate it if present. Returns 0
- * if a usable secret exists on return, -1 otherwise, with a human-readable
- * reason written into err.
- *
- * PROVISIONING ONLY - never called from a session. tetrisdb start calls it as
- * step 4b, inside the flock, between db_ensure_table() and the socket unlink,
- * and REFUSES THE WHOLE START on -1. That is where "fail hard on a loose
- * secret" lives now: in front of an operator, before any session exists, which
- * is the only place where refusing prevents anything.
- *
- * Creates exactly 32 raw bytes from RAND_bytes at mode 0600. Not hex: a
- * 64-character hex file carries 32 bytes of entropy and invites the question
- * of whether the key is the text or the decoded bytes, which is a question
- * with no good answer and no need to exist. `cat auth/jwt_secret` printing
- * garbage is a feature.
- *
- * Idempotent, and it NEVER REPAIRS: it creates at 0600 or refuses, and nothing
- * anywhere calls chmod on this file. Calling it twice does not rotate an
- * existing key.
- *
- * Because start refuses at step 1 when the lock is held, a secret deleted out
- * from under a live runner cannot be re-provisioned in place. Recovery is
- * tetrisdb stop && tetrisdb start, which is already the documented recovery
- * for adding a table.
- */
-int auth_secret_provision(const char *root, char *err, size_t errlen);
 
 /*
  * Read and validate <root>/auth/jwt_secret into out. Returns the byte count,

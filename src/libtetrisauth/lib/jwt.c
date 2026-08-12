@@ -1,17 +1,10 @@
-/**
- * @file jwt.c
- * @brief JWT/HS256 mint and verify.
- */
-
-#include <limits.h>
-#include <stdio.h>
-#include <string.h>
+#include "jwt.h"
 #include "libtetrisutil/logmsg.h"
-
+#include <limits.h>
 #include <openssl/crypto.h>
 #include <openssl/hmac.h>
-
-#include "libtetrisauth/jwt.h"
+#include <stdio.h>
+#include <string.h>
 
 /* ====================================================================== *
  * base64url - RFC 4648 s5, unpadded                                       *

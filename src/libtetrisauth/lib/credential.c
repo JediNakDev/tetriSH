@@ -18,39 +18,31 @@
  * 13 rejected.
  */
 
+#include "libtetrisutil/logmsg.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include "libtetrisutil/logmsg.h"
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
 #include "libtetrisutil/limits.h"
-#include "libtetrisutil/playername.h"
 
 #include "auth.h"
 
-#define CRED_NAME_MAX 15  /* #47 decision 2, and MAX_PLAYER_NAME - 1 */
-#define CRED_PASS_MIN 8   /* #47 decision 8, REGISTER only           */
-#define CRED_PASS_MAX 128 /* #47 decision 8, REGISTER only           */
+#define CRED_NAME_MAX MAX_USER_NAME - 1
+#define CRED_PASS_MIN 8
+#define CRED_PASS_MAX 128
 #define CRED_SALT_BYTES 16
 #define CRED_DIGEST_BYTES 32
-
-_Static_assert(CRED_NAME_MAX + 1 == MAX_PLAYER_NAME,
-               "the username cap IS the roster name cap: #46 made the username "
-               "the display name, so widening one without the other truncates "
-               "people on the roster");
 
 int cred_split(const uint8_t *body, uint32_t body_len, cred_t *out)
 {
     if (body == NULL || body_len == 0)
         return -1;
 
-    /* The FIRST LF, so everything after it is the password whatever it
-     * contains. A password holding an LF is legal and works; a username holding
-     * one is impossible by construction rather than by a rule. */
+    /* The FIRST \n */
     const uint8_t *lf = memchr(body, '\n', body_len);
     if (lf == NULL)
         return -1;
@@ -60,25 +52,9 @@ int cred_split(const uint8_t *body, uint32_t body_len, cred_t *out)
     out->pass = (const char *)(lf + 1);
     out->pass_len = body_len - out->user_len - 1;
 
-    /* An empty field is 400 from #48's malformed-body rule, and it is checked
-     * here for both fields so that no arm downstream has to remember to. */
     if (out->user_len == 0 || out->pass_len == 0)
         return -1;
     return 0;
-}
-
-int cred_name(const cred_t *c, char *dst, size_t cap)
-{
-    /* The allowlist, the length and the fold are libtetrisutil/playername.h's,
-     * so this reader and the client's form validator cannot disagree about what
-     * a legal name is. */
-    return player_name_fold(dst, cap, c->user, c->user_len);
-}
-
-int cred_password_ok_for_register(const cred_t *c)
-{
-    return c->pass_len >= CRED_PASS_MIN && c->pass_len <= CRED_PASS_MAX ? 0
-                                                                        : -1;
 }
 
 static const char HEX[] = "0123456789abcdef";
@@ -143,9 +119,6 @@ int cred_hash(const cred_t *c, const char *salt_hex, size_t salt_hex_len,
         return -1;
     }
 
-    /* c->pass is not NUL-terminated and does not need to be: the length is
-     * explicit, which is the whole reason the credential path can stay
-     * zero-copy from the recv buffer to here. */
     if (PKCS5_PBKDF2_HMAC(c->pass, (int)c->pass_len, salt, salt_len, iters,
                           EVP_sha256(), (int)sizeof digest, digest) != 1)
         goto done;

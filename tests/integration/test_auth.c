@@ -1,7 +1,8 @@
 /* Tests for libtetrisauth's entry point.
  *
  * Phase 4 (#54). One file, three sections, split at #55's line rather than at
- * "unit vs integration", following tests/integration/test_db.c's macro and driver shape:
+ * "unit vs integration", following tests/integration/test_db.c's macro and
+ * driver shape:
  *
  *   A. No socket, no server   #58's jwt_secret fixtures, which are pure
  *                             return-value checks against
@@ -84,7 +85,7 @@
 #include "libtetrisauth/auth.h"
 #include "libtetrisdb/schema.h"
 #include "libtetrisdb/socket/db.h"
-#include "libtetrisdb/socket/runner.h"
+#include "tetrisdb/runner.h"
 #include "libtetrissh/tetrissh.h"
 
 #define TEST_ROOT "var/auth_test"
@@ -588,14 +589,14 @@ static const char RC_NO_DB[] = "db_ipc = run/nothing-here.sock\n"
 
 static int child_guest_is_nameless(session_t *sh)
 {
-    char name[MAX_PLAYER_NAME];
+    char name[MAX_USER_NAME];
 
     if (auth_login(sh) != AUTH_OK)
         return 1;
 
     /* Before any login at all, and after an accepted GUEST, the stamp is empty
      * - which is what makes room.c fall back to "Player %d". */
-    auth_name(name, sizeof name);
+    auth_get_name(name, sizeof name);
     return name[0] == '\0' ? 0 : 2;
 }
 
@@ -1036,11 +1037,11 @@ static void stop_runner(void)
 
 /*
  * recover = 0 is load-bearing rather than tuning, for the reason
- * tests/integration/test_db.c records: SimpleDB's write-ahead log is a file called "log"
- * in the CURRENT DIRECTORY, shared by every runner ever started from the repo
- * root, while this table is created fresh for each run - so the startup
- * recovery pass would replay a previous run's records onto a brand new heap
- * file.
+ * tests/integration/test_db.c records: SimpleDB's write-ahead log is a file
+ * called "log" in the CURRENT DIRECTORY, shared by every runner ever started
+ * from the repo root, while this table is created fresh for each run - so the
+ * startup recovery pass would replay a previous run's records onto a brand new
+ * heap file.
  */
 static int start_runner(void)
 {
@@ -1106,11 +1107,11 @@ static int rows_named(const char *name)
 
 static int child_name_is(session_t *sh, const char *want)
 {
-    char name[MAX_PLAYER_NAME];
+    char name[MAX_USER_NAME];
 
     if (auth_login(sh) != AUTH_OK)
         return 1;
-    auth_name(name, sizeof name);
+    auth_get_name(name, sizeof name);
     return strcmp(name, want) == 0 ? 0 : 2;
 }
 
@@ -1406,7 +1407,7 @@ static int race_once(const char *name)
 
 static int test_registration_sweep(void)
 {
-    char name[MAX_PLAYER_NAME];
+    char name[MAX_USER_NAME];
     int next_filler = 100000;
 
     CHECK(wire_rc(RC_LIVE_DB) == 0, "fixture: write .tetrishrc");

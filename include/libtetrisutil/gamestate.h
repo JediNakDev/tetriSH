@@ -14,7 +14,7 @@
 
 #include <stdbool.h>
 
-#include "libtetrisutil/limits.h" /* MAX_STANDINGS, MAX_PLAYER_NAME */
+#include "libtetrisutil/limits.h" /* MAX_STANDINGS, MAX_USER_NAME */
 
 /* Playfield dimensions. Classic Tetris guideline.
  * The array is taller than the visible field: the top BOARD_BUFFER_HEIGHT
@@ -97,7 +97,7 @@ typedef enum
 typedef struct
 {
     int player_id;              /* matches SessionState.player_id     */
-    char name[MAX_PLAYER_NAME]; /* NUL-terminated display name        */
+    char name[MAX_USER_NAME]; /* NUL-terminated display name        */
     int score;
     int lines;      /* total lines cleared                */
     bool game_over; /* finished; the UI can grey the row  */

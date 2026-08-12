@@ -6,7 +6,7 @@
  * are covered end to end by tests/test_shell.c, which drives the real binary
  * over a pipe rather than calling this function directly.
  *
- *   make bin/test_shell && ./bin/test_shell
+ *   make bin/tests/test_shell && ./bin/tests/test_shell
  */
 
 #include "rc_parser.h"

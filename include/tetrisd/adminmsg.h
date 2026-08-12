@@ -81,8 +81,8 @@ typedef struct
 {
     AdminMsgType type;
     int room_id;                /* ADMIN_JOIN                          */
-    char name[MAX_PLAYER_NAME]; /* ADMIN_JOIN: logged-in display name, or ""
-                                 * for a guest (libtetrisauth's auth_name) */
+    char name[MAX_USER_NAME]; /* ADMIN_JOIN: logged-in display name, or ""
+                                 * for a guest (libtetrisauth's auth_get_name) */
     int lines;                  /* ADMIN_GARBAGE / ADMIN_RECV_GARBAGE  */
     unsigned seed;              /* ADMIN_SEED                          */
     int score;            /* ADMIN_GAMEOVER: reporting player's final score */
