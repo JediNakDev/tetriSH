@@ -31,7 +31,8 @@
 
 #include "libtetrisdb/schema.h"
 #include "libtetrisdb/socket/db.h"
-#include "libtetrisdb/socket/runner.h"
+#include "libtetrisdb/socket/conf.h"
+#include "tetrisdb/runner.h"
 #include "tetrisd/history.h"
 
 #define TEST_ROOT "var/history_test"
@@ -196,7 +197,8 @@ static int write_rc(void)
 }
 
 /* One statement on a connection of this process's own, bypassing rc - for the
- * fixtures that seed rows directly, mirroring tests/integration/test_auth.c's query(). */
+ * fixtures that seed rows directly, mirroring tests/integration/test_auth.c's
+ * query(). */
 static int query(const char *sql, char *body, size_t cap)
 {
     db_socket_opts_t opts;
@@ -387,8 +389,9 @@ int main(void)
     else
     {
         /* TETRISH_REQUIRE_RUNNER=1 turns this skip into a failure, matching
-         * tests/integration/test_db.c and tests/integration/test_auth.c section C - a CI job that
-         * sets it is not permitted to let these go quietly missing. */
+         * tests/integration/test_db.c and tests/integration/test_auth.c section
+         * C - a CI job that sets it is not permitted to let these go quietly
+         * missing. */
         if (!runner_disabled() && getenv("TETRISH_REQUIRE_RUNNER") != NULL)
         {
             test_output_failure_detail(

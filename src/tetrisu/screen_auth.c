@@ -20,8 +20,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "libtetrisutil/playername.h"
 #include "libtetrisui/tetrisui.h"
+#include "libtetrisutil/name.h"
 #include "tetrisu/screens.h"
 
 #define AUTH_POLL_MS                                                           \
@@ -34,13 +34,13 @@ static void say(const char *title, const char *line)
     tetrisui_message(title, lines, 1);
 }
 
-/* The rule is libtetrisutil/playername.h's, shared with the server's credential
+/* The rule is libtetrisutil/name.h's, shared with the server's credential
  * reader, so a name this accepts is a name that side accepts. It used to be
  * spelled here with isalnum(), which is locale-sensitive and could let through
  * a name the server then refused. */
 static bool valid_username(const char *s)
 {
-    return player_name_ok(s, strlen(s));
+    return user_name_ok(s, strlen(s));
 }
 
 /* 8-128 bytes, enforced at REGISTER only (#47, docs/libtetrisauth.md): a
@@ -68,12 +68,12 @@ static void warn_line(const Client *c, int status, char *buf, size_t buflen)
 {
     const char *base = (status == 401) ? "Incorrect password."
                                        : "No account with that username.";
-    if (auth_budget_failures(&c->auth) >= 2)
+    if (c->auth_failures >= 2)
         snprintf(buf, buflen,
                  "%s Attempt failed (%d failed so far on this connection). "
                  "The server closes the connection after auth_max_attempts "
                  "failed attempts on one connection.",
-                 base, auth_budget_failures(&c->auth));
+                 base, c->auth_failures);
     else
         snprintf(buf, buflen, "%s", base);
 }
@@ -271,9 +271,9 @@ static ScreenResult credential_flow(Client *c, bool registering)
                 start_field = 0;
                 continue;
             }
-            /* LOGIN, first auth: auth_login() runs before any state exists
-             * to conflict with, so this status is unreachable except as a
-             * client/server desync (#57 section 2). */
+            /* LOGIN, first auth: auth_retry_handler() runs before any state
+             * exists to conflict with, so this status is unreachable except as
+             * a client/server desync (#57 section 2). */
             snprintf(err_buf, sizeof err_buf,
                      "Unexpected server state. Try again, or quit and "
                      "reconnect.");

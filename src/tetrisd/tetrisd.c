@@ -652,13 +652,7 @@ int main(void)
     /* Writing to a socket whose peer already died must not kill us. */
     signal(SIGPIPE, SIG_IGN);
 
-    if (rc_get_int("listen_port", DEFAULT_PORT, 1, 65535, &g_port) !=
-        RC_VALUE_FOUND)
-    {
-        fprintf(stderr, "tetrisd: %s: bad listen_port\n", RC_PATH);
-        return 1;
-    }
-
+    rc_get_int("listen_port", DEFAULT_PORT, 1, 65535, &g_port);
     /* atexit rather than a close at the end of main, so the error returns
      * below still hand over this process's drop count. */
     (void)log_open_configured();

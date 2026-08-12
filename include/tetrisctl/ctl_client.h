@@ -58,7 +58,7 @@ typedef struct
     int score;
     int lines;
     bool is_owner;
-    char name[MAX_PLAYER_NAME];
+    char name[MAX_USER_NAME];
 } CtlPlayer;
 
 /*

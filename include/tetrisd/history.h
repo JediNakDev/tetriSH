@@ -5,7 +5,7 @@
 
 #include "libhtttp/htttp.h"
 #include "libtetrisutil/historyview.h"
-#include "libtetrisutil/limits.h" /* MAX_PLAYER_NAME */
+#include "libtetrisutil/limits.h" /* MAX_USER_NAME */
 #include "libtetrisutil/sessionstate.h" /* SessionPhase */
 #include "libtetrissh/tetrissh.h" /* session_t */
 
@@ -22,7 +22,7 @@ void history_db_insert(int player_id, const char *user_name, int score, int line
 
 typedef struct
 {
-    char user_name[MAX_PLAYER_NAME];
+    char user_name[MAX_USER_NAME];
     int score;
     int lines;
     long long ts_start;

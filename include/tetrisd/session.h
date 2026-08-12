@@ -21,7 +21,7 @@ typedef struct
     GameState game;       /* this player's board                       */
     int client_fd;        /* htttp socket to the client                */
     int admin_fd;         /* socketpair end to the admin thread        */
-    char player_name[MAX_PLAYER_NAME];
+    char user_name[MAX_USER_NAME];
     long long ts_start;
 } Session;
 

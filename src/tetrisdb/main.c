@@ -1,28 +1,3 @@
-/*
- * tetrisdb - launch and provision the shared SocketRunner.
- *
- * Phase 4 (#52, amended by #58 and #60). The decision is recorded in
- * docs/adr/0002-starting-the-shared-socketrunner.md; the ordering and the full
- * step list are in docs/libtetrisauth.md.
- *
- * One-shot, three verbs, not a daemon and not run under dspawn:
- *
- *   tetrisdb start   provision, spawn the JVM and wait for readiness
- *   tetrisdb check   return whether the configured socket is reachable
- *   tetrisdb stop    SIGTERM the runner named by the directory lock
- *
- * The two things most easily got wrong, both recorded in ADR 0002:
- *
- *   - The flock on <db_dir>/.runner.lock is HELD ACROSS THE FORK AND EXEC, so
- *     the JVM owns it for exactly its own lifetime with no cleanup path to get
- *     wrong. Without it, running start twice reaches the two-JVM corruption
- *     case with no error anywhere, because SocketRunner.bind() unlinks a live
- *     runner's socket. A connect() probe is not a substitute: it races, and it
- *     guards the socket rather than the directory.
- * The readiness poll reports only the result of this invocation. Nothing in
- * the system caches runner health.
- */
-
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -36,12 +11,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "libtetrisauth/auth.h"
+#include "libtetrisdb/schema.h"
+#include "libtetrisdb/socket/conf.h"
 #include "libtetrisutil/logmsg.h"
 #include "libtetrisutil/rc.h"
-#include "libtetrisauth/config.h"
-#include "libtetrisauth/provision.h"
-#include "libtetrisdb/schema.h"
-#include "libtetrisdb/socket/runner.h"
+#include "runner.h"
 #include "tetrisd/history.h"
 
 #define STOP_WAIT_MS 10000
@@ -182,7 +157,7 @@ static void stop_failed_child(pid_t pid)
  * reader below is right to treat as "use the default" and this verb is not.
  * Both verbs stop here, before the lock, the semaphore or the socket.
  */
-static int load_config(db_runner_opts_t *opts, int validate_auth)
+static int load_config(db_runner_opts_t *opts)
 {
     memset(opts, 0, sizeof *opts);
     rc_get("db_dir", DB_DEFAULT_DIR, opts->dir, sizeof opts->dir);
@@ -194,15 +169,13 @@ static int load_config(db_runner_opts_t *opts, int validate_auth)
     rc_get_int("db_sessions", DB_DEFAULT_SESSIONS, 1, MAX_SESSIONS,
                &opts->sessions);
     opts->recover = 1;
-    if (validate_auth && auth_rc_validate() < 0)
-        return -1;
     return 0;
 }
 
 static int provision(const db_runner_opts_t *opts)
 {
-    if (db_ensure_table(opts->dir, TETRISAUTH_DB_TABLE,
-                        TETRISAUTH_DB_SCHEMA) != 0 ||
+    if (db_ensure_table(opts->dir, TETRISAUTH_DB_TABLE, TETRISAUTH_DB_SCHEMA) !=
+            0 ||
         db_ensure_table(opts->dir, HISTORY_DB_TABLE, HISTORY_DB_SCHEMA) != 0)
     {
         report(LOG_ERROR, "could not provision database tables in %s",
@@ -210,19 +183,13 @@ static int provision(const db_runner_opts_t *opts)
         return -1;
     }
 
-    char error[256];
-    if (auth_secret_provision(".", error, sizeof error) != 0)
-    {
-        report(LOG_ERROR, "cannot provision auth/jwt_secret: %s", error);
-        return -1;
-    }
     return 0;
 }
 
 static int start(void)
 {
     db_runner_opts_t opts;
-    if (load_config(&opts, 1) < 0)
+    if (load_config(&opts) < 0)
         return 1;
 
     (void)log_open_configured();
@@ -286,7 +253,7 @@ fail:
 static int check(void)
 {
     db_runner_opts_t opts;
-    if (load_config(&opts, 0) < 0)
+    if (load_config(&opts) < 0)
         return 1;
     return db_runner_wait(opts.ipc, -1, 1) == 0 ? 0 : 1;
 }
@@ -324,7 +291,7 @@ static int read_lock_pid(int fd, const char *lock_path, pid_t *pid)
 static int stop(void)
 {
     db_runner_opts_t opts;
-    if (load_config(&opts, 0) < 0)
+    if (load_config(&opts) < 0)
         return 1;
 
     char lock_path[PATH_MAX];
@@ -398,6 +365,15 @@ int main(int argc, char **argv)
     if (argc != 2)
     {
         fprintf(stderr, "usage: tetrisdb {start|check|stop}\n");
+        return 2;
+    }
+
+    int db_enable;
+    (void)rc_get_bool("db", 0, &db_enable);
+
+    if (db_enable == 0)
+    {
+        fprintf(stderr, "tetrisdb: db flag is disable");
         return 2;
     }
 

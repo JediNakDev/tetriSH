@@ -27,7 +27,7 @@ int config(logd_opts_t *opts)
     rc_get("log_db_java", DEFAULT_DB_JAVA, opts->db.java, sizeof opts->db.java);
     (void)rc_get_int("log_summary_secs", DEFAULT_SUMMARY_SECS, 0,
                      MAX_SUMMARY_SECS, &opts->summary_secs);
-    (void)rc_get_bool("log_db", 0, &opts->db_enable);
+    (void)rc_get_bool("db", 0, &opts->db_enable);
 
     int queue_cap;
     (void)rc_get_int("log_db_queue", DEFAULT_DB_QUEUE_CAP, 1, INT_MAX,

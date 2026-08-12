@@ -114,7 +114,7 @@ static void test_missing_keys_default(void)
 }
 
 /* A realistic worst-case element must survive json_each's 1024-byte item cap:
- * MAX_PLAYER_NAME is 16, six bytes each escaped, so ~187 bytes. */
+ * MAX_USER_NAME is 16, six bytes each escaped, so ~187 bytes. */
 static void test_worst_case_element_is_not_truncated(void)
 {
     char body[512];

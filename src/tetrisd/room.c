@@ -40,7 +40,7 @@ typedef struct
      * broadcast time so that real usernames later become a change to what
      * writes this field, and nothing else.
      */
-    char name[MAX_PLAYER_NAME];
+    char name[MAX_USER_NAME];
 } Client;
 
 /* One active room, owning the list of its members. */

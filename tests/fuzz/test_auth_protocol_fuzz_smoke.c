@@ -8,7 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "libtetrisauth/jwt.h"
+#include "token.h"
 #include "libtetrissh/tetrissh.h"
 #include "libtetrisutil/rc.h"
 #include "test_output.h"
@@ -21,18 +21,18 @@ static uint32_t next_random(uint32_t *state)
     return *state;
 }
 
-static int jwt_result_is_known(jwt_result_t result)
+static int token_result_is_known(token_result_t result)
 {
-    return result == JWT_OK || result == JWT_E_MALFORMED ||
-           result == JWT_E_SIGNATURE || result == JWT_E_ALG ||
-           result == JWT_E_CLAIMS || result == JWT_E_EXPIRED;
+    return result == TOKEN_OK || result == TOKEN_E_MALFORMED ||
+           result == TOKEN_E_SIGNATURE || result == TOKEN_E_CLAIMS ||
+           result == TOKEN_E_EXPIRED;
 }
 
-/* jwt_verify() takes a NUL-terminated token. Generated inputs are therefore
+/* token_verify() takes a NUL-terminated token. Generated inputs are therefore
  * bounded to its documented maximum before the terminating byte is supplied. */
-static int fuzz_jwt(uint32_t *state)
+static int fuzz_token(uint32_t *state)
 {
-    static const unsigned char secret[JWT_SECRET_MIN_LEN] = {
+    static const unsigned char secret[TOKEN_SECRET_MIN_LEN] = {
         0x5a, 0x61, 0x19, 0xf4, 0x88, 0xb2, 0x0d, 0x36,
         0xe7, 0x41, 0x9c, 0x57, 0x2a, 0xdd, 0x03, 0x6e,
         0x94, 0x18, 0xc3, 0x70, 0x4f, 0xa5, 0x2e, 0xb9,
@@ -41,14 +41,14 @@ static int fuzz_jwt(uint32_t *state)
 
     for (int iteration = 0; iteration < 10000; iteration++)
     {
-        char token[JWT_MAX_LEN];
-        jwt_claims_t claims;
-        size_t length = next_random(state) % JWT_MAX_LEN;
+        char token[TOKEN_MAX_LEN];
+        token_claims_t claims;
+        size_t length = next_random(state) % TOKEN_MAX_LEN;
         for (size_t i = 0; i < length; i++)
             token[i] = (char)next_random(state);
         token[length] = '\0';
 
-        if (!jwt_result_is_known(jwt_verify(token, secret, sizeof secret,
+        if (!token_result_is_known(token_verify(token, secret, sizeof secret,
                                             1700000000, &claims)))
             return -1;
     }
@@ -165,7 +165,7 @@ int main(void)
 
     alarm(FUZZ_DEADLINE_S);
     test_output_begin("test_auth_protocol_fuzz_smoke");
-    failures += run("10000 bounded JWT inputs", fuzz_jwt, &state) != 0;
+    failures += run("10000 bounded token inputs", fuzz_token, &state) != 0;
     failures += run("2000 bounded secure-frame headers",
                     fuzz_secure_frame_headers, &state) != 0;
     failures += run("1000 bounded configuration files", fuzz_configuration,

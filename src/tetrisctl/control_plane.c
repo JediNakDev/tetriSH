@@ -15,7 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "libtetrisutil/limits.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_PLAYER_NAME */
+#include "libtetrisutil/limits.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_USER_NAME */
 #include "libtetrisutil/logmsg.h"
 #include "libhtttp/htttp.h"
 #include "tetrisctl/control_plane.h"
@@ -587,7 +587,7 @@ static int build_players(void)
     BODY_APPEND(off, "[");
     for (int i = 0; i < n; i++)
     {
-        char name[MAX_PLAYER_NAME * 6]; /* worst case: every byte -> \uXXXX */
+        char name[MAX_USER_NAME * 6]; /* worst case: every byte -> \uXXXX */
         if (json_escape(name, sizeof name, players[i].name) < 0)
             return -1;
 

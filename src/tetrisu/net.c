@@ -9,18 +9,16 @@
  *
  */
 
+#include "libhtttp/htttp.h"
+#include "tetrisu/client.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <openssl/crypto.h> /* OPENSSL_cleanse - scrub the typed password */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
-#include <openssl/crypto.h> /* OPENSSL_cleanse - scrub the typed password */
-
-#include "tetrisu/client.h"
-#include "libhtttp/htttp.h"
-#include "libtetrisutil/authbudget.h"
+#include <unistd.h>
 
 /* The server dispatches on METHOD alone and ignores the path (session.c
  * session_dispatch). htttp still requires a syntactically valid one, so send
@@ -94,7 +92,8 @@ int client_connect(Client *c, const char *ip, int port, const char *ca_path)
  * moments later regardless. */
 static void clear_auth(Client *c)
 {
-    auth_budget_reset(&c->auth);
+    c->auth_failures = 0;
+    c->auth_refused_last = false;
     c->auth_pending = AUTH_NONE;
     c->auth_reply = AUTH_NONE;
 }
@@ -299,20 +298,27 @@ int client_guest(Client *c)
 /* --- receive ------------------------------------------------------------- */
 
 /**
- * Turns an auth reply into an event, moving the budget on the way.
+ * Turns an auth reply into an event, noting a refusal on the way.
  *
- * The only place that consults the budget: the receive path's whole job is to
- * hand back a status, so #56's rule is never written twice. Kept separate from
- * net_service() for that reason, not because there is a second caller.
+ * Anything that is not a 2xx is a refusal here, matching the server's own
+ * retry rule (auth_retry_handler() re-reads a frame on every non-200), so the
+ * two ends agree on what spends an attempt without sharing code. Kept separate
+ * from net_service() for readability, not because there is a second caller.
  */
 static ClientEvent fold_auth_reply(Client *c)
 {
     c->auth_reply = c->auth_pending;
     c->auth_pending = AUTH_NONE;
 
-    return auth_budget_reply(&c->auth, c->last_reject) == AUTH_VERDICT_OK
-               ? CLI_EV_AUTH_OK
-               : CLI_EV_REJECT;
+    if (c->last_reject >= 200 && c->last_reject < 300)
+    {
+        c->auth_refused_last = false;
+        return CLI_EV_AUTH_OK;
+    }
+
+    c->auth_failures++;
+    c->auth_refused_last = true;
+    return CLI_EV_REJECT;
 }
 
 /* The receive body: one frame off the wire, turned into a ClientEvent.
@@ -482,11 +488,8 @@ static ClientEvent net_service(Client *c)
 
 ClientEvent client_service(Client *c)
 {
-    /* Captured before this call's own frame is processed, so it answers
-     * "was the LAST client_service() call's event a counted auth 401" -
-     * exactly the fact a cap-exhaustion POLLHUP needs and cannot carry
-     * itself (#61). Cleared unconditionally: it is good for one call only. */
-    bool possible_cap = auth_budget_hangup_is_cap(&c->auth);
+    bool possible_cap = c->auth_refused_last;
+    c->auth_refused_last = false;
 
     ClientEvent ev = net_service(c);
 

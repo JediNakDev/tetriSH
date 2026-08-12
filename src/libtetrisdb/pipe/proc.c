@@ -5,7 +5,7 @@
 
 #include "proc.h"
 
-#include "../jvm.h"
+#include "libtetrisdb/jvm.h"
 #include "libtetrisdb/schema.h"
 
 #include <errno.h>

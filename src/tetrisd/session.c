@@ -13,8 +13,19 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
+#include "tetrisd/session.h"
+#include "libhtttp/htttp.h"
+#include "libtetrisauth/auth.h"
+#include "libtetrisbrain/board.h" /* board_add_garbage */
+#include "libtetrisbrain/tetrisbrain.h"
+#include "libtetrissh/tetrissh.h"
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/rc.h"
+#include "tetrisd/adminmsg.h"
+#include "tetrisd/history.h"
 #include <errno.h>
 #include <limits.h>
+#include <openssl/pem.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -22,19 +33,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "libtetrisutil/logmsg.h"
-
-#include <openssl/pem.h>
-
-#include "libtetrisutil/rc.h"
-#include "libhtttp/htttp.h"
-#include "libtetrisauth/auth.h"
-#include "libtetrisbrain/board.h" /* board_add_garbage */
-#include "libtetrisbrain/tetrisbrain.h"
-#include "libtetrissh/tetrissh.h"
-#include "tetrisd/adminmsg.h"
-#include "tetrisd/history.h"
-#include "tetrisd/session.h"
 
 /*
  * Load the server's RSA private key.
@@ -102,7 +100,7 @@ static void session_reset(Session *s, int client_fd, int admin_fd)
     memset(&s->game, 0, sizeof s->game);
     s->game.my_player_id = -1; /* not in a room yet */
 
-    s->player_name[0] = '\0';
+    s->user_name[0] = '\0';
     s->ts_start = 0;
 }
 
@@ -232,8 +230,8 @@ static int route_join(Session *s, const htttp_request_t *req, int room)
     /* roomid 0=new, >0=that room (htttp.md). The one id the dispatcher does
      * NOT validate: a JOIN asks for a room, it does not claim to be in one. */
     AdminMsg out = {.type = ADMIN_JOIN, .room_id = room};
-    auth_name(out.name, sizeof out.name);
-    snprintf(s->player_name, sizeof s->player_name, "%s", out.name);
+    auth_get_name(out.name, sizeof out.name);
+    snprintf(s->user_name, sizeof s->user_name, "%s", out.name);
     /* admin replies with ADMIN_SESSION; handled in the main loop. */
     return admin_send(s->admin_fd, &out) == 0 ? 200 : 500;
 }
@@ -311,7 +309,7 @@ static void session_dispatch(Session *s, session_t *sh,
     /* HISTORY, same shape as auth_offer() above: it owns its method end to
      * end (query, guest handling, the 409-while-playing refusal) and answers
      * on the wire itself. See include/tetrisd/history.h. */
-    if (history_offer(req, sh, s->player_name, s->session.phase))
+    if (history_offer(req, sh, s->user_name, s->session.phase))
         return;
 
     int status = 501; /* no row matched: the method does not exist here */
@@ -677,14 +675,14 @@ void session_main(int client_fd, int admin_fd)
     /* Pre-auth gate: owns sh until the client is an account or an accepted
      * guest. Must run before the poll loop starts - see
      * include/libtetrisauth/auth.h ("THE SEAM"). */
-    if (auth_login(&sh) != AUTH_OK)
+    if (auth_retry_handler(&sh) != AUTH_OK)
     {
         session_close(&sh);
         close(client_fd);
         close(admin_fd);
         return;
     }
-    auth_name(s.player_name, sizeof s.player_name);
+    auth_get_name(s.user_name, sizeof s.user_name);
     (void)log_send(LOG_INFO,
                    "operation=session_main event=authenticated client_fd=%d "
                    "status=0",
@@ -815,7 +813,7 @@ void session_main(int client_fd, int admin_fd)
                     AdminMsg go = {.type = ADMIN_GAMEOVER,
                                    .score = s.game.score};
                     admin_send(admin_fd, &go);
-                    history_db_insert(s.session.player_id, s.player_name,
+                    history_db_insert(s.session.player_id, s.user_name,
                                       s.game.score, s.game.lines, s.ts_start,
                                       (long long)time(NULL));
                 }
