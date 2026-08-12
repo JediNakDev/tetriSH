@@ -194,6 +194,9 @@ $(TEST_BIN_DIR)/test_race_cond: tests/stress/test_race_cond.c src/tetrisdb/runne
 $(TEST_BIN_DIR)/test_token: tests/unit/test_token.c src/libtetrisauth/lib/token.c src/libtetrisauth/lib/hex.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) -Isrc/libtetrisauth/lib $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lcrypto
 
+$(TEST_BIN_DIR)/test_rc: tests/integration/test_rc.c src/tetrislogd/config.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) -Isrc/libtetrisauth/lib $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
 $(TEST_BIN_DIR)/test_tetrisdb: tests/integration/test_tetrisdb.c $(BIN_DIR)/tetrisdb $(HEADERS)
 	$(CC) $(CFLAGS) tests/integration/test_tetrisdb.c -o $@ -lpthread
 
@@ -360,7 +363,7 @@ UNIT_TEST_BINS := $(TEST_BIN_DIR)/test_board $(TEST_BIN_DIR)/test_htttp \
 INTEGRATION_TEST_BINS := $(TEST_BIN_DIR)/test_session $(TEST_BIN_DIR)/test_logd \
 	$(TEST_BIN_DIR)/test_db $(TEST_BIN_DIR)/test_auth \
 	$(TEST_BIN_DIR)/test_tetrisdb $(TEST_BIN_DIR)/test_room $(TEST_BIN_DIR)/test_ctl \
-	$(TEST_BIN_DIR)/test_history
+	$(TEST_BIN_DIR)/test_history $(TEST_BIN_DIR)/test_rc
 
 E2E_TEST_BINS := $(TEST_BIN_DIR)/test_shell $(TEST_BIN_DIR)/test_tetrisu_terminal \
 	$(TEST_BIN_DIR)/test_shell_job_control $(TEST_BIN_DIR)/test_tetrisd_signals \
@@ -387,8 +390,8 @@ $(TEST_BINS): $(TEST_HEADERS)
 
 
 .PHONY: test test-fast test-unit test-integration test-e2e test-stress \
-	test-full test-live-runner test-sanitizer test-fuzz-smoke test-endurance \
-	test-coverage test-runner-selftest test-ci
+	test-full test-live-runner test-sanitizer test-stress-sanitizer test-stress-leaks \
+	test-fuzz-smoke test-endurance test-coverage test-runner-selftest test-ci
 
 test: test-fast
 
@@ -432,6 +435,29 @@ test-sanitizer:
 	$(MAKE) clean
 	$(MAKE) test-fast CFLAGS="$(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
 		LDFLAGS="$(LDFLAGS) -fsanitize=address,undefined"
+
+test-stress-sanitizer:
+	$(MAKE) clean
+	$(MAKE) dirs $(TEST_BIN_DIR)/test_load CFLAGS="$(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
+		LDFLAGS="$(LDFLAGS) -fsanitize=address,undefined"
+	SETTLE_MS=$${SETTLE_MS:-15000} LOAD_IN_S=$${LOAD_IN_S:-20} TEST_TIMEOUT_S=$${TEST_TIMEOUT_S:-300} \
+		./tests/support/run_all.sh full $(TEST_BIN_DIR)/test_load
+
+# macOS-only leak detection for the plain (non-sanitizer) test_load stress
+# scenarios (issue #117). Apple Clang's ASan has no LeakSanitizer, so this
+# covers the gap left by test-stress-sanitizer (#116), which is ASan-based
+# and Linux-only. No-ops with a clear message on other platforms rather than
+# duplicating that effort. See tests/support/leak_capture.sh for how it
+# captures one report per tetrisd/session process instead of one clobbered
+# stream.
+test-stress-leaks: dirs $(TEST_BIN_DIR)/test_load
+ifeq ($(shell uname),Darwin)
+	SETTLE_MS=$${SETTLE_MS:-15000} LOAD_IN_S=$${LOAD_IN_S:-20} TEST_TIMEOUT_S=$${TEST_TIMEOUT_S:-300} \
+		./tests/support/leak_capture.sh $(TEST_BIN_DIR)/test_load
+else
+	@echo "test-stress-leaks: 'leaks' is macOS-only; skipping on $(shell uname)."
+	@echo "test-stress-leaks: use 'make test-stress-sanitizer' for Linux/ASan leak detection instead."
+endif
 
 test-fuzz-smoke: dirs $(FUZZ_TEST_BINS)
 	./tests/support/run_all.sh full $(FUZZ_TEST_BINS)

@@ -226,6 +226,7 @@ static int make_fixture(char *root, size_t cap)
 
     char rc[4096];
     snprintf(rc, sizeof rc,
+             "db = on\n"
              "db_dir = var/db\n"
              "db_ipc = var/run/tetrisdb.sock\n"
              "db_sessions = 4\n"
@@ -706,6 +707,7 @@ static int test_real_runner_starts_through_cli(void)
     snprintf(jar, sizeof jar, "%s/%s", repo_root, TEST_JAR);
     char rc[4096];
     snprintf(rc, sizeof rc,
+             "db = on\n"
              "db_dir = var/db\n"
              "db_ipc = var/run/tetrisdb.sock\n"
              "db_sessions = 4\n"

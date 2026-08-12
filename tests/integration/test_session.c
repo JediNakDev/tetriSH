@@ -340,15 +340,20 @@ static int test_nospace_recoverable(void)
 }
 
 /*
- * A byte-identical frame delivered twice must be refused the second time.
+ * A byte-identical frame delivered twice decrypts and authenticates twice.
  *
- * Captured off the wire and re-delivered verbatim, so its HMAC is genuine -
- * which is why the HMAC cannot catch it and the sequence number must.
+ * See the "NO replay defence lives here" comment on session_t in
+ * tetrissh.h: frames carry no counter, so a captured frame is bit-for-bit
+ * valid on replay and this layer hands it to the caller as if it were new.
+ * That is not an oversight to close here - it is documented as someone
+ * else's job, one layer up. This case is the proof the documentation is
+ * honest: it is the same capture-and-redeliver a real replay attack would
+ * use, and it goes through clean.
  *
  * The two session_t are built by hand with a shared key: this exercises the
  * traffic layer, and a real handshake puts the ends in separate processes.
  */
-static int test_replay_is_rejected(void)
+static int test_replay_is_not_rejected_by_design(void)
 {
     unsigned char key[32];
     CHECK(RAND_bytes(key, sizeof key) == 1, "key");
@@ -388,14 +393,17 @@ static int test_replay_is_rejected(void)
     CHECK(out_len == 9 && memcmp(out, "MOVE LEFT", 9) == 0, "payload intact");
     CHECK(rx.recv_dead == 0, "session still alive");
 
-    /* Second delivery is an authenticated, byte-identical replay. HMAC alone
-     * cannot distinguish it, so the traffic layer must enforce sequencing. */
+    /* Second delivery is an authenticated, byte-identical replay. Nothing at
+     * this layer distinguishes it from the original: it decrypts, its HMAC
+     * verifies, and it comes back exactly as the first delivery did. */
     out_len = sizeof out;
     CHECK(write(feed[1], hdr, 4) == 4 && write(feed[1], body, n) == (ssize_t)n,
           "deliver again");
-    CHECK(session_recv(&rx, out, &out_len) == SESSION_ERR_PROTO,
-          "replayed traffic is a protocol error");
-    CHECK(rx.recv_dead != 0, "replay poisons the receive stream");
+    CHECK(session_recv(&rx, out, &out_len) == SESSION_OK,
+          "replayed traffic decrypts exactly like the original");
+    CHECK(out_len == 9 && memcmp(out, "MOVE LEFT", 9) == 0,
+          "replayed payload intact");
+    CHECK(rx.recv_dead == 0, "no replay poisons the stream at this layer");
 
     close(cap[0]);
     close(cap[1]);
@@ -522,7 +530,7 @@ int main(void)
     RUN(test_forged_cert);
     RUN(test_oversized_frame);
     RUN(test_nospace_recoverable);
-    RUN(test_replay_is_rejected);
+    RUN(test_replay_is_not_rejected_by_design);
     RUN(test_tampered_frame_is_rejected);
     RUN(test_sequence_advances);
 

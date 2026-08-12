@@ -1648,6 +1648,12 @@ static int read_event(FILE *events, char *event, size_t cap)
     return fgets(event, cap, events) != NULL ? 0 : -1;
 }
 
+/* Well under PIPE_STALL_DEADLINE_MS's external kill: the fake child is a
+ * freshly-forked local process, not a JVM, so real exchanges finish in low
+ * single-digit milliseconds and this leaves a wide margin before a stall
+ * test's own watchdog would have to intervene. */
+#define FAKE_PIPE_TIMEOUT_MS 200
+
 static void fake_opts(db_opts_t *opts, int control_fd, int event_fd,
                       size_t queue_cap)
 {
@@ -1657,6 +1663,7 @@ static void fake_opts(db_opts_t *opts, int control_fd, int event_fd,
     snprintf(opts->jar, sizeof(opts->jar), "%s", test_program);
     snprintf(opts->java, sizeof(opts->java), "%s", test_program);
     opts->queue_cap = queue_cap;
+    opts->timeout_ms = FAKE_PIPE_TIMEOUT_MS;
     (void)make_inheritable(control_fd);
     (void)make_inheritable(event_fd);
     (void)set_fd_env(FAKE_CONTROL_FD, control_fd);

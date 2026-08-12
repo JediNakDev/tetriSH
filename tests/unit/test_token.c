@@ -33,7 +33,7 @@
 
 #include <openssl/hmac.h>
 
-#include "token.h"
+#include "auth.h"
 
 /* The secret every case signs and verifies under: 32 bytes, the RFC 7518 3.2
  * minimum. Fixed rather than random, because the known-answer vector below

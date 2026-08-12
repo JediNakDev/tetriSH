@@ -85,7 +85,7 @@
 
 #include "libhtttp/htttp.h"
 #include "libtetrisauth/auth.h"
-#include "token.h"
+#include "auth.h"
 #include "secret.h"
 #include "libtetrisdb/schema.h"
 #include "libtetrisdb/socket/conf.h"

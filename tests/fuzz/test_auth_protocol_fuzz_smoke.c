@@ -8,7 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "token.h"
+#include "auth.h"
 #include "libtetrissh/tetrissh.h"
 #include "libtetrisutil/rc.h"
 #include "test_output.h"
