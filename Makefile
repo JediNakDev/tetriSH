@@ -43,13 +43,16 @@ SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 
 BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisdb $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
-.PHONY: all client clean dirs rc start
-all: dirs rc $(LIBS) $(BINS)
+.PHONY: all client clean dirs java rc start
+all: dirs rc java $(LIBS) $(BINS)
 
 start: clean all
 	./tetrish
 
 client: dirs rc tetrish $(BIN_DIR)/tetrisu
+
+java:
+	ant -f db/build.xml
 
 dirs:
 	@mkdir -p $(BIN_DIR) $(TEST_BIN_DIR) $(BENCHMARK_BIN_DIR) $(LIB_DIR) var/log var/run

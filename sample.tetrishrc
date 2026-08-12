@@ -17,7 +17,7 @@ log_level = info
 log_send_attempts = 2
 log_summary_secs = 30
 
-log_db       = on
+db           = on
 log_db_dir   = var/db_log
 log_db_jar   = db/dist/simpledb.jar
 log_db_java  = java
