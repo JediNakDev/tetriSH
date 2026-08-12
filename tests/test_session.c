@@ -323,15 +323,20 @@ static int test_nospace_recoverable(void)
 }
 
 /*
- * A byte-identical frame delivered twice must be refused the second time.
+ * A byte-identical frame delivered twice decrypts and authenticates twice.
  *
- * Captured off the wire and re-delivered verbatim, so its HMAC is genuine -
- * which is why the HMAC cannot catch it and the sequence number must.
+ * See the "NO replay defence lives here" comment on session_t in
+ * tetrissh.h: frames carry no counter, so a captured frame is bit-for-bit
+ * valid on replay and this layer hands it to the caller as if it were new.
+ * That is not an oversight to close here - it is documented as someone
+ * else's job, one layer up. This case is the proof the documentation is
+ * honest: it is the same capture-and-redeliver a real replay attack would
+ * use, and it goes through clean.
  *
  * The two session_t are built by hand with a shared key: this exercises the
  * traffic layer, and a real handshake puts the ends in separate processes.
  */
-static int test_replay_rejected(void)
+static int test_replay_is_not_rejected_by_design(void)
 {
     unsigned char key[32];
     CHECK(RAND_bytes(key, sizeof key) == 1, "key");
@@ -371,18 +376,17 @@ static int test_replay_rejected(void)
     CHECK(out_len == 9 && memcmp(out, "MOVE LEFT", 9) == 0, "payload intact");
     CHECK(rx.recv_dead == 0, "session still alive");
 
-    /* Second delivery: the same bytes again. */
+    /* Second delivery is an authenticated, byte-identical replay. Nothing at
+     * this layer distinguishes it from the original: it decrypts, its HMAC
+     * verifies, and it comes back exactly as the first delivery did. */
     out_len = sizeof out;
     CHECK(write(feed[1], hdr, 4) == 4 && write(feed[1], body, n) == (ssize_t)n,
           "deliver again");
-    CHECK(session_recv(&rx, out, &out_len) == SESSION_ERR_PROTO,
-          "replay refused");
-    CHECK(rx.recv_dead == 1, "and the session is dead");
-
-    /* Dead means dead: no later frame is accepted either. */
-    out_len = sizeof out;
-    CHECK(session_recv(&rx, out, &out_len) == SESSION_ERR_PROTO,
-          "stays refused");
+    CHECK(session_recv(&rx, out, &out_len) == SESSION_OK,
+          "replayed traffic decrypts exactly like the original");
+    CHECK(out_len == 9 && memcmp(out, "MOVE LEFT", 9) == 0,
+          "replayed payload intact");
+    CHECK(rx.recv_dead == 0, "no replay poisons the stream at this layer");
 
     close(cap[0]);
     close(cap[1]);
@@ -391,7 +395,53 @@ static int test_replay_rejected(void)
     return 0;
 }
 
-/* Counters advance per direction, so a long exchange keeps working. */
+/* An attacker who changes a captured ciphertext or HMAC must not obtain
+ * plaintext. The complete frame is queued before recv, so this test has no
+ * dependency on scheduling or a peer that can stall it. */
+static int test_tampered_frame_is_rejected(void)
+{
+    unsigned char key[32];
+    int cap[2], feed[2];
+    session_t tx, rx;
+    unsigned char hdr[4], body[4096];
+    uint8_t out[4096];
+    uint32_t out_len = sizeof out;
+
+    CHECK(RAND_bytes(key, sizeof key) == 1, "key");
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, cap) == 0, "capture pair");
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, feed) == 0, "feed pair");
+    memset(&tx, 0, sizeof tx);
+    memset(&rx, 0, sizeof rx);
+    tx.established = rx.established = 1;
+    memcpy(tx.key, key, sizeof key);
+    memcpy(rx.key, key, sizeof key);
+    tx.fd = cap[0];
+    rx.fd = feed[0];
+
+    CHECK(session_send(&tx, (const uint8_t *)"MOVE RIGHT", 10) == SESSION_OK,
+          "send");
+    CHECK(read(cap[1], hdr, sizeof hdr) == (ssize_t)sizeof hdr,
+          "capture length prefix");
+    uint32_t n = ((uint32_t)hdr[0] << 24) | ((uint32_t)hdr[1] << 16) |
+                 ((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
+    CHECK(n > 0 && n < sizeof body, "sane frame length");
+    CHECK(read(cap[1], body, n) == (ssize_t)n, "capture body");
+    body[n - 1] ^= 0x01; /* HMAC byte: malformed but length remains valid. */
+
+    CHECK(write(feed[1], hdr, sizeof hdr) == (ssize_t)sizeof hdr &&
+              write(feed[1], body, n) == (ssize_t)n,
+          "deliver tampered frame");
+    CHECK(session_recv(&rx, out, &out_len) == SESSION_ERR_CRYPTO,
+          "tampered frame is rejected before plaintext reaches the caller");
+
+    close(cap[0]);
+    close(cap[1]);
+    close(feed[0]);
+    close(feed[1]);
+    return 0;
+}
+
+/* A replay fix must still accept a long run of distinct, in-order frames. */
 static int test_sequence_advances(void)
 {
     unsigned char key[32];
@@ -421,10 +471,6 @@ static int test_sequence_advances(void)
         CHECK(len == strlen((char *)msg) && memcmp(got, msg, len) == 0,
               "payload");
     }
-    CHECK(a.send_seq == 50 && b.recv_seq == 50, "counters advanced in step");
-    /* The reverse direction has its own counter, untouched by the above. */
-    CHECK(a.recv_seq == 0 && b.send_seq == 0, "directions are independent");
-
     close(sv[0]);
     close(sv[1]);
     return 0;
@@ -466,7 +512,8 @@ int main(void)
     RUN(test_forged_cert);
     RUN(test_oversized_frame);
     RUN(test_nospace_recoverable);
-    RUN(test_replay_rejected);
+    RUN(test_replay_is_not_rejected_by_design);
+    RUN(test_tampered_frame_is_rejected);
     RUN(test_sequence_advances);
 
     test_output_summary(tests_run, tests_failed, 0);

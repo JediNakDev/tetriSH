@@ -30,8 +30,9 @@
 #include <unistd.h>
 
 #include "libtetrisdb/schema.h"
+#include "libtetrisdb/socket/conf.h"
 #include "libtetrisdb/socket/db.h"
-#include "libtetrisdb/socket/runner.h"
+#include "tetrisdb/runner.h"
 #include "tetrisd/history.h"
 
 #define TEST_ROOT "var/history_test"
@@ -161,7 +162,8 @@ static int start_runner(void)
           "fixture: create the run directory");
 
     db_runner_opts_t opts;
-    db_runner_opts_default(&opts);
+    memset(&opts, 0, sizeof(opts));
+    snprintf(opts.java, sizeof(opts.java), "%s", DB_DEFAULT_JAVA);
     snprintf(opts.dir, sizeof opts.dir, "%s", TEST_DB_DIR);
     snprintf(opts.jar, sizeof opts.jar, "%s", TEST_JAR);
     snprintf(opts.ipc, sizeof opts.ipc, "%s", TEST_SOCK);
@@ -199,7 +201,7 @@ static int write_rc(void)
 static int query(const char *sql, char *body, size_t cap)
 {
     db_socket_opts_t opts;
-    db_socket_opts_default(&opts);
+    memset(&opts, 0, sizeof(opts));
     snprintf(opts.sock, sizeof opts.sock, "%s", TEST_SOCK);
     opts.timeout_ms = 8000;
 

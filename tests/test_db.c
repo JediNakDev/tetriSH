@@ -40,8 +40,9 @@
 
 #include "libtetrisdb/pipe/db.h"
 #include "libtetrisdb/schema.h"
+#include "libtetrisdb/socket/conf.h"
 #include "libtetrisdb/socket/db.h"
-#include "libtetrisdb/socket/runner.h"
+#include "tetrisdb/runner.h"
 
 #define TEST_DIR "var/db_test"
 #define TEST_JAR "db/dist/simpledb.jar"
@@ -576,7 +577,7 @@ static void stop_peer(pid_t pid, int lfd)
 
 static void test_socket_opts(db_socket_opts_t *opts)
 {
-    db_socket_opts_default(opts);
+    memset(opts, 0, sizeof(*opts));
     snprintf(opts->sock, sizeof(opts->sock), "%s", TEST_SOCK);
     opts->timeout_ms = TEST_TIMEOUT_MS;
 }
@@ -591,7 +592,7 @@ static int test_socket_open_without_a_runner(void)
     (void)unlink(TEST_SOCK);
     CHECK(db_socket_open(&opts) == NULL, "opened a connection to nothing");
 
-    db_socket_opts_default(&opts);
+    memset(&opts, 0, sizeof(opts));
     opts.sock[0] = '\0';
     CHECK(db_socket_open(&opts) == NULL, "opened with no socket path set");
     return 0;
@@ -895,7 +896,8 @@ static int test_bad_sql_is_counted(void)
  */
 static void test_runner_opts(db_runner_opts_t *opts)
 {
-    db_runner_opts_default(opts);
+    memset(opts, 0, sizeof(*opts));
+    snprintf(opts->java, sizeof(opts->java), "%s", DB_DEFAULT_JAVA);
     snprintf(opts->dir, sizeof(opts->dir), "%s", TEST_DIR);
     snprintf(opts->jar, sizeof(opts->jar), "%s", TEST_JAR);
     snprintf(opts->ipc, sizeof(opts->ipc), "%s", TEST_SOCK);
