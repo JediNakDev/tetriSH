@@ -7,7 +7,7 @@
  * section starts the real jar and visibly skips when java or the jar is
  * unavailable.
  *
- * Run from the repo root: make bin/test_tetrisdb && ./bin/test_tetrisdb */
+ * Run from the repo root: make bin/tests/test_tetrisdb && ./bin/tests/test_tetrisdb */
 
 #include <errno.h>
 #include <fcntl.h>

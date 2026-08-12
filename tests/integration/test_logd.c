@@ -245,6 +245,70 @@ static int send_raw(const void *data, size_t len)
     return n == (ssize_t)len ? 0 : -1;
 }
 
+static int count_occurrences(const char *haystack, const char *needle)
+{
+    int count = 0;
+
+    for (const char *p = haystack; (p = strstr(p, needle)) != NULL; p++)
+        count++;
+    return count;
+}
+
+/* The only control byte a rendered log may contain is its record terminator. */
+static int has_unsafe_control_byte(const char *buf)
+{
+    for (const unsigned char *p = (const unsigned char *)buf; *p != '\0'; p++)
+    {
+        if (*p != '\n' && (*p < 0x20 || *p == 0x7f))
+            return 1;
+    }
+    return 0;
+}
+
+static int producer_send_sequence(int producer)
+{
+    char maximum[LOG_MSG_MAX];
+    int prefix;
+
+    if (log_open(SOCK_PATH) != 0)
+        return -1;
+
+    if (log_send(LOG_INFO, "seq=p%d/n0 small", producer) != 0 ||
+        log_send(LOG_INFO, "seq=p%d/n1 typical payload=room-42 score=9001",
+                 producer) != 0 ||
+        log_send(LOG_INFO,
+                 "seq=p%d/n2 controls=\n\r\t\x1b\x7f\x01"
+                 "binary=\x80\xff" "end",
+                 producer) != 0 ||
+        log_send(LOG_INFO, "seq=p%d/n3 final", producer) != 0 ||
+        log_send(LOG_INFO, "%s", "") != 0)
+    {
+        log_close();
+        return -1;
+    }
+
+    if (producer == 0)
+    {
+        prefix = snprintf(maximum, sizeof(maximum), "seq=p0/n4 maximum:");
+        if (prefix < 0 || (size_t)prefix >= sizeof(maximum))
+        {
+            log_close();
+            return -1;
+        }
+        memset(maximum + prefix, 'M', sizeof(maximum) - (size_t)prefix - 1);
+        maximum[sizeof(maximum) - 2] = 'Z';
+        maximum[sizeof(maximum) - 1] = '\0';
+        if (log_send(LOG_INFO, "%s", maximum) != 0)
+        {
+            log_close();
+            return -1;
+        }
+    }
+
+    log_close();
+    return 0;
+}
+
 #define CTL_SOCK_PATH "var/run/test_logd_ctl.sock"
 
 /*
@@ -597,6 +661,95 @@ static int test_malformed_and_injection(void)
     return 0;
 }
 
+/*
+ * The public sender and the real daemon must preserve complete datagrams from
+ * independent producers. The sequence numbers assert each producer's order
+ * without inventing an order between the two producers.
+ */
+static int test_datagram_boundaries_and_hostile_payloads(void)
+{
+    pid_t daemon = start_logd("log_level = debug\n");
+    CHECK(daemon > 0, "daemon did not start");
+
+    /* A datagram one byte larger than the protocol cannot become a partial
+     * record. Its distinctive payload must never reach the file. */
+    unsigned char oversized[sizeof(log_msg_t) + 1];
+    log_msg_t malformed;
+    memset(&malformed, 0, sizeof(malformed));
+    malformed.pid = 9999;
+    malformed.level = LOG_ERROR;
+    snprintf(malformed.msg, sizeof(malformed.msg),
+             "oversized-record-must-not-appear");
+    memcpy(oversized, &malformed, sizeof(malformed));
+    oversized[sizeof(malformed)] = 0xa5;
+    CHECK(send_raw(oversized, sizeof(oversized)) == 0,
+          "oversized datagram not sent");
+
+    pid_t producers[2];
+    for (int i = 0; i < 2; i++)
+    {
+        producers[i] = fork();
+        CHECK(producers[i] >= 0, "producer fork failed");
+        if (producers[i] == 0)
+            _exit(producer_send_sequence(i) == 0 ? 0 : 1);
+    }
+
+    for (int i = 0; i < 2; i++)
+    {
+        int status = 0;
+        CHECK(waitpid(producers[i], &status, 0) == producers[i],
+              "producer waitpid failed");
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+              "producer could not send its sequence");
+    }
+
+    CHECK(wait_for_count("seq=p", 9) == 9,
+          "accepted sequence records are missing or duplicated");
+    CHECK(stop_logd(daemon) == 0, "daemon exited non-zero");
+
+    char buf[8192];
+    CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
+    CHECK(strstr(buf, "oversized-record-must-not-appear") == NULL,
+          "oversized datagram was partially logged");
+    CHECK(strstr(buf, "malformed=1") != NULL,
+          "oversized datagram was not rejected");
+
+    for (int producer = 0; producer < 2; producer++)
+    {
+        const char *previous = NULL;
+        for (int sequence = 0; sequence < 4; sequence++)
+        {
+            char needle[32];
+            snprintf(needle, sizeof(needle), "seq=p%d/n%d", producer,
+                     sequence);
+            CHECK(count_occurrences(buf, needle) == 1,
+                  "accepted sequence was not logged exactly once");
+            const char *current = strstr(buf, needle);
+            CHECK(previous == NULL || current > previous,
+                  "one producer's datagrams were reordered");
+            previous = current;
+        }
+
+        char empty_record[48];
+        snprintf(empty_record, sizeof(empty_record), "pid=%d: \n",
+                 (int)producers[producer]);
+        CHECK(count_occurrences(buf, empty_record) == 1,
+              "empty payload was not one complete record");
+    }
+
+    const char *maximum = strstr(buf, "seq=p0/n4 maximum:");
+    CHECK(maximum != NULL, "maximum accepted payload missing");
+    const char *maximum_end = strchr(maximum, '\n');
+    CHECK(maximum_end != NULL &&
+              (size_t)(maximum_end - maximum) == LOG_MSG_MAX - 1,
+          "maximum accepted payload was truncated or split");
+    CHECK(strstr(buf, "seq=p0/n2 controls=......binary=") != NULL,
+          "hostile control bytes were not safely represented");
+    CHECK(has_unsafe_control_byte(buf) == 0,
+          "payload retained a terminal control byte");
+    return 0;
+}
+
 /* SIGHUP after the file is moved aside: the daemon must write to a fresh
  * file, which is how rotation works. */
 static int test_rotation(void)
@@ -898,6 +1051,8 @@ int main(void)
     run("rc accessors are silent", test_rc_accessors_are_silent);
     run("level filter", test_level_filter);
     run("malformed + log injection", test_malformed_and_injection);
+    run("datagram boundaries + hostile payloads",
+        test_datagram_boundaries_and_hostile_payloads);
     run("SIGHUP rotation", test_rotation);
     run("sender survives restart", test_sender_survives_restart);
     run("burst never blocks sender", test_burst_never_blocks);

@@ -25,7 +25,9 @@
 #define DEFAULT_SETTLE_MS 5000
 #define DEFAULT_LOAD_IN_S 2000
 #define DEFAULT_COMMAND_INTERVAL_MS 100
+#define DEFAULT_HEARTBEAT_MS 10000
 #define DEFAULT_ONE_ROOM_ID 42
+#define REQUIRED_CLIENTS 254
 
 static const int distributed_room_sizes[] = {
     9, 21, 4, 16, 13, 1, 27, 7, 18, 11, 4, 23, 10, 14, 1, 20, 8, 17, 6, 24,
@@ -61,6 +63,7 @@ typedef struct
     int settle_ms;
     int load_in_s;
     int command_interval_ms;
+    int heartbeat_ms;
     int one_room_id;
 } TestConfig;
 
@@ -68,8 +71,38 @@ static TestConfig config = {
     .settle_ms = DEFAULT_SETTLE_MS,
     .load_in_s = DEFAULT_LOAD_IN_S,
     .command_interval_ms = DEFAULT_COMMAND_INTERVAL_MS,
+    .heartbeat_ms = DEFAULT_HEARTBEAT_MS,
     .one_room_id = DEFAULT_ONE_ROOM_ID,
 };
+
+typedef enum
+{
+    LOAD_CONNECTING,
+    LOAD_CONNECTED,
+    LOAD_GUEST_SENT,
+    LOAD_JOIN_SENT,
+    LOAD_JOINED,
+    LOAD_STARTED,
+    LOAD_INITIAL_STATE,
+    LOAD_COMMAND_LOAD,
+    LOAD_POST_LOAD_STATE,
+    LOAD_DISCONNECTED,
+} LoadPhase;
+
+typedef struct
+{
+    LoadPhase phase;
+    long last_progress_ms;
+    unsigned long commands_offered;
+    unsigned long commands_sent;
+    unsigned long received_frames;
+    unsigned long disconnects;
+    ClientEvent last_event;
+    bool authenticated;
+    bool joined;
+    bool initial_state;
+    bool post_load_state;
+} ClientProgress;
 
 static int read_config_int(const char *name, int current, int min, int max,
                            int *result)
@@ -104,6 +137,8 @@ static int read_config(void)
                    read_config_int("COMMAND_INTERVAL_MS",
                                    config.command_interval_ms, 1, INT_MAX,
                                    &config.command_interval_ms) == 0 &&
+                   read_config_int("HEARTBEAT_MS", config.heartbeat_ms, 1,
+                                   INT_MAX, &config.heartbeat_ms) == 0 &&
                    read_config_int("ONE_ROOM_ID", config.one_room_id, 1,
                                    UINT8_MAX, &config.one_room_id) == 0
                ? 0
@@ -122,6 +157,99 @@ static void pause_ms(int ms)
     struct timespec ts = {.tv_sec = ms / 1000,
                           .tv_nsec = (long)(ms % 1000) * 1000000L};
     nanosleep(&ts, NULL);
+}
+
+static const char *load_phase_name(LoadPhase phase)
+{
+    switch (phase)
+    {
+    case LOAD_CONNECTING:
+        return "connect";
+    case LOAD_CONNECTED:
+        return "secure handshake";
+    case LOAD_GUEST_SENT:
+        return "guest authentication";
+    case LOAD_JOIN_SENT:
+        return "room join";
+    case LOAD_JOINED:
+        return "join acknowledgement";
+    case LOAD_STARTED:
+        return "room start";
+    case LOAD_INITIAL_STATE:
+        return "initial state";
+    case LOAD_COMMAND_LOAD:
+        return "command load";
+    case LOAD_POST_LOAD_STATE:
+        return "post-load state";
+    case LOAD_DISCONNECTED:
+        return "disconnect";
+    }
+    return "unknown";
+}
+
+static void set_phase(ClientProgress *progress, LoadPhase phase)
+{
+    progress->phase = phase;
+    progress->last_progress_ms = now_ms();
+}
+
+static const char *event_name(ClientEvent event)
+{
+    switch (event)
+    {
+    case CLI_EV_GAME:
+        return "game state";
+    case CLI_EV_SESSION:
+        return "session state";
+    case CLI_EV_RESULT:
+        return "game result";
+    case CLI_EV_REJECT:
+        return "rejection";
+    case CLI_EV_DISCONNECT:
+        return "disconnect";
+    case CLI_EV_HISTORY:
+        return "history";
+    case CLI_EV_AUTH_OK:
+        return "guest acknowledgement";
+    case CLI_EV_AUTH_REPLY:
+        return "authentication reply";
+    case CLI_EV_NONE:
+        return "none";
+    }
+    return "unknown";
+}
+
+static void note_received_frame(ClientProgress *progress, ClientEvent event)
+{
+    progress->received_frames++;
+    progress->last_event = event;
+    progress->last_progress_ms = now_ms();
+}
+
+static void report_client_failure(const Scenario *scenario, const char *stage,
+                                  int client, const ClientProgress progress[],
+                                  long started_ms)
+{
+    if (client < 0 || client >= REQUIRED_CLIENTS)
+    {
+        test_output_failure_detailf(
+            __FILE__, __LINE__,
+            "scenario=%s client=none phase=%s elapsed_ms=%ld",
+            scenario->name, stage, now_ms() - started_ms);
+        return;
+    }
+
+    const ClientProgress *p = &progress[client];
+    test_output_failure_detailf(
+        __FILE__, __LINE__,
+        "scenario=%s client=%d phase=%s elapsed_ms=%ld "
+        "last_progress=%s last_progress_ms=%ld offered=%lu sent=%lu "
+        "received=%lu disconnects=%lu",
+        scenario->name, client, load_phase_name(p->phase),
+        now_ms() - started_ms, event_name(p->last_event),
+        now_ms() - p->last_progress_ms,
+        p->commands_offered, p->commands_sent, p->received_frames,
+        p->disconnects);
 }
 
 static int reserve_port(void)
@@ -175,61 +303,91 @@ static int expected_room(ScenarioLayout layout, int client)
     return -1;
 }
 
-static int service_once(Client clients[], bool joined[], int games[],
-                        ScenarioLayout layout, int timeout_ms)
+static int service_once(Client clients[], ClientProgress progress[],
+                        int games[], ScenarioLayout layout, int timeout_ms,
+                        bool command_load, int *failed_client)
 {
-    struct pollfd fds[MAX_SESSIONS];
-    for (int i = 0; i < MAX_SESSIONS; i++)
+    struct pollfd fds[REQUIRED_CLIENTS];
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
     {
         fds[i].fd = client_fd(&clients[i]);
         fds[i].events = POLLIN;
         fds[i].revents = 0;
     }
-    if (poll(fds, MAX_SESSIONS, timeout_ms) < 0)
+    if (poll(fds, REQUIRED_CLIENTS, timeout_ms) < 0)
         return -1;
-    for (int i = 0; i < MAX_SESSIONS; i++)
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
     {
         if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
             continue;
         ClientEvent ev = client_service(&clients[i]);
         if (ev == CLI_EV_DISCONNECT || ev == CLI_EV_REJECT)
+        {
+            *failed_client = i;
             return -1;
+        }
+        if (ev != CLI_EV_NONE)
+            note_received_frame(&progress[i], ev);
+        if (ev == CLI_EV_AUTH_OK)
+            progress[i].authenticated = true;
         if (ev == CLI_EV_SESSION &&
             clients[i].session.room_id == expected_room(layout, i))
-            joined[i] = true;
+        {
+            progress[i].joined = true;
+            set_phase(&progress[i], LOAD_JOINED);
+        }
         if (ev == CLI_EV_GAME)
+        {
             games[i]++;
+            if (command_load)
+                set_phase(&progress[i], LOAD_COMMAND_LOAD);
+        }
     }
     return 0;
 }
 
-static int service_until(Client clients[], bool joined[], int games[],
-                         ScenarioLayout layout, int timeout_ms, bool need_games)
+static int service_until(Client clients[], ClientProgress progress[],
+                         int games[], ScenarioLayout layout, int timeout_ms,
+                         bool need_games, bool command_load,
+                         int *failed_client)
 {
     long deadline = now_ms() + timeout_ms;
     while (now_ms() < deadline)
     {
-        if (service_once(clients, joined, games, layout, 20) != 0)
+        if (service_once(clients, progress, games, layout, 20, command_load,
+                         failed_client) != 0)
             return -1;
 
         bool done = true;
-        for (int i = 0; i < MAX_SESSIONS; i++)
-            if (!joined[i] || (need_games && games[i] == 0))
+        for (int i = 0; i < REQUIRED_CLIENTS; i++)
+            if (!progress[i].authenticated || !progress[i].joined ||
+                (need_games && games[i] == 0))
                 done = false;
         if (done)
             return 0;
     }
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
+        if (!progress[i].authenticated || !progress[i].joined ||
+            (need_games && games[i] == 0))
+        {
+            *failed_client = i;
+            break;
+        }
     return -1;
 }
 
-static void stop_daemon(TestEnv *env)
+static int stop_daemon(TestEnv *env)
 {
     if (env->daemon > 0)
     {
-        kill(env->daemon, SIGTERM);
-        waitpid(env->daemon, NULL, 0);
+        int status;
+        if (kill(env->daemon, SIGTERM) != 0 ||
+            waitpid(env->daemon, &status, 0) != env->daemon)
+            return -1;
         env->daemon = -1;
+        return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
     }
+    return 0;
 }
 
 static void clean_env(TestEnv *env)
@@ -298,59 +456,149 @@ static int start_daemon(TestEnv *env)
     }
     if (env->daemon < 0 || wait_for_socket(env->ctl_path, 3000) != 0)
     {
-        stop_daemon(env);
+        (void)stop_daemon(env);
         clean_env(env);
         return -1;
     }
     return port;
 }
 
-static int start_rooms(Client clients[], ScenarioLayout layout)
+static int start_rooms(Client clients[], ClientProgress progress[],
+                       ScenarioLayout layout, int *failed_client)
 {
     bool started[UINT8_MAX + 1] = {false};
-    for (int i = 0; i < MAX_SESSIONS; i++)
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
     {
         int room = expected_room(layout, i);
         if (!started[room])
         {
             if (client_start(&clients[i]) != 0)
+            {
+                *failed_client = i;
                 return -1;
+            }
             started[room] = true;
         }
+        set_phase(&progress[i], LOAD_STARTED);
     }
     return 0;
 }
 
-static int apply_command_load(Client clients[], bool joined[], int games[],
-                              ScenarioLayout layout)
+static void print_heartbeat(const Scenario *scenario,
+                            const ClientProgress progress[], long started_ms,
+                            const char *window)
 {
-    long load_end = now_ms() + config.load_in_s * 1000;
-    long next_commands = now_ms();
+    unsigned long offered = 0, sent = 0, received = 0, disconnects = 0;
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
+    {
+        offered += progress[i].commands_offered;
+        sent += progress[i].commands_sent;
+        received += progress[i].received_frames;
+        disconnects += progress[i].disconnects;
+    }
+    printf("HEARTBEAT scenario=%s window=%s elapsed_ms=%ld offered=%lu "
+           "sent=%lu received=%lu disconnects=%lu\n",
+           scenario->name, window, now_ms() - started_ms, offered, sent,
+           received, disconnects);
+    fflush(stdout);
+}
+
+static int verify_progress_window(const ClientProgress progress[],
+                                  int *failed_client)
+{
+    long now = now_ms();
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
+        if (now - progress[i].last_progress_ms > config.settle_ms)
+        {
+            *failed_client = i;
+            return -1;
+        }
+    return 0;
+}
+
+static int verify_command_reconciliation(const ClientProgress progress[],
+                                         int *failed_client)
+{
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
+        if (progress[i].commands_offered == 0 ||
+            progress[i].commands_offered != progress[i].commands_sent ||
+            progress[i].received_frames == 0)
+        {
+            *failed_client = i;
+            return -1;
+        }
+    return 0;
+}
+
+static int verify_final_contract(const ClientProgress progress[],
+                                 int *failed_client)
+{
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
+        if (!progress[i].authenticated || !progress[i].joined ||
+            !progress[i].initial_state || !progress[i].post_load_state ||
+            progress[i].disconnects != 1 ||
+            progress[i].commands_offered != progress[i].commands_sent)
+        {
+            *failed_client = i;
+            return -1;
+        }
+    return 0;
+}
+
+static int apply_command_load(Client clients[], ClientProgress progress[],
+                              int games[], ScenarioLayout layout,
+                              const Scenario *scenario, long started_ms,
+                              int *failed_client)
+{
+    long load_start = now_ms();
+    long load_end = load_start + config.load_in_s * 1000L;
+    long next_commands = load_start;
+    long next_heartbeat = load_start;
     int command = 0;
 
-    while (now_ms() < load_end)
+    print_heartbeat(scenario, progress, started_ms, "start");
+    while (next_commands < load_end)
     {
         long now = now_ms();
         if (now >= next_commands)
         {
-            for (int i = 0; i < MAX_SESSIONS; i++)
+            for (int i = 0; i < REQUIRED_CLIENTS; i++)
+            {
+                progress[i].commands_offered++;
                 if (client_move(&clients[i], command & 1) != 0)
+                {
+                    *failed_client = i;
                     return -1;
+                }
+                progress[i].commands_sent++;
+            }
             command++;
 
             /* Average clickers reach 5-7 clicks per second. A 100 ms
              * interval deliberately tests a faster 10 clicks per second. */
-            next_commands = now + config.command_interval_ms;
+            next_commands += config.command_interval_ms;
         }
 
         long wait_until = next_commands < load_end ? next_commands : load_end;
         int timeout_ms = (int)(wait_until - now_ms());
         if (timeout_ms < 0)
             timeout_ms = 0;
-        if (service_once(clients, joined, games, layout, timeout_ms) != 0)
+        if (service_once(clients, progress, games, layout, timeout_ms, true,
+                         failed_client) != 0)
             return -1;
+        now = now_ms();
+        if (now >= next_heartbeat)
+        {
+            if (verify_progress_window(progress, failed_client) != 0)
+                return -1;
+            print_heartbeat(scenario, progress, started_ms, "active");
+            next_heartbeat = now + config.heartbeat_ms;
+        }
     }
-    return 0;
+    if (verify_command_reconciliation(progress, failed_client) != 0)
+        return -1;
+    print_heartbeat(scenario, progress, started_ms, "complete");
+    return verify_progress_window(progress, failed_client);
 }
 
 static int silence_stdout(void)
@@ -384,11 +632,13 @@ static int run_scenario(const Scenario *scenario)
 {
     TestEnv env;
     static Client clients[MAX_SESSIONS];
-    bool joined[MAX_SESSIONS] = {false};
     int games[MAX_SESSIONS] = {0};
+    ClientProgress progress[MAX_SESSIONS] = {0};
     const char *stage = "setup";
     int connected = 0;
+    int failed_client = -1;
     int saved_stdout = -1;
+    long started_ms = now_ms();
     int port = start_daemon(&env);
     if (port < 0)
         goto fail;
@@ -397,45 +647,92 @@ static int run_scenario(const Scenario *scenario)
     if (getenv("TETRISH_TEST_VERBOSE") == NULL &&
         (saved_stdout = silence_stdout()) < 0)
         goto fail_clients;
-    for (; connected < MAX_SESSIONS; connected++)
+    for (; connected < REQUIRED_CLIENTS; connected++)
     {
         int room = expected_room(scenario->layout, connected);
-        if (room < 1 || room > UINT8_MAX ||
-            client_connect(&clients[connected], "127.0.0.1", port,
-                           env.ca_path) != 0 ||
-            client_guest(&clients[connected]) != 0 ||
-            client_join(&clients[connected], (uint8_t)room) != 0)
+        set_phase(&progress[connected], LOAD_CONNECTING);
+        if (room < 1 || room > UINT8_MAX)
+        {
+            failed_client = connected;
             goto fail_clients;
+        }
+        if (client_connect(&clients[connected], "127.0.0.1", port,
+                           env.ca_path) != 0)
+        {
+            failed_client = connected;
+            test_output_failure_detailf(
+                __FILE__, __LINE__,
+                "scenario=%s expected_clients=%d connected_clients=%d",
+                scenario->name, REQUIRED_CLIENTS, connected);
+            goto fail_clients;
+        }
+        set_phase(&progress[connected], LOAD_CONNECTED);
+        if (client_guest(&clients[connected]) != 0)
+        {
+            failed_client = connected;
+            goto fail_clients;
+        }
+        set_phase(&progress[connected], LOAD_GUEST_SENT);
+        if (client_join(&clients[connected], (uint8_t)room) != 0)
+        {
+            failed_client = connected;
+            goto fail_clients;
+        }
+        set_phase(&progress[connected], LOAD_JOIN_SENT);
     }
     int restore_result = restore_stdout(saved_stdout);
     saved_stdout = -1;
     if (restore_result != 0)
         goto fail_clients;
 
-    stage = "join acknowledgements";
-    if (service_until(clients, joined, games, scenario->layout,
-                      config.settle_ms, false) != 0)
+    stage = "guest authentication and join acknowledgements";
+    if (service_until(clients, progress, games, scenario->layout,
+                      config.settle_ms, false, false, &failed_client) != 0)
         goto fail_clients;
     stage = "start rooms";
-    if (start_rooms(clients, scenario->layout) != 0)
+    if (start_rooms(clients, progress, scenario->layout, &failed_client) != 0)
         goto fail_clients;
     stage = "initial game state";
-    if (service_until(clients, joined, games, scenario->layout,
-                      config.settle_ms, true) != 0)
+    if (service_until(clients, progress, games, scenario->layout,
+                      config.settle_ms, true, false, &failed_client) != 0)
         goto fail_clients;
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
+    {
+        progress[i].initial_state = true;
+        set_phase(&progress[i], LOAD_INITIAL_STATE);
+    }
 
     memset(games, 0, sizeof games);
     stage = "command load";
-    if (apply_command_load(clients, joined, games, scenario->layout) != 0)
+    if (apply_command_load(clients, progress, games, scenario->layout,
+                           scenario, started_ms, &failed_client) != 0)
         goto fail_clients;
+    memset(games, 0, sizeof games);
     stage = "state broadcast";
-    if (service_until(clients, joined, games, scenario->layout,
-                      config.settle_ms, true) != 0)
+    if (service_until(clients, progress, games, scenario->layout,
+                      config.settle_ms, true, false, &failed_client) != 0)
         goto fail_clients;
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
+    {
+        progress[i].post_load_state = true;
+        set_phase(&progress[i], LOAD_POST_LOAD_STATE);
+    }
 
-    for (int i = 0; i < MAX_SESSIONS; i++)
+    stage = "disconnect";
+    for (int i = 0; i < REQUIRED_CLIENTS; i++)
+    {
         client_disconnect(&clients[i]);
-    stop_daemon(&env);
+        progress[i].disconnects++;
+        set_phase(&progress[i], LOAD_DISCONNECTED);
+    }
+    if (verify_final_contract(progress, &failed_client) != 0)
+        goto fail_clients;
+    stage = "graceful daemon shutdown";
+    if (stop_daemon(&env) != 0)
+    {
+        failed_client = 0;
+        goto fail_clients;
+    }
     clean_env(&env);
     return 0;
 
@@ -443,11 +740,11 @@ fail_clients:
     restore_stdout(saved_stdout);
     for (int i = 0; i < connected; i++)
         client_disconnect(&clients[i]);
-    stop_daemon(&env);
+    (void)stop_daemon(&env);
     clean_env(&env);
 fail:
-    test_output_failure_detailf(__FILE__, __LINE__, "%s stage failed: %s",
-                                scenario->name, stage);
+    report_client_failure(scenario, stage, failed_client, progress,
+                          started_ms);
     return -1;
 }
 
@@ -461,15 +758,16 @@ int main(void)
     int failed = 0;
 
     test_output_begin("test_load");
-    if (read_config() != 0)
+    if (MAX_SESSIONS < REQUIRED_CLIENTS || read_config() != 0)
     {
-        test_output_fail("valid runtime configuration");
+        test_output_fail("required capacity and runtime configuration");
         test_output_summary(1, 1, 0);
         return 1;
     }
-    printf("SETTLE_MS=%d LOAD_IN_S=%d COMMAND_INTERVAL_MS=%d ONE_ROOM_ID=%d\n",
-           config.settle_ms, config.load_in_s, config.command_interval_ms,
-           config.one_room_id);
+    printf("clients=%d SETTLE_MS=%d LOAD_IN_S=%d COMMAND_INTERVAL_MS=%d "
+           "HEARTBEAT_MS=%d ONE_ROOM_ID=%d\n",
+           REQUIRED_CLIENTS, config.settle_ms, config.load_in_s,
+           config.command_interval_ms, config.heartbeat_ms, config.one_room_id);
     for (size_t i = 0; i < sizeof scenarios / sizeof scenarios[0]; i++)
     {
         if (run_scenario(&scenarios[i]) == 0)

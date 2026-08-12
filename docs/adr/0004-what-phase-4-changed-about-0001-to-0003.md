@@ -123,7 +123,7 @@ Under `dspawn` it is finding 1's bug, which belongs to `resolve_root()` and shou
 base64url and the JSON reader are statics inside `src/libtetrisauth/jwt.c`, which is what #53 decided: "One file pair, `src/libtetrisauth/jwt.c` + `include/libtetrisauth/jwt.h`, with base64url and the JSON layer as statics inside it."
 The split had exported `json_iter_t`, `json_member_t` and `json_kind_t` across two headers with one consumer each, against the same ticket's "never builds a value model".
 
-`bin/test_jwt` still compiles the source and links `-lcrypto` only, so the portability claim stays a build failure rather than a review comment.
+`bin/tests/test_jwt` still compiles the source and links `-lcrypto` only, so the portability claim stays a build failure rather than a review comment.
 
 ## Consequences
 

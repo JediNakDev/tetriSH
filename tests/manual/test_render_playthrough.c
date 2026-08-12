@@ -23,9 +23,9 @@
  * wrong.
  *
  * Build:  make gui
- * Run:    ./bin/test_render_playthrough
+ * Run:    ./bin/tests/test_render_playthrough
  *             interactive: n/space next, p prev, q quit
- *         ./bin/test_render_playthrough --dump
+ *         ./bin/tests/test_render_playthrough --dump
  *             headless: prints every milestone + PASS/FAIL, exit code =
  * failures
  *
@@ -515,8 +515,8 @@ static int run_dump(void)
         }
     }
 
-    printf("\n%s: %d/%d checks failed\n",
-           failures ? "FAILURES" : "ALL CHECKS PASSED", failures, N_STEPS);
+    printf("\nSummary: %d passed, %d failed, 0 skipped, %d total\n",
+           N_STEPS - failures, failures, N_STEPS);
     return failures ? 1 : 0;
 }
 

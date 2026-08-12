@@ -88,7 +88,7 @@ File-descriptor argument strings are prepared before `fork()`, and all parsing, 
 `tests/test_load.c` is the end-to-end load check.
 It exercises the full 254-session capacity as one room, as 254 one-player rooms, and as 20 rooms containing a fixed uneven distribution of players.
 Every independently encrypted and guest-authenticated client sends moves at 10 commands per second, and every client must receive game-state broadcasts before a graceful daemon shutdown.
-The timing and single-room identifier can be overridden at runtime, for example: `SETTLE_MS=8000 LOAD_MS=10000 COMMAND_INTERVAL_MS=100 ONE_ROOM_ID=42 ./bin/test_load`.
+The timing and single-room identifier can be overridden at runtime, for example: `SETTLE_MS=8000 LOAD_MS=10000 COMMAND_INTERVAL_MS=100 ONE_ROOM_ID=42 ./bin/tests/test_load`.
 Unset values retain their defaults, and invalid or out-of-range values fail before a daemon starts.
 Connection and daemon diagnostics are hidden by default; set `TETRISH_TEST_VERBOSE=1` to show them.
 
@@ -263,7 +263,7 @@ Both daemons resolve by bare name under `dspawn2`, since `execvp` inherits the
 tetrisu [server-ip] [port]         # default 127.0.0.1:listen_port
 ```
 
-The client always talks to a real server. `bin/test_client` drives the same
+The client always talks to a real server. `bin/tests/test_client` drives the same
 `client_*` API headlessly against a running `tetrisd`, which is how the push
 path is exercised without a terminal.
 
@@ -696,8 +696,15 @@ layout, and none should have to inherit the rules engine.
 ## Testing
 
 ```sh
-make test
+make test-fast          # ordinary local and pull-request gate
+make test-full          # live database, stress, and deterministic render gates
+make test-sanitizer     # ASan + UBSan fast profile
+make test-fuzz-smoke    # deterministic parser fuzz smoke
+make test-endurance     # one-hour load profile
+make test-coverage      # diagnostic line and branch reports
 ```
+
+Test executables are built under `bin/tests/`; `bin/` itself is reserved for production programs.
 
 Runs nine suites with no network and no server: `libhtttp` grammar including
 injection and boundary cases, the tetrissh handshake and framing, the logging
@@ -715,7 +722,7 @@ Anything needing a live runner - the `tdb_start`/`tdb_submit`/`tdb_stop` path,
 that jar: `javac` needs `zql.jar` and `jline` on its classpath, and those are
 third-party binaries this repository does not carry.
 
-CI runs plain `make test`, same as locally. `make test-ci` still exists as a
+CI runs `make test-fast`, same as locally. `make test-ci` still exists as a
 narrower fallback - it drops `test_tetrisdb` whole and sets
 `TETRISH_NO_RUNNER=1` so `test_db`, `test_auth` and `test_history` skip their
 runner sections without even probing for java - because `test_tetrisdb`'s
@@ -732,10 +739,10 @@ anything that touches `libtetrisdb`, `libtetrisauth` or
 
 ```sh
 ant -f db/build.xml dist
-TETRISH_REQUIRE_RUNNER=1 make test
+make test-live-runner
 ```
 
-`TETRISH_REQUIRE_RUNNER=1` turns a skip into a failure, so a jar that is
+The live-runner and full profiles turn a dependency-backed skip into a failure, so a jar that is
 present but broken cannot pass quietly. The skips print one line each, so
 `make test` output always says which cases did not run.
 
@@ -1154,7 +1161,7 @@ Run the registration race with a live SocketRunner:
 
 ```sh
 ant -f db/build.xml dist
-TETRISH_REQUIRE_RUNNER=1 ./bin/test_race_cond
+TETRISH_REQUIRE_RUNNER=1 ./bin/tests/test_race_cond
 ```
 
 ### History race
@@ -1171,7 +1178,7 @@ Run the history race with a live SocketRunner:
 
 ```sh
 ant -f db/build.xml dist
-TETRISH_REQUIRE_RUNNER=1 ./bin/test_race_cond
+TETRISH_REQUIRE_RUNNER=1 ./bin/tests/test_race_cond
 ```
 
 ### Encrypted gameplay load test
@@ -1185,14 +1192,14 @@ The full 254-client load test has completed a continuous one-hour run successful
 The load test is part of `make test`, or it can run by itself:
 
 ```sh
-make bin/test_load
-LOAD_IN_S=10 SETTLE_MS=8000 COMMAND_INTERVAL_MS=100 ONE_ROOM_ID=42 ./bin/test_load
+make bin/tests/test_load
+LOAD_IN_S=10 SETTLE_MS=8000 COMMAND_INTERVAL_MS=100 ONE_ROOM_ID=42 ./bin/tests/test_load
 ```
 
 Reproduce the one-hour endurance run with:
 
 ```sh
-LOAD_IN_S=3600 ./bin/test_load
+LOAD_IN_S=3600 ./bin/tests/test_load
 ```
 
 `LOAD_IN_S` controls the command-load duration in seconds.
