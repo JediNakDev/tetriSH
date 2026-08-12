@@ -1,4 +1,31 @@
-/* End-to-end load tests for concurrent encrypted game clients. */
+/**
+ * @file test_load.c
+ * @brief End-to-end load tests for concurrent encrypted game clients.
+ *
+ * Each scenario fills the daemon to MAX_SESSIONS clients and hammers it with
+ * moves, watching for the three ways a server fails under a cohort-scale
+ * playtest:
+ *
+ * - crash: a client sees a disconnect, or the daemon tree loses a process;
+ * - deadlock: joins, game states or broadcasts stop arriving before a deadline;
+ * - leak: resident memory of the daemon tree climbs while the client
+ *   population is fixed (see sample_tree() and check_memory()).
+ */
+
+// * ===== Where each failure mode is caught =================================
+// * CRASH    -> service_once(): a session that died takes its TLS socket with
+// *             it, so the client reads a disconnect and the scenario stops.
+// *             check_memory() catches the quieter case: a session died but
+// *             the client never noticed, so the tree lost a process.
+// * DEADLOCK -> service_until(): every phase (join acks, first game state,
+// *             post-load broadcast) must complete inside SETTLE_MS. A daemon
+// *             wedged on a lock still holds the socket open, so nothing
+// *             disconnects - only the missing progress gives it away.
+// * LEAK     -> sample_tree() + check_memory(): ps(1) sums resident memory
+// *             over the daemon and every session it forked. The client
+// *             population is fixed after warm-up, so memory that keeps
+// *             climbing is memory nobody gave back.
+// * =========================================================================
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -19,6 +46,7 @@
 #include <unistd.h>
 
 #include "libtetrisutil/limits.h"
+#include "load_harness.h"
 #include "test_output.h"
 #include "tetrisu/client.h"
 
@@ -26,6 +54,17 @@
 #define DEFAULT_LOAD_IN_S 2000
 #define DEFAULT_COMMAND_INTERVAL_MS 100
 #define DEFAULT_ONE_ROOM_ID 42
+#define DEFAULT_MAX_RSS_GROWTH_PCT 10
+#define DEFAULT_MAX_RSS_GROWTH_KB 8192
+
+/** How often the load loop re-measures the daemon tree, in milliseconds. */
+#define RSS_SAMPLE_INTERVAL_MS 5000
+
+/** Upper bound on the process table read from ps(1) in one sample. */
+#define MAX_PROC_TABLE 16384
+
+/** Share of the load window treated as warm-up; 4 means the first quarter. */
+#define WARMUP_FRACTION 4
 
 static const int distributed_room_sizes[] = {
     9, 21, 4, 16, 13, 1, 27, 7, 18, 11, 4, 23, 10, 14, 1, 20, 8, 17, 6, 24,
@@ -46,22 +85,12 @@ typedef struct
 
 typedef struct
 {
-    char tmp[PATH_MAX];
-    char rc_path[PATH_MAX];
-    char ctl_path[PATH_MAX];
-    char bin_link[PATH_MAX];
-    char auth_link[PATH_MAX];
-    char daemon_path[PATH_MAX];
-    char ca_path[PATH_MAX];
-    pid_t daemon;
-} TestEnv;
-
-typedef struct
-{
     int settle_ms;
     int load_in_s;
     int command_interval_ms;
     int one_room_id;
+    int max_rss_growth_pct;
+    int max_rss_growth_kb;
 } TestConfig;
 
 static TestConfig config = {
@@ -69,7 +98,16 @@ static TestConfig config = {
     .load_in_s = DEFAULT_LOAD_IN_S,
     .command_interval_ms = DEFAULT_COMMAND_INTERVAL_MS,
     .one_room_id = DEFAULT_ONE_ROOM_ID,
+    .max_rss_growth_pct = DEFAULT_MAX_RSS_GROWTH_PCT,
+    .max_rss_growth_kb = DEFAULT_MAX_RSS_GROWTH_KB,
 };
+
+/** One measurement of the daemon and every process it forked. */
+typedef struct
+{
+    long rss_kb; /**< Resident memory summed over the tree, in kilobytes. */
+    int procs;   /**< Processes alive in the tree; drops when a session dies. */
+} MemSample;
 
 static int read_config_int(const char *name, int current, int min, int max,
                            int *result)
@@ -105,55 +143,181 @@ static int read_config(void)
                                    config.command_interval_ms, 1, INT_MAX,
                                    &config.command_interval_ms) == 0 &&
                    read_config_int("ONE_ROOM_ID", config.one_room_id, 1,
-                                   UINT8_MAX, &config.one_room_id) == 0
+                                   UINT8_MAX, &config.one_room_id) == 0 &&
+                   read_config_int("MAX_RSS_GROWTH_PCT",
+                                   config.max_rss_growth_pct, 0, INT_MAX,
+                                   &config.max_rss_growth_pct) == 0 &&
+                   read_config_int("MAX_RSS_GROWTH_KB",
+                                   config.max_rss_growth_kb, 0, INT_MAX,
+                                   &config.max_rss_growth_kb) == 0
                ? 0
                : -1;
 }
 
-static long now_ms(void)
+/** One row of ps(1) output. Filled by read_proc_table() per sample. */
+typedef struct
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
-}
+    pid_t pid;
+    pid_t ppid;
+    long rss_kb;
+} ProcRow;
 
-static void pause_ms(int ms)
-{
-    struct timespec ts = {.tv_sec = ms / 1000,
-                          .tv_nsec = (long)(ms % 1000) * 1000000L};
-    nanosleep(&ts, NULL);
-}
+/** Process table of the whole machine; reused by every sample_tree() call. */
+static ProcRow proc_table[MAX_PROC_TABLE];
 
-static int reserve_port(void)
+/**
+ * Reads pid, parent pid and resident size for every process on the machine.
+ *
+ * Called by sample_tree(). Uses ps(1) because the daemon's session children
+ * have to be discovered by parentage, and neither /proc nor a kernel call for
+ * that is portable across the platforms this test runs on.
+ *
+ * @param count  Receives the number of rows stored in proc_table.
+ * @returns 0 on success, -1 if ps could not be run or produced nothing.
+ */
+static int read_proc_table(int *count)
 {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0)
+    FILE *ps = popen("ps -Ao pid=,ppid=,rss=", "r");
+    if (ps == NULL)
         return -1;
-    struct sockaddr_in addr = {.sin_family = AF_INET,
-                               .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
-                               .sin_port = 0};
-    socklen_t len = sizeof addr;
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 ||
-        getsockname(fd, (struct sockaddr *)&addr, &len) != 0)
+
+    int rows = 0;
+    long pid, ppid, rss;
+    while (rows < MAX_PROC_TABLE &&
+           fscanf(ps, "%ld %ld %ld", &pid, &ppid, &rss) == 3)
     {
-        close(fd);
+        proc_table[rows].pid = (pid_t)pid;
+        proc_table[rows].ppid = (pid_t)ppid;
+        proc_table[rows].rss_kb = rss;
+        rows++;
+    }
+    if (pclose(ps) != 0 || rows == 0)
+        return -1;
+
+    *count = rows;
+    return 0;
+}
+
+/**
+ * Measures resident memory and process count for a daemon and its descendants.
+ *
+ * Called around the load phase to turn "the daemon leaks" into an observable
+ * number: with a fixed client population, resident memory that keeps climbing
+ * is memory the daemon or a session never gave back.
+ *
+ * @param root  Daemon pid; its whole descendant tree is included.
+ * @param out   Receives the sample; untouched on failure.
+ * @returns 0 on success, -1 if the process table could not be read.
+ */
+static int sample_tree(pid_t root, MemSample *out)
+{
+    // * LEAK instrument. Sessions are separate processes, so a leak can hide
+    // * in any of them; the whole descendant tree is measured as one number.
+    int rows = 0;
+    if (read_proc_table(&rows) != 0)
+        return -1;
+
+    static bool in_tree[MAX_PROC_TABLE];
+    memset(in_tree, 0, sizeof in_tree);
+
+    /* ps output is not guaranteed to list a parent before its children, so
+     * keep sweeping until a pass adds nothing. Session trees are shallow, so
+     * this settles in a couple of passes. */
+    bool grew = true;
+    while (grew)
+    {
+        grew = false;
+        for (int i = 0; i < rows; i++)
+        {
+            if (in_tree[i])
+                continue;
+            if (proc_table[i].pid == root)
+            {
+                in_tree[i] = true;
+                grew = true;
+                continue;
+            }
+            for (int j = 0; j < rows; j++)
+                if (in_tree[j] && proc_table[j].pid == proc_table[i].ppid)
+                {
+                    in_tree[i] = true;
+                    grew = true;
+                    break;
+                }
+        }
+    }
+
+    MemSample sample = {.rss_kb = 0, .procs = 0};
+    for (int i = 0; i < rows; i++)
+        if (in_tree[i])
+        {
+            sample.rss_kb += proc_table[i].rss_kb;
+            sample.procs++;
+        }
+    if (sample.procs == 0)
+        return -1; /* the daemon is gone: a crash, not a measurement */
+
+    *out = sample;
+    return 0;
+}
+
+/** Kilobytes of growth tolerated over a baseline. Called by check_memory(). */
+static long allowed_growth_kb(long baseline_kb)
+{
+    long by_pct = baseline_kb * config.max_rss_growth_pct / 100;
+    return by_pct > config.max_rss_growth_kb ? by_pct
+                                             : config.max_rss_growth_kb;
+}
+
+/**
+ * Fails the scenario when the daemon tree grew or shrank during the load.
+ *
+ * Called after the load phase. A drop in process count means a session died
+ * without the client noticing; growth beyond the tolerance is memory the
+ * daemon or a session never gave back.
+ *
+ * Growth is measured from @p settled, not from @p baseline, whenever the load
+ * ran long enough to produce a settled sample. Sessions page in a few tens of
+ * megabytes as play starts, and charging that warm-up to the leak budget would
+ * force a tolerance loose enough to hide a slow leak on a long run.
+ *
+ * @param settled  Sample from a quarter of the way into the load, or a copy of
+ *                 @p baseline when the run was too short to take one.
+ * @returns 0 when the tree stayed within tolerance, -1 otherwise.
+ */
+static int check_memory(const char *scenario, const MemSample *baseline,
+                        const MemSample *settled, const MemSample *final,
+                        const MemSample *peak)
+{
+    // ! CRASH (silent): a session died without its client seeing a
+    // ! disconnect, so only the process count in the tree gives it away.
+    if (final->procs < baseline->procs)
+    {
+        test_output_failure_detailf(
+            __FILE__, __LINE__,
+            "%s: %d of %d daemon processes died during the load", scenario,
+            baseline->procs - final->procs, baseline->procs);
         return -1;
     }
-    int port = ntohs(addr.sin_port);
-    close(fd);
-    return port;
-}
 
-static int wait_for_socket(const char *path, int timeout_ms)
-{
-    struct stat st;
-    for (int waited = 0; waited < timeout_ms; waited += 20)
+    // ! LEAK: nobody joined or left after warm-up, so a tree that is still
+    // ! growing is holding memory it should have released per command.
+    // ? Growth, not absolute size: a big steady footprint is fine, a small
+    // ? one that never stops climbing is not.
+    long growth = final->rss_kb - settled->rss_kb;
+    long allowed = allowed_growth_kb(settled->rss_kb);
+    if (growth > allowed)
     {
-        if (lstat(path, &st) == 0 && S_ISSOCK(st.st_mode))
-            return 0;
-        pause_ms(20);
+        test_output_failure_detailf(
+            __FILE__, __LINE__,
+            "%s: daemon tree grew %ld KB after warm-up (%ld -> %ld KB, "
+            "allowed %ld KB; warm-up %ld -> %ld KB, peak %ld KB) with a "
+            "fixed client population",
+            scenario, growth, settled->rss_kb, final->rss_kb, allowed,
+            baseline->rss_kb, settled->rss_kb, peak->rss_kb);
+        return -1;
     }
-    return -1;
+    return 0;
 }
 
 static int expected_room(ScenarioLayout layout, int client)
@@ -192,6 +356,8 @@ static int service_once(Client clients[], bool joined[], int games[],
         if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
             continue;
         ClientEvent ev = client_service(&clients[i]);
+        // ! CRASH: the session process owning this socket is gone (or refused
+        // ! us). Nothing recovers a dead peer, so fail the scenario here.
         if (ev == CLI_EV_DISCONNECT || ev == CLI_EV_REJECT)
             return -1;
         if (ev == CLI_EV_SESSION &&
@@ -219,90 +385,10 @@ static int service_until(Client clients[], bool joined[], int games[],
         if (done)
             return 0;
     }
+    // ! DEADLOCK: the deadline passed with at least one client still waiting.
+    // ! A daemon blocked on a room lock keeps every socket open and looks
+    // ! healthy, so silence past a deadline is the only symptom there is.
     return -1;
-}
-
-static void stop_daemon(TestEnv *env)
-{
-    if (env->daemon > 0)
-    {
-        kill(env->daemon, SIGTERM);
-        waitpid(env->daemon, NULL, 0);
-        env->daemon = -1;
-    }
-}
-
-static void clean_env(TestEnv *env)
-{
-    unlink(env->ctl_path);
-    unlink(env->rc_path);
-    unlink(env->bin_link);
-    unlink(env->auth_link);
-    rmdir(env->tmp);
-}
-
-static int start_daemon(TestEnv *env)
-{
-    char repo[PATH_MAX];
-    char repo_bin[PATH_MAX], repo_auth[PATH_MAX];
-    int port = reserve_port();
-
-    memset(env, 0, sizeof *env);
-    env->daemon = -1;
-    snprintf(env->tmp, sizeof env->tmp, "/tmp/tetrish-load-XXXXXX");
-    if (port < 0 || getcwd(repo, sizeof repo) == NULL ||
-        mkdtemp(env->tmp) == NULL)
-        return -1;
-
-    snprintf(env->rc_path, sizeof env->rc_path, "%s/.tetrishrc", env->tmp);
-    snprintf(env->ctl_path, sizeof env->ctl_path, "%s/tetrisd.ctl", env->tmp);
-    snprintf(env->bin_link, sizeof env->bin_link, "%s/bin", env->tmp);
-    snprintf(env->auth_link, sizeof env->auth_link, "%s/auth", env->tmp);
-    snprintf(env->daemon_path, sizeof env->daemon_path, "%s/bin/tetrisd", repo);
-    snprintf(env->ca_path, sizeof env->ca_path, "%s/auth/cacsertificate.crt",
-             repo);
-    snprintf(repo_bin, sizeof repo_bin, "%s/bin", repo);
-    snprintf(repo_auth, sizeof repo_auth, "%s/auth", repo);
-
-    FILE *rc = fopen(env->rc_path, "w");
-    if (rc == NULL || symlink(repo_bin, env->bin_link) != 0 ||
-        symlink(repo_auth, env->auth_link) != 0)
-    {
-        if (rc != NULL)
-            fclose(rc);
-        clean_env(env);
-        return -1;
-    }
-    fprintf(rc,
-            "listen_port = %d\nctl_ipc = %s\nlog_ipc = %s/no-log.sock\n"
-            "cert_path = auth/server_signed.crt\n"
-            "key_path = auth/private_key.pem\n",
-            port, env->ctl_path, env->tmp);
-    fclose(rc);
-
-    env->daemon = fork();
-    if (env->daemon == 0)
-    {
-        if (getenv("TETRISH_TEST_VERBOSE") == NULL)
-        {
-            int nullfd = open("/dev/null", O_RDWR);
-            if (nullfd >= 0)
-            {
-                dup2(nullfd, STDOUT_FILENO);
-                dup2(nullfd, STDERR_FILENO);
-            }
-        }
-        setenv("TETRISH_ROOT", env->tmp, 1);
-        execl(env->daemon_path, "tetrisd", (char *)NULL);
-        _exit(127);
-    }
-    if (env->daemon < 0 || wait_for_socket(env->ctl_path, 3000) != 0)
-    {
-        stop_daemon(env);
-        clean_env(env);
-        return -1;
-    }
-    return port;
 }
 
 static int start_rooms(Client clients[], ScenarioLayout layout)
@@ -322,15 +408,36 @@ static int start_rooms(Client clients[], ScenarioLayout layout)
 }
 
 static int apply_command_load(Client clients[], bool joined[], int games[],
-                              ScenarioLayout layout)
+                              ScenarioLayout layout, pid_t daemon,
+                              MemSample *settled, MemSample *peak)
 {
-    long load_end = now_ms() + config.load_in_s * 1000;
+    long load_start = now_ms();
+    long load_end = load_start + config.load_in_s * 1000;
+    long settle_at = load_start + config.load_in_s * 1000 / WARMUP_FRACTION;
     long next_commands = now_ms();
+    long next_sample = now_ms() + RSS_SAMPLE_INTERVAL_MS;
     int command = 0;
+    bool have_settled = false;
 
     while (now_ms() < load_end)
     {
         long now = now_ms();
+        if (now >= next_sample)
+        {
+            MemSample sample;
+            if (sample_tree(daemon, &sample) != 0)
+                return -1;
+            if (sample.rss_kb > peak->rss_kb)
+                *peak = sample;
+            /* First sample past the warm-up window becomes the leak baseline;
+             * short runs never reach it and keep the pre-load baseline. */
+            if (!have_settled && now >= settle_at)
+            {
+                *settled = sample;
+                have_settled = true;
+            }
+            next_sample = now + RSS_SAMPLE_INTERVAL_MS;
+        }
         if (now >= next_commands)
         {
             for (int i = 0; i < MAX_SESSIONS; i++)
@@ -343,7 +450,10 @@ static int apply_command_load(Client clients[], bool joined[], int games[],
             next_commands = now + config.command_interval_ms;
         }
 
-        long wait_until = next_commands < load_end ? next_commands : load_end;
+        long wait_until =
+            next_commands < next_sample ? next_commands : next_sample;
+        if (wait_until > load_end)
+            wait_until = load_end;
         int timeout_ms = (int)(wait_until - now_ms());
         if (timeout_ms < 0)
             timeout_ms = 0;
@@ -351,33 +461,6 @@ static int apply_command_load(Client clients[], bool joined[], int games[],
             return -1;
     }
     return 0;
-}
-
-static int silence_stdout(void)
-{
-    fflush(stdout);
-    int saved_stdout = dup(STDOUT_FILENO);
-    int nullfd = open("/dev/null", O_WRONLY);
-    if (saved_stdout < 0 || nullfd < 0 || dup2(nullfd, STDOUT_FILENO) < 0)
-    {
-        if (saved_stdout >= 0)
-            close(saved_stdout);
-        if (nullfd >= 0)
-            close(nullfd);
-        return -1;
-    }
-    close(nullfd);
-    return saved_stdout;
-}
-
-static int restore_stdout(int saved_stdout)
-{
-    if (saved_stdout < 0)
-        return 0;
-    fflush(stdout);
-    int result = dup2(saved_stdout, STDOUT_FILENO);
-    close(saved_stdout);
-    return result < 0 ? -1 : 0;
 }
 
 static int run_scenario(const Scenario *scenario)
@@ -424,13 +507,33 @@ static int run_scenario(const Scenario *scenario)
                       config.settle_ms, true) != 0)
         goto fail_clients;
 
+    // * LEAK baseline: every client is connected, joined and playing, so from
+    // * here the population is fixed and resident memory should be too. The
+    // * load loop refines it with a post-warm-up sample (WARMUP_FRACTION),
+    // * because sessions page in tens of megabytes as play starts.
+    stage = "baseline memory sample";
+    MemSample baseline, settled, peak, final;
+    if (sample_tree(env.daemon, &baseline) != 0)
+        goto fail_clients;
+    settled = baseline;
+    peak = baseline;
+
     memset(games, 0, sizeof games);
     stage = "command load";
-    if (apply_command_load(clients, joined, games, scenario->layout) != 0)
+    if (apply_command_load(clients, joined, games, scenario->layout, env.daemon,
+                           &settled, &peak) != 0)
         goto fail_clients;
     stage = "state broadcast";
     if (service_until(clients, joined, games, scenario->layout,
                       config.settle_ms, true) != 0)
+        goto fail_clients;
+
+    stage = "memory growth";
+    if (sample_tree(env.daemon, &final) != 0)
+        goto fail_clients;
+    if (final.rss_kb > peak.rss_kb)
+        peak = final;
+    if (check_memory(scenario->name, &baseline, &settled, &final, &peak) != 0)
         goto fail_clients;
 
     for (int i = 0; i < MAX_SESSIONS; i++)
@@ -467,9 +570,11 @@ int main(void)
         test_output_summary(1, 1, 0);
         return 1;
     }
-    printf("SETTLE_MS=%d LOAD_IN_S=%d COMMAND_INTERVAL_MS=%d ONE_ROOM_ID=%d\n",
+    printf("SETTLE_MS=%d LOAD_IN_S=%d COMMAND_INTERVAL_MS=%d ONE_ROOM_ID=%d "
+           "MAX_RSS_GROWTH_PCT=%d MAX_RSS_GROWTH_KB=%d\n",
            config.settle_ms, config.load_in_s, config.command_interval_ms,
-           config.one_room_id);
+           config.one_room_id, config.max_rss_growth_pct,
+           config.max_rss_growth_kb);
     for (size_t i = 0; i < sizeof scenarios / sizeof scenarios[0]; i++)
     {
         if (run_scenario(&scenarios[i]) == 0)

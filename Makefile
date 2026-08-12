@@ -238,6 +238,9 @@ $(TEST_BIN_DIR)/test_ctl_saturation: tests/test_ctl_saturation.c $(BIN_DIR)/tetr
 $(TEST_BIN_DIR)/test_load: tests/test_load.c src/tetrisu/net.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) tests/test_load.c src/tetrisu/net.c -o $@ $(LDFLAGS) $(LDLIBS)
 
+$(TEST_BIN_DIR)/test_saturation: tests/test_saturation.c src/tetrisu/net.c $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) tests/test_saturation.c src/tetrisu/net.c -o $@ $(LDFLAGS) $(LDLIBS)
+
 $(TEST_BIN_DIR)/test_render_fixtures: tests/test_render_fixtures.c src/tetrisu/render.c $(LIBTETRISBRAIN_SRCS) $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lncurses
 
@@ -278,8 +281,14 @@ UI_TEST_BINS := $(TEST_BIN_DIR)/test_render_fixtures $(TEST_BIN_DIR)/test_gameui
 # runner has no way to pass.
 MANUAL_TEST_BINS := $(UI_TEST_BINS) $(TEST_BIN_DIR)/test_client
 
+# Deliberately outside STRESS_TEST_BINS: it sweeps four command rates back to
+# back, so run_all.sh's stress and ci modes would pay for a measurement run
+# nobody asked for. Driven by `make test-saturation`.
+MEASUREMENT_TEST_BINS := $(TEST_BIN_DIR)/test_saturation
+
 FAST_TEST_BINS := $(UNIT_TEST_BINS) $(INTEGRATION_TEST_BINS) $(E2E_TEST_BINS)
-TEST_BINS := $(FAST_TEST_BINS) $(STRESS_TEST_BINS) $(MANUAL_TEST_BINS)
+TEST_BINS := $(FAST_TEST_BINS) $(STRESS_TEST_BINS) $(MANUAL_TEST_BINS) \
+	$(MEASUREMENT_TEST_BINS)
 
 $(TEST_BINS): $(TEST_HEADERS)
 
@@ -288,7 +297,7 @@ gui test-ui: dirs $(UI_TEST_BINS)
 
 .PHONY: test test-fast test-unit test-integration test-e2e test-stress \
 	test-full test-client test-manual test-sanitizer test-stress-sanitizer \
-	test-stress-leaks test-endurance test-ci
+	test-stress-leaks test-endurance test-saturation test-ci
 
 test: test-fast
 
@@ -349,6 +358,12 @@ endif
 
 test-endurance: dirs $(TEST_BIN_DIR)/test_load
 	LOAD_IN_S=3600 ./tests/run_all.sh full $(TEST_BIN_DIR)/test_load
+
+# Latency/throughput sweep. LOAD_IN_S is per command rate, and there are four
+# of them, so the wall clock is roughly 4 x (LOAD_IN_S + 10s). Writes
+# var/saturation/*.csv; the numbers are the deliverable, not the exit status.
+test-saturation: dirs $(MEASUREMENT_TEST_BINS)
+	LOAD_IN_S=$${LOAD_IN_S:-60} ./$(TEST_BIN_DIR)/test_saturation
 
 test-ci: dirs $(FAST_TEST_BINS) $(STRESS_TEST_BINS)
 	./tests/run_all.sh ci $(UNIT_TEST_BINS) $(INTEGRATION_TEST_BINS) \
