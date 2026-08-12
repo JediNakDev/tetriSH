@@ -68,12 +68,12 @@ static void warn_line(const Client *c, int status, char *buf, size_t buflen)
 {
     const char *base = (status == 401) ? "Incorrect password."
                                        : "No account with that username.";
-    if (c->auth.failures >= 2)
+    if (c->auth_failures >= 2)
         snprintf(buf, buflen,
                  "%s Attempt failed (%d failed so far on this connection). "
                  "The server closes the connection after auth_max_attempts "
                  "failed attempts on one connection.",
-                 base, c->auth.failures);
+                 base, c->auth_failures);
     else
         snprintf(buf, buflen, "%s", base);
 }
@@ -271,9 +271,9 @@ static ScreenResult credential_flow(Client *c, bool registering)
                 start_field = 0;
                 continue;
             }
-            /* LOGIN, first auth: auth_login() runs before any state exists
-             * to conflict with, so this status is unreachable except as a
-             * client/server desync (#57 section 2). */
+            /* LOGIN, first auth: auth_retry_handler() runs before any state
+             * exists to conflict with, so this status is unreachable except as
+             * a client/server desync (#57 section 2). */
             snprintf(err_buf, sizeof err_buf,
                      "Unexpected server state. Try again, or quit and "
                      "reconnect.");

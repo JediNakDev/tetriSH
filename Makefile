@@ -43,8 +43,8 @@ SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 
 BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisdb $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
-.PHONY: all client clean dirs java rc start
-all: dirs rc java $(LIBS) $(BINS)
+.PHONY: all client clean dirs java rc secret start
+all: dirs rc secret java $(LIBS) $(BINS)
 
 start: clean all
 	./tetrish
@@ -57,21 +57,13 @@ java:
 dirs:
 	@mkdir -p $(BIN_DIR) $(TEST_BIN_DIR) $(BENCHMARK_BIN_DIR) $(LIB_DIR) var/log var/run
 
-# Installs .tetrishrc from sample.tetrishrc, resolving PATH_TO_THIS_PROGRAM to
-# this checkout so the one line that has to be absolute is not hand-edited.
-#
-# Never overwrites. The local file is meant to diverge from the sample - it is
-# gitignored precisely so an operator can run a different set of daemons - so
-# regenerating it over a file somebody wrote is not a repair.
-#
-# Written through a temporary file. A bare `> .tetrishrc` truncates before sed
-# runs, so any failure would leave an empty rc that the [ -f ] guard then
-# treats as installed for good: the shell would start with no PATH line and
-# never be offered a replacement.
-#
-# CURDIR is escaped because it lands in a sed REPLACEMENT, where `&` means the
-# whole match and `|` closes the expression. A checkout path containing a
-# single quote is still not supported, here or anywhere else in this file.
+secret:
+	@[ -f auth/jwt_secret ] || { mkdir -p auth && umask 077 && \
+	  openssl rand -out auth/jwt_secret.tmp 32 && \
+	  chmod 600 auth/jwt_secret.tmp && \
+	  mv auth/jwt_secret.tmp auth/jwt_secret && \
+	  echo "generated auth/jwt_secret (32 bytes, mode 0600)"; }
+
 RC_ROOT := $(subst |,\|,$(subst &,\&,$(subst \,\\,$(CURDIR))))
 
 rc:
@@ -82,7 +74,8 @@ rc:
 
 # === Libraries ===
 
-LIBTETRISAUTH_SRCS  := $(wildcard src/libtetrisauth/*.c)
+LIBTETRISAUTH_SRCS  := $(wildcard src/libtetrisauth/*.c) \
+                       $(wildcard src/libtetrisauth/lib/*.c)
 LIBTETRISSH_SRCS    := $(wildcard src/libtetrissh/*.c)
 LIBHTTTP_SRCS       := $(wildcard src/libhtttp/*.c)
 LIBTETRISBRAIN_SRCS := $(wildcard src/libtetrisbrain/*.c)
@@ -186,24 +179,20 @@ $(TEST_BIN_DIR)/test_htttp: tests/unit/test_htttp.c $(LIB_DIR)/libhtttp.a $(LIB_
 $(TEST_BIN_DIR)/test_logd: tests/integration/test_logd.c src/tetrisd/room.c $(BIN_DIR)/tetrisctl $(LIB_DIR)/libhtttp.a $(LIB_DIR)/libtetrisbrain.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
 	$(CC) $(CFLAGS) tests/integration/test_logd.c src/tetrisd/room.c -o $(TEST_BIN_DIR)/test_logd $(LDFLAGS) -lhtttp -ltetrisbrain -ltetrisutil
 
-$(TEST_BIN_DIR)/test_db: tests/integration/test_db.c $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
-	$(CC) $(CFLAGS) tests/integration/test_db.c -o $(TEST_BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -ltetrisutil -lpthread
+$(TEST_BIN_DIR)/test_db: tests/integration/test_db.c src/tetrisdb/runner.c $(LIB_DIR)/libtetrisdb.a $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $(TEST_BIN_DIR)/test_db $(LDFLAGS) -ltetrisdb -ltetrisutil -lpthread
 
-# history.c pulls in libtetrissh (session_send, for history_offer()'s reply)
-# and libhtttp (the request/response it serializes) on top of what test_db.c
-# needs, so this uses the full $(LIBS)/$(LDLIBS) rather than a hand-picked
-# subset.
-$(TEST_BIN_DIR)/test_history: tests/integration/test_history.c src/tetrisd/history.c $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) tests/integration/test_history.c src/tetrisd/history.c -o $@ $(LDFLAGS) $(LDLIBS)
+$(TEST_BIN_DIR)/test_history: tests/integration/test_history.c src/tetrisdb/runner.c src/tetrisd/history.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(TEST_BIN_DIR)/test_auth: tests/integration/test_auth.c $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+$(TEST_BIN_DIR)/test_auth: tests/integration/test_auth.c src/tetrisdb/runner.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) -Isrc/libtetrisauth/lib -Isrc/tetrisdb $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(TEST_BIN_DIR)/test_race_cond: tests/stress/test_race_cond.c src/tetrisd/history.c $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) tests/stress/test_race_cond.c src/tetrisd/history.c -o $@ $(LDFLAGS) $(LDLIBS)
+$(TEST_BIN_DIR)/test_race_cond: tests/stress/test_race_cond.c src/tetrisdb/runner.c src/tetrisd/history.c $(LIBS) $(HEADERS)
+	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
-$(TEST_BIN_DIR)/test_jwt: tests/unit/test_jwt.c src/libtetrisauth/jwt.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
-	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lcrypto
+$(TEST_BIN_DIR)/test_token: tests/unit/test_token.c src/libtetrisauth/lib/token.c src/libtetrisauth/lib/hex.c $(LIB_DIR)/libtetrisutil.a $(HEADERS)
+	$(CC) $(CFLAGS) -Isrc/libtetrisauth/lib $(filter %.c,$^) -o $@ $(LDFLAGS) -ltetrisutil -lcrypto
 
 $(TEST_BIN_DIR)/test_tetrisdb: tests/integration/test_tetrisdb.c $(BIN_DIR)/tetrisdb $(HEADERS)
 	$(CC) $(CFLAGS) tests/integration/test_tetrisdb.c -o $@ -lpthread
@@ -257,9 +246,6 @@ gui test-ui: dirs $(TEST_BIN_DIR)/test_render_fixtures $(TEST_BIN_DIR)/test_game
 
 $(TEST_BIN_DIR)/test_client: tests/unit/test_client.c src/tetrisu/net.c $(LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
-
-$(TEST_BIN_DIR)/test_authbudget: tests/unit/test_authbudget.c src/libtetrisutil/authbudget.c $(HEADERS)
-	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
 $(BENCHMARK_BIN_DIR)/test_benchmark_support: tests/unit/test_benchmark_support.c \
 	benchmarks/support/benchmark.c benchmarks/support/benchmark.h $(TEST_HEADERS)
@@ -348,7 +334,7 @@ $(TEST_BIN_DIR)/test_htttp_conformance: tests/e2e/test_htttp_conformance.c \
 
 $(TEST_BIN_DIR)/test_auth_protocol_fuzz_smoke: \
 	tests/fuzz/test_auth_protocol_fuzz_smoke.c $(LIBS) $(HEADERS)
-	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) -ltetrisauth -ltetrissh \
+	$(CC) $(CFLAGS) -Isrc/libtetrisauth/lib $< -o $@ $(LDFLAGS) -ltetrisauth -ltetrissh \
 		-ltetrisutil -lssl -lcrypto -lpthread
 
 $(TEST_BIN_DIR)/test_db_wire_fuzz_smoke: tests/fuzz/test_db_wire_fuzz_smoke.c \
@@ -357,7 +343,7 @@ $(TEST_BIN_DIR)/test_db_wire_fuzz_smoke: tests/fuzz/test_db_wire_fuzz_smoke.c \
 		src/libtetrisdb/wire.c -o $@
 
 UNIT_TEST_BINS := $(TEST_BIN_DIR)/test_board $(TEST_BIN_DIR)/test_htttp \
-	$(TEST_BIN_DIR)/test_jwt $(TEST_BIN_DIR)/test_authbudget $(TEST_BIN_DIR)/test_client \
+	$(TEST_BIN_DIR)/test_token $(TEST_BIN_DIR)/test_client \
 	$(TEST_BIN_DIR)/test_ctl_client $(TEST_BIN_DIR)/test_ctl_logtail \
 	$(BENCHMARK_BIN_DIR)/test_benchmark_support \
 	$(BENCHMARK_BIN_DIR)/test_system_metrics \

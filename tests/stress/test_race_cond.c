@@ -22,10 +22,11 @@
 #include "libtetrisauth/provision.h"
 #include "libtetrisdb/schema.h"
 #include "libtetrisdb/socket/db.h"
-#include "tetrisdb/runner.h"
 #include "libtetrissh/tetrissh.h"
 #include "libtetrisutil/limits.h"
 #include "tetrisd/history.h"
+#include "libtetrisdb/socket/conf.h"
+#include "tetrisdb/runner.h"
 
 #define TEST_ROOT "var/race_cond_test"
 #define TEST_DB_DIR TEST_ROOT "/db"
@@ -412,7 +413,7 @@ typedef struct
 static void *run_auth(void *arg)
 {
     auth_thread_t *auth = arg;
-    auth->result = auth_login(&auth->session);
+    auth->result = auth_retry_handler(&auth->session);
     return NULL;
 }
 

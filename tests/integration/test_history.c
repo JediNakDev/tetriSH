@@ -31,6 +31,7 @@
 
 #include "libtetrisdb/schema.h"
 #include "libtetrisdb/socket/db.h"
+#include "libtetrisdb/socket/conf.h"
 #include "tetrisdb/runner.h"
 #include "tetrisd/history.h"
 

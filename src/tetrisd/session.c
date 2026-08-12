@@ -13,8 +13,19 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
+#include "tetrisd/session.h"
+#include "libhtttp/htttp.h"
+#include "libtetrisauth/auth.h"
+#include "libtetrisbrain/board.h" /* board_add_garbage */
+#include "libtetrisbrain/tetrisbrain.h"
+#include "libtetrissh/tetrissh.h"
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/rc.h"
+#include "tetrisd/adminmsg.h"
+#include "tetrisd/history.h"
 #include <errno.h>
 #include <limits.h>
+#include <openssl/pem.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -22,19 +33,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "libtetrisutil/logmsg.h"
-
-#include <openssl/pem.h>
-
-#include "libtetrisutil/rc.h"
-#include "libhtttp/htttp.h"
-#include "libtetrisauth/auth.h"
-#include "libtetrisbrain/board.h" /* board_add_garbage */
-#include "libtetrisbrain/tetrisbrain.h"
-#include "libtetrissh/tetrissh.h"
-#include "tetrisd/adminmsg.h"
-#include "tetrisd/history.h"
-#include "tetrisd/session.h"
 
 /*
  * Load the server's RSA private key.
@@ -677,7 +675,7 @@ void session_main(int client_fd, int admin_fd)
     /* Pre-auth gate: owns sh until the client is an account or an accepted
      * guest. Must run before the poll loop starts - see
      * include/libtetrisauth/auth.h ("THE SEAM"). */
-    if (auth_login(&sh) != AUTH_OK)
+    if (auth_retry_handler(&sh) != AUTH_OK)
     {
         session_close(&sh);
         close(client_fd);

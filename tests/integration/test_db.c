@@ -44,6 +44,7 @@
 
 #include "libtetrisdb/pipe/db.h"
 #include "libtetrisdb/schema.h"
+#include "libtetrisdb/socket/conf.h"
 #include "libtetrisdb/socket/db.h"
 #include "tetrisdb/runner.h"
 

@@ -11,9 +11,9 @@
  * disagreed: the client used isalnum(), which is locale-sensitive, so it could
  * accept a name the server then refused.
  *
- * One deliberate duplicate remains. src/libtetrisauth/jwt.c keeps its own
+ * One deliberate duplicate remains. src/libtetrisauth/lib/token.c keeps its own
  * static copy, because it may include nothing outside OpenSSL - the assertion
- * bin/tests/test_jwt exists to enforce.
+ * bin/tests/test_token exists to enforce.
  */
 
 #include "libtetrisutil/limits.h"

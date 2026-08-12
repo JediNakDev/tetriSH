@@ -1,113 +1,58 @@
+/**
+ * @file secret.c
+ * @brief Reads the JWT signing secret that `make secret` put on disk.
+ */
+
 #include "secret.h"
 #include "libtetrisutil/logmsg.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <openssl/crypto.h>
-#include <openssl/rand.h>
-#include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define AUTH_SECRET_REL "auth/jwt_secret"
-#define AUTH_SECRET_MIN 32
-#define AUTH_SECRET_MAX 64
-#define AUTH_SECRET_CREATE 32
+#define AUTH_SECRET_REL "auth/jwt_secret" /**< Path under root; see @file. */
+#define AUTH_SECRET_MIN 32 /**< Smallest secret accepted, in bytes. */
+#define AUTH_SECRET_MAX 64 /**< Largest secret accepted, in bytes. */
 
-static int build_path(const char *root, char *buf, size_t buflen)
-{
-    int n = snprintf(buf, buflen, "%s/" AUTH_SECRET_REL, root);
-    return (n > 0 && (size_t)n < buflen) ? 0 : -1;
-}
-
-/* Provisioning reports its reason to an operator through a caller-supplied
- * buffer, so every failure path needs the same NULL-and-length guard. Once,
- * here, rather than at each of a dozen call sites. */
-static void set_err(char *err, size_t errlen, const char *fmt, ...)
-    __attribute__((format(printf, 3, 4)));
-
-static void set_err(char *err, size_t errlen, const char *fmt, ...)
-{
-    if (err == NULL || errlen == 0)
-        return;
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(err, errlen, fmt, ap);
-    va_end(ap);
-}
-
-/*
- * Validate an already-open fd against #46/#58's rules via fstat, so there is
- * no window between the check and the read. On success writes the byte count
- * to *out_len; on failure writes a short human-readable reason into defect.
- */
-static int validate_fd(int fd, long *out_len, char *defect, size_t defectlen)
+static int secret_open(const char *path, long *len)
 {
     struct stat st;
-
-    if (fstat(fd, &st) != 0)
-    {
-        snprintf(defect, defectlen, "fstat failed: %s", strerror(errno));
-        return -1;
-    }
-    if (!S_ISREG(st.st_mode))
-    {
-        snprintf(defect, defectlen, "not a regular file");
-        return -1;
-    }
-    if (st.st_mode & 077)
-    {
-        snprintf(defect, defectlen, "group- or other-accessible (mode 0%o)",
-                 (unsigned)(st.st_mode & 0777));
-        return -1;
-    }
-    if (st.st_uid != geteuid())
-    {
-        snprintf(defect, defectlen, "not owned by this process (uid %u)",
-                 (unsigned)st.st_uid);
-        return -1;
-    }
-    if (st.st_size < AUTH_SECRET_MIN || st.st_size > AUTH_SECRET_MAX)
-    {
-        snprintf(defect, defectlen, "wrong size (%lld bytes, want %d..%d)",
-                 (long long)st.st_size, AUTH_SECRET_MIN, AUTH_SECRET_MAX);
-        return -1;
-    }
-
-    *out_len = (long)st.st_size;
-    return 0;
-}
-
-/** Open path read-only and validate it. Returns the fd, which the caller
- * closes, and writes the byte count to *len. On failure returns -1 with the
- * reason in defect, and sets *absent when the file simply is not there - the
- * one failure provisioning treats as "create it" rather than "refuse".
- * O_NONBLOCK IS WHAT MAKES THE S_ISREG CHECK REACHABLE, and it is the whole
- * reason this is not a bare open(). open(O_RDONLY) on a FIFO blocks until a
- * writer appears, so without the flag the hang that S_ISREG exists to remove
- * happens one line earlier, inside open() itself, and the check can never
- * fire. Cleared once the fd is known to be a regular file, where it means
- * nothing either way. */
-static int open_validated(const char *path, long *len, char *defect,
-                          size_t defectlen, int *absent)
-{
-    if (absent != NULL)
-        *absent = 0;
+    const char *defect;
 
     int fd = open(path, O_RDONLY | O_NONBLOCK);
     if (fd < 0)
     {
-        if (absent != NULL && errno == ENOENT)
-            *absent = 1;
-        snprintf(defect, defectlen, "%s", strerror(errno));
+        log_send(LOG_ERROR, "%s: open: %s (run `make secret`)", path,
+                 strerror(errno));
         return -1;
     }
 
-    if (validate_fd(fd, len, defect, defectlen) != 0)
+    if (fstat(fd, &st) != 0)
     {
+        log_send(LOG_ERROR, "%s: fstat: %s", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+
+    if (!S_ISREG(st.st_mode))
+        defect = "not a regular file";
+    else if (st.st_mode & 077)
+        defect = "group- or other-accessible";
+    else if (st.st_uid != geteuid())
+        defect = "not owned by this process";
+    else if (st.st_size < AUTH_SECRET_MIN || st.st_size > AUTH_SECRET_MAX)
+        defect = "wrong size";
+    else
+        defect = NULL;
+
+    if (defect != NULL)
+    {
+        log_send(LOG_ERROR, "%s: %s (mode 0%o, uid %u, %lld bytes)", path,
+                 defect, (unsigned)(st.st_mode & 0777), (unsigned)st.st_uid,
+                 (long long)st.st_size);
         close(fd);
         return -1;
     }
@@ -116,183 +61,18 @@ static int open_validated(const char *path, long *len, char *defect,
     if (fl != -1)
         (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
 
+    *len = (long)st.st_size;
     return fd;
 }
 
-static int auth_secret_provision(const char *root, char *err, size_t errlen)
+static int secret_read(int fd, const char *path, long len, unsigned char *out,
+                       size_t outlen)
 {
-    log_send(LOG_DEBUG, "provisioning authentication secret root=%s", root);
-    char path[PATH_MAX];
-    char defect[128];
-
-    if (err != NULL && errlen > 0)
-        err[0] = '\0';
-
-    if (build_path(root, path, sizeof path) != 0)
-    {
-        set_err(err, errlen, "path too long for root '%s'", root);
-        (void)log_send(
-            LOG_INFO,
-            "operation=auth_secret_provision phase=complete status=-1");
-        return -1;
-    }
-
-    /* Present: validate and stop. Idempotent by construction - a second call
-     * against an existing, usable key takes this branch and creates nothing.
-     * Anything other than "absent" is refused rather than replaced, which is
-     * where "it never repairs" actually lives. */
-    long len;
-    int absent = 0;
-    int fd = open_validated(path, &len, defect, sizeof defect, &absent);
-    if (fd >= 0)
-    {
-        close(fd);
-        (void)log_send(
-            LOG_INFO,
-            "operation=auth_secret_provision phase=complete status=0");
-        return 0;
-    }
-    if (!absent)
-    {
-        set_err(err, errlen, "%s: %s", path, defect);
-        (void)log_send(
-            LOG_INFO,
-            "operation=auth_secret_provision phase=complete status=-1");
-        return -1;
-    }
-
-    /* Absent: create. mkstemp + fchmod + write + fsync + link - never rename(),
-     * which would silently clobber a winner instead of losing to one. */
-    char tmp[PATH_MAX];
-    int n = snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
-    if (n <= 0 || (size_t)n >= sizeof tmp)
-    {
-        set_err(err, errlen, "path too long for root '%s'", root);
-        (void)log_send(
-            LOG_INFO,
-            "operation=auth_secret_provision phase=complete status=-1");
-        return -1;
-    }
-
-    int tfd = mkstemp(tmp);
-    if (tfd < 0)
-    {
-        set_err(err, errlen, "%s: mkstemp: %s", tmp, strerror(errno));
-        (void)log_send(
-            LOG_INFO,
-            "operation=auth_secret_provision phase=complete status=-1");
-        return -1;
-    }
-
-    /* One unwind from here down: the temp file must not survive any failure,
-     * or the next start trips over a stray 0-byte sibling of the real key. */
-    unsigned char key[AUTH_SECRET_CREATE];
-    memset(key, 0, sizeof key);
-
-    if (fchmod(tfd, 0600) != 0)
-    {
-        set_err(err, errlen, "%s: fchmod: %s", tmp, strerror(errno));
-        goto fail;
-    }
-
-    if (RAND_bytes(key, sizeof key) != 1)
-    {
-        set_err(err, errlen, "RAND_bytes failed");
-        goto fail;
-    }
-
-    size_t written = 0;
-    while (written < sizeof key)
-    {
-        ssize_t w = write(tfd, key + written, sizeof key - written);
-        if (w < 0)
-        {
-            if (errno == EINTR)
-                continue;
-            set_err(err, errlen, "%s: write: %s", tmp, strerror(errno));
-            goto fail;
-        }
-        written += (size_t)w;
-    }
-
-    if (fsync(tfd) != 0)
-    {
-        set_err(err, errlen, "%s: fsync: %s", tmp, strerror(errno));
-        goto fail;
-    }
-
-    OPENSSL_cleanse(key, sizeof key);
-    close(tfd);
-    tfd = -1;
-
-    /* link(), not rename(): rename would clobber a key somebody else just won
-     * the right to create, and silently. Failing to link is the correct loss.
-     */
-    if (link(tmp, path) != 0)
-    {
-        set_err(err, errlen, "%s -> %s: link: %s", tmp, path, strerror(errno));
-        goto fail;
-    }
-    unlink(tmp);
-
-    /* Read back what actually landed rather than trusting what was written, so
-     * a usable secret on return is observed rather than assumed. */
-    fd = open_validated(path, &len, defect, sizeof defect, NULL);
-    if (fd < 0)
-    {
-        set_err(err, errlen, "%s: %s", path, defect);
-        (void)log_send(
-            LOG_INFO,
-            "operation=auth_secret_provision phase=complete status=-1");
-        return -1;
-    }
-    close(fd);
-    (void)log_send(LOG_INFO,
-                   "operation=auth_secret_provision phase=complete status=0");
-    return 0;
-
-fail:
-    OPENSSL_cleanse(key, sizeof key);
-    if (tfd >= 0)
-        close(tfd);
-    unlink(tmp);
-    (void)log_send(LOG_INFO,
-                   "operation=auth_secret_provision phase=complete status=-1");
-    return -1;
-}
-
-int auth_secret_load(const char *root, unsigned char *out, size_t outlen)
-{
-    char path[PATH_MAX];
-    char defect[128];
-    char error[256];
-    if (auth_secret_provision(".", error, sizeof error) != 0)
-    {
-        log_send(LOG_ERROR, "cannot provision auth/jwt_secret: %s", error);
-        return -1;
-    }
-
-    if (build_path(root, path, sizeof path) != 0)
-    {
-        log_send(LOG_DEBUG, "auth/jwt_secret: path too long for root '%s'",
-                 root);
-        return -1;
-    }
-
-    long len;
-    int fd = open_validated(path, &len, defect, sizeof defect, NULL);
-    if (fd < 0)
-    {
-        log_send(LOG_DEBUG, "%s: %s", path, defect);
-        return -1;
-    }
-
     if ((size_t)len > outlen)
     {
-        log_send(LOG_DEBUG,
+        log_send(LOG_ERROR,
                  "%s: %ld bytes does not fit the caller's %zu-byte buffer",
                  path, len, outlen);
-        close(fd);
         return -1;
     }
 
@@ -304,20 +84,39 @@ int auth_secret_load(const char *root, unsigned char *out, size_t outlen)
         {
             if (errno == EINTR)
                 continue;
-            log_send(LOG_DEBUG, "%s: read failed: %s", path, strerror(errno));
-            close(fd);
+            log_send(LOG_ERROR, "%s: read: %s", path, strerror(errno));
             return -1;
         }
         if (n == 0)
         {
-            log_send(LOG_DEBUG, "%s: short read (%zu of %ld bytes)", path,
+            log_send(LOG_ERROR, "%s: short read (%zu of %ld bytes)", path,
                      total, len);
-            close(fd);
             return -1;
         }
         total += (size_t)n;
     }
 
-    close(fd);
     return (int)total;
+}
+
+int auth_secret_load(const char *root, unsigned char *out, size_t outlen)
+{
+    char path[PATH_MAX];
+    long len;
+
+    int n = snprintf(path, sizeof path, "%s/" AUTH_SECRET_REL, root);
+    if (n <= 0 || (size_t)n >= sizeof path)
+    {
+        log_send(LOG_ERROR, "auth/jwt_secret: path too long for root '%s'",
+                 root);
+        return -1;
+    }
+
+    int fd = secret_open(path, &len);
+    if (fd < 0)
+        return -1;
+
+    int rc = secret_read(fd, path, len, out, outlen);
+    close(fd);
+    return rc;
 }

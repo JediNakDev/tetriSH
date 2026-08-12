@@ -20,9 +20,9 @@ enum
 };
 
 /* Runs the pre-auth exchange to completion. */
-int auth_login(session_t *sh);
+int auth_retry_handler(session_t *sh);
 
-/* a LOGIN, REGISTER or GUEST arriving after auth_login(). */
+/* a LOGIN, REGISTER or GUEST arriving after auth_retry_handler(). */
 bool auth_offer(const htttp_request_t *req, const SessionState *st);
 
 /* This client's roster display name, or "" for a guest. */

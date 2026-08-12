@@ -30,7 +30,6 @@
 #include <stdint.h>
 
 #include "libtetrissh/tetrissh.h"
-#include "libtetrisauth/budget.h"
 #include "libtetrisutil/gamestate.h"
 #include "libtetrisutil/historyview.h"
 #include "libtetrisutil/sessionstate.h"
@@ -137,12 +136,16 @@ typedef struct
      * clear it again on the way out - so a lingering Client never outlives
      * the connection it counted on. */
 
-    /** This connection's attempt budget: how many refusals counted, and
-     * whether a hangup arriving now would be the cap being spent. The rule is
-     * libtetrisutil/authbudget.h's, shared with the server, so the two cannot
-     * drift. Survives leaving the auth screens and coming back, because the
-     * server does not forget either. */
-    auth_budget_t auth;
+    /** Refused auth replies seen on this connection. Cosmetic only: it feeds
+     * the warning line in screen_auth.c and nothing branches on it, so it may
+     * lag the server's own count without any correctness consequence.
+     * Survives leaving the auth screens and coming back. */
+    int auth_failures;
+
+    /** The last auth reply was a refusal, so a hangup arriving now is most
+     * likely the server spending its attempt cap. Consumed (and cleared) by
+     * client_service() on every call. */
+    bool auth_refused_last;
 
     /** Which auth method is awaiting a response, AUTH_NONE if none. net.c is
      * the only writer, set at send time - there is no correlation on this
@@ -153,10 +156,10 @@ typedef struct
      * read it once client_service() has cleared auth_pending. */
     AuthMethod auth_reply;
 
-    /** Latched true only when the call returning CLI_EV_DISCONNECT finds the
-     * budget armed - i.e. this disconnect is cap exhaustion, not a dead
-     * route. Meaningless once phase != CLI_DISCONNECTED; main()'s reconnect
-     * loop (#61) is the only reader. */
+    /** Latched true only when the call returning CLI_EV_DISCONNECT finds
+     * auth_refused_last set - i.e. this disconnect is most likely cap
+     * exhaustion, not a dead route. Meaningless once phase !=
+     * CLI_DISCONNECTED; main()'s reconnect loop (#61) is the only reader. */
     bool reconnect_ok;
 
     /* Receive buffer. Lives HERE, not on the stack of client_service():
