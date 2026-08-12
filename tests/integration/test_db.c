@@ -45,7 +45,7 @@
 #include "libtetrisdb/pipe/db.h"
 #include "libtetrisdb/schema.h"
 #include "libtetrisdb/socket/db.h"
-#include "libtetrisdb/socket/runner.h"
+#include "tetrisdb/runner.h"
 
 #define TEST_DIR "var/db_test"
 #define TEST_JAR "db/dist/simpledb.jar"
@@ -1001,17 +1001,18 @@ static int test_socket_stream_malformed_and_truncated(void)
         CHECK(socket_eof_case(valid, len) == 0,
               "a response truncated at one byte boundary was accepted");
 
-    static const stream_peer_opts_t bad_marker = {
-        .greeting = "<<READY>>\n",
-        .response = "bad\n<<END unknown>>\n",
-        .requests = 1};
+    static const stream_peer_opts_t bad_marker = {.greeting = "<<READY>>\n",
+                                                  .response =
+                                                      "bad\n<<END unknown>>\n",
+                                                  .requests = 1};
     CHECK(socket_stream_case(&bad_marker, DB_ERROR, "bad") == 0,
           "unknown end marker was not DB_ERROR");
 
     /* A separate valid connection must not inherit a prior malformed peer's
      * partial parser state. */
     static const stream_peer_opts_t valid_after_bad = {
-        .greeting = "<<READY>>\n", .response = "fresh\n<<END ok>>\n",
+        .greeting = "<<READY>>\n",
+        .response = "fresh\n<<END ok>>\n",
         .requests = 1};
     CHECK(socket_stream_case(&valid_after_bad, DB_OK, "fresh") == 0,
           "a later connection inherited malformed stream state");
@@ -1090,8 +1091,7 @@ static int test_socket_stream_oversized_body_is_bounded(void)
     char *response = malloc(BODY_BYTES + sizeof("\n<<END ok>>\n"));
     CHECK(response != NULL, "cannot allocate oversized response");
     memset(response, 'z', BODY_BYTES);
-    snprintf(response + BODY_BYTES, sizeof("\n<<END ok>>\n"),
-             "\n<<END ok>>\n");
+    snprintf(response + BODY_BYTES, sizeof("\n<<END ok>>\n"), "\n<<END ok>>\n");
 
     stream_peer_opts_t script = {
         .greeting = "<<READY>>\n", .response = response, .requests = 1};
@@ -2094,9 +2094,9 @@ static int test_piperunner_queue_admission_and_serialization(void)
     int control[2] = {-1, -1}, event_pipe[2] = {-1, -1}, start[2] = {-1, -1};
     pthread_t submitters[SUBMITTERS], stopper;
     submit_task_t tasks[SUBMITTERS];
-    const char *sql[SUBMITTERS] = {
-        "queued-0", "queued-1", "queued-2", "queued-3",
-        "queued-4", "queued-5", "queued-6", "queued-7"};
+    const char *sql[SUBMITTERS] = {"queued-0", "queued-1", "queued-2",
+                                   "queued-3", "queued-4", "queued-5",
+                                   "queued-6", "queued-7"};
     db_opts_t opts;
     db_t *db = NULL;
     FILE *events = NULL;
@@ -2132,8 +2132,8 @@ static int test_piperunner_queue_admission_and_serialization(void)
 
     for (int i = 0; i < SUBMITTERS; i++)
     {
-        tasks[i] = (submit_task_t){.db = db, .sql = sql[i], .start_fd = start[0],
-                                   .result = -2};
+        tasks[i] = (submit_task_t){
+            .db = db, .sql = sql[i], .start_fd = start[0], .result = -2};
         CHECK(pthread_create(&submitters[i], NULL, submit_after_start,
                              &tasks[i]) == 0,
               "cannot start concurrent submitter");
@@ -2181,7 +2181,8 @@ static int test_piperunner_queue_admission_and_serialization(void)
             break;
         }
         int index = event_is_one_of(event, sql, SUBMITTERS);
-        CHECK(index >= 0, "wire carried an unexpected or interleaved statement");
+        CHECK(index >= 0,
+              "wire carried an unexpected or interleaved statement");
         CHECK(!seen[index], "one accepted statement crossed the wire twice");
         seen[index] = 1;
         completed++;
@@ -2190,7 +2191,8 @@ static int test_piperunner_queue_admission_and_serialization(void)
     events = NULL;
 
     CHECK(saw_eof, "PipeRunner child did not receive EOF during shutdown");
-    CHECK(completed == accepted, "accepted statements did not drain before EOF");
+    CHECK(completed == accepted,
+          "accepted statements did not drain before EOF");
     CHECK(stop.errors == 0, "fake runner reported an unexpected error");
     CHECK(stop.dropped == (unsigned long)(SUBMITTERS - accepted),
           "final dropped accounting does not reconcile");
@@ -2220,8 +2222,8 @@ static int test_piperunner_submission_owns_sql_memory(void)
     size_t allocation;
 
     CHECK(page_size > 0, "cannot determine memory page size");
-    allocation = (sql_bytes + 1 + (size_t)page_size - 1) /
-                 (size_t)page_size * (size_t)page_size;
+    allocation = (sql_bytes + 1 + (size_t)page_size - 1) / (size_t)page_size *
+                 (size_t)page_size;
     char *sql = mmap(NULL, allocation, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANON, -1, 0);
     CHECK(sql != MAP_FAILED, "cannot allocate caller-owned SQL pages");
@@ -2301,9 +2303,8 @@ static int test_piperunner_stop_race_reconciles_outcomes(void)
     int entered[2] = {-1, -1};
     pthread_t submitters[SUBMITTERS], stopper;
     submit_task_t tasks[SUBMITTERS];
-    const char *sql[SUBMITTERS] = {
-        "race-0", "race-1", "race-2", "race-3",
-        "race-4", "race-5", "race-6", "race-7"};
+    const char *sql[SUBMITTERS] = {"race-0", "race-1", "race-2", "race-3",
+                                   "race-4", "race-5", "race-6", "race-7"};
     db_opts_t opts;
     db_t *db = NULL;
     FILE *events = NULL;
@@ -2342,8 +2343,8 @@ static int test_piperunner_stop_race_reconciles_outcomes(void)
 
     for (int i = 0; i < SUBMITTERS; i++)
     {
-        tasks[i] = (submit_task_t){.db = db, .sql = sql[i], .start_fd = start[0],
-                                   .result = -2};
+        tasks[i] = (submit_task_t){
+            .db = db, .sql = sql[i], .start_fd = start[0], .result = -2};
         CHECK(pthread_create(&submitters[i], NULL, submit_after_start,
                              &tasks[i]) == 0,
               "cannot start shutdown-race submitter");
