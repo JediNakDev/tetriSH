@@ -317,6 +317,13 @@ static void session_dispatch(Session *s, session_t *sh,
 
     for (size_t i = 0; i < N_ROUTES; i++)
     {
+        /* required header */
+        if (htttp_header_get(req->headers, req->n_headers, "X-Client-Build") ==
+            NULL)
+        {
+            status = 400;
+            break;
+        }
         if (strcmp(req->method, ROUTES[i].method) != 0)
             continue;
 

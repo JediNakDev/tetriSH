@@ -150,6 +150,8 @@ static int send_cmd(Client *c, const char *method, const char *path,
         (void)htttp_header_set(req.headers, &req.n_headers, "Player-Id",
                                player_id);
     }
+    (void)htttp_header_set(req.headers, &req.n_headers, "X-Client-Build",
+                           "I ADDED");
     req.body = body;
     req.body_len = body_len;
 
