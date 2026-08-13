@@ -590,7 +590,6 @@ sequenceDiagram
 | `ctl_stop_logd` | `ctl_lifecycle.c:310` | cross-check, `SIGTERM`, confirm |
 | `logd_socket_alive` | `ctl_lifecycle.c:110` | `connect()` only, **never** `send` |
 | `read_pidfile` / `pidfile_path` | `ctl_lifecycle.c:85,78` | `var/run/<name>.pid` |
-| `ctl_root` / `ctl_root_path` | `ctl_lifecycle.c:59,67` | `$TETRISD_ROOT` else `"."` |
 
 **Five decisions worth remembering.**
 
