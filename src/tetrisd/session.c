@@ -625,15 +625,12 @@ void session_main(int client_fd, int admin_fd)
     Session s;
     session_reset(&s, client_fd, admin_fd);
 
-    /* --- handshake (libtetrissh) ---
-     *
-     * key_path and cert_path come from .tetrishrc, used as written: relative to
-     * the project root, which is the working directory tetrisd is started from
-     * and the one dspawn2 preserves. */
     char key_path[PATH_MAX], cert_path_buf[PATH_MAX];
-    (void)rc_get("key_path", "auth/private_key.pem", key_path, sizeof key_path);
-    (void)rc_get("cert_path", "auth/server_signed.crt", cert_path_buf,
-                 sizeof cert_path_buf);
+
+    if (rc_get("key_path", NULL, key_path, sizeof key_path) != RC_VALUE_FOUND ||
+        rc_get("cert_path", NULL, cert_path_buf, sizeof cert_path_buf) !=
+            RC_VALUE_FOUND)
+        exit(1);
 
     EVP_PKEY *priv = load_server_key(key_path);
     if (priv == NULL)

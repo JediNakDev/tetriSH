@@ -4,6 +4,11 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/rc.h"
+#include "tetrisctl/control_plane.h"
+#include "tetrisd/adminmsg.h"
+#include "tetrisd/room.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h> /* PATH_MAX */
@@ -20,14 +25,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include "libtetrisutil/logmsg.h"
 
-#include "libtetrisutil/rc.h"
-#include "tetrisctl/control_plane.h"
-#include "tetrisd/adminmsg.h"
-#include "tetrisd/room.h"
-
-#define DEFAULT_PORT 5555 /* listen_port, when .tetrishrc is silent */
 #define LISTEN_BACKLOG 16
 
 /* The port from .tetrishrc, read once in main() before any thread starts and
@@ -652,7 +650,21 @@ int main(void)
     /* Writing to a socket whose peer already died must not kill us. */
     signal(SIGPIPE, SIG_IGN);
 
-    rc_get_int("listen_port", DEFAULT_PORT, 1, 65535, &g_port);
+    char key_path[PATH_MAX], cert_path_buf[PATH_MAX], ca_path[PATH_MAX];
+    char log_path[PATH_MAX], log_ipc[PATH_MAX];
+
+    if (rc_get_int("listen_port", 0, 1, 65535, &g_port) != RC_VALUE_FOUND ||
+        rc_get("cert_path", NULL, cert_path_buf, sizeof cert_path_buf) !=
+            RC_VALUE_FOUND ||
+        rc_get("key_path", NULL, key_path, sizeof key_path) != RC_VALUE_FOUND ||
+        rc_get("ca_path", NULL, ca_path, sizeof ca_path) != RC_VALUE_FOUND ||
+        rc_get("log_path", NULL, log_path, sizeof log_path) != RC_VALUE_FOUND ||
+        rc_get("log_ipc", NULL, log_ipc, sizeof log_ipc) != RC_VALUE_FOUND)
+    {
+        fprintf(stderr, "tetrisd: .tetrishrc missing a required directive\n");
+        return 1;
+    }
+
     /* atexit rather than a close at the end of main, so the error returns
      * below still hand over this process's drop count. */
     (void)log_open_configured();
