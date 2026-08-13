@@ -44,13 +44,16 @@ SYSPROG_BINS     := $(SYSPROG_SRCS:src/tetrish/system_programs/%.c=$(BIN_DIR)/%)
 
 BINS := tetrish $(BIN_DIR)/tetrisd $(BIN_DIR)/session $(BIN_DIR)/tetrislogd $(BIN_DIR)/tetrisctl $(BIN_DIR)/tetrisdb $(BIN_DIR)/tetrisu $(SYSPROG_BINS)
 
-.PHONY: all client clean dirs java rc secret start
+.PHONY: all client client-start clean dirs java rc secret start
 all: dirs rc secret java $(LIBS) $(BINS)
 
 start: clean all
 	./tetrish
 
 client: dirs rc tetrish $(BIN_DIR)/tetrisu
+
+client-start: clean client
+	./tetrish
 
 java:
 	@if [ -n "$$JAVA_HOME" ] && [ ! -x "$$JAVA_HOME/bin/javac" ]; then \
@@ -173,7 +176,7 @@ $(BIN_DIR)/tetrisu: $(wildcard src/tetrisu/*.c) $(CLIENT_LIBS) $(HEADERS)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS) $(CLIENT_LDLIBS)
 
 clean:
-	rm -rf $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o src/*/*/*.o
+	rm -rf tetrish $(BIN_DIR)/* $(LIB_DIR)/*.a src/*/*.o src/*/*/*.o
 # === Tests ===
 #
 # Every suite is a standalone binary in bin/, named test_*. tests/run_all.sh
