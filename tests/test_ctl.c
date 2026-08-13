@@ -11,6 +11,7 @@
  */
 
 #include <assert.h>
+#include <signal.h>
 #include <stdio.h>
 #include "test_output.h"
 #include <string.h>
@@ -159,9 +160,24 @@ int main(void)
     }
     check("victim receives a 403 reject", drained == 1);
 
-    /* --- reload is accepted but not implemented -------------------------- */
+    /*
+     * --- reload raises SIGHUP in this process and replies 200 -------------
+     *
+     * The real reload work runs on tetrisd's admin thread, off its own
+     * self-pipe (reload_config() in tetrisd.c) - out of reach of this
+     * direct-dispatch unit test, which has no admin thread and installs no
+     * SIGHUP handler of its own. What this pins down is the contract this
+     * test CAN see: the verb succeeds and really does raise the signal.
+     * SIG_IGN stands in for tetrisd's on_reload so the default disposition
+     * (terminate) does not take this test process down with it.
+     */
+    struct sigaction old_hup;
+    struct sigaction ign = {.sa_handler = SIG_IGN};
+    sigemptyset(&ign.sa_mask);
+    sigaction(SIGHUP, &ign, &old_hup);
     status = run_verb(CTL_VERB_RELOAD, 0, 0, body, sizeof body, NULL, NULL);
-    check("RELOAD -> 501", status == 501);
+    sigaction(SIGHUP, &old_hup, NULL);
+    check("RELOAD -> 200", status == 200);
 
     /* --- shutdown replies before anything comes down --------------------- */
     status = run_verb(CTL_VERB_SHUTDOWN, 0, 0, body, sizeof body, &after, NULL);

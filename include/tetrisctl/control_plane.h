@@ -78,7 +78,7 @@ typedef enum
     CTL_VERB_ROOMS,
     CTL_VERB_PLAYERS,
     CTL_VERB_KICK,
-    CTL_VERB_RELOAD, /* accepted, answered 501 - not implemented yet */
+    CTL_VERB_RELOAD, /* raises SIGHUP in tetrisd; see ctl_dispatch */
     CTL_VERB_BAD,    /* parsed fine, but not a verb we serve -> 400  */
 } CtlVerb;
 
