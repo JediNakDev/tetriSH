@@ -181,7 +181,7 @@ static int test_missing_file_is_not_an_absent_key(void)
 
 /* --- the readers built on it ------------------------------------------- */
 
-static int test_defaults_stand_without_a_file(void)
+static int test_required_paths_reject_a_missing_file(void)
 {
     CHECK(fixture(NULL) == 0, "create fixture");
 
@@ -189,15 +189,8 @@ static int test_defaults_stand_without_a_file(void)
     int log_loaded = config(&log);
     fixture_free();
 
-    CHECK(log_loaded == 0, "the log loader refused a checkout with no rc file");
-    CHECK(strcmp(log.log_path, "var/log/tetrisd.log") == 0, "log_path default");
-    CHECK(strcmp(log.socket_path, "var/run/tetrislogd.sock") == 0,
-          "log_ipc default");
-    CHECK(log.min_level == LOG_INFO, "log_level default");
-    CHECK(log.summary_secs == 30, "log_summary_secs default");
-    CHECK(log.db_enable == 0, "log_db default");
-    CHECK(strcmp(log.db.dir, "var/db_log") == 0, "log_db_dir default");
-    CHECK(log.db.queue_cap == 256, "log_db_queue default");
+    CHECK(log_loaded == -1,
+          "the log loader accepted a checkout with no required paths");
     return 0;
 }
 
@@ -258,18 +251,17 @@ static int test_every_namespace_overlays(void)
     return 0;
 }
 
-/* Unlike db_ipc, an oversized log_ipc cannot refuse startup - config() falls
- * back to the default socket path instead. Returns 1 if opts.socket_path
- * ended up holding value (it fit), 0 if it fell back (it did not), -1 on
- * fixture failure. */
+/* Returns 1 if config accepted value and opts.socket_path holds it, 0 if
+ * config rejected it, and -1 on fixture failure. */
 static int log_socket_path_kept(size_t len)
 {
     char value[sizeof(((struct sockaddr_un *)0)->sun_path) + 1];
     memset(value, 's', len);
     value[len] = '\0';
 
-    char line[sizeof(value) + 32];
-    snprintf(line, sizeof(line), "log_ipc = %s\n", value);
+    char line[sizeof(value) + 64];
+    snprintf(line, sizeof(line),
+             "log_path = var/log/tetrisd.log\nlog_ipc = %s\n", value);
 
     if (fixture(line) != 0)
         return -1;
@@ -286,8 +278,7 @@ static int test_socket_path_bounds(void)
     CHECK(log_socket_path_kept(cap - 1) == 1,
           "log_ipc did not keep the longest usable socket path");
     CHECK(log_socket_path_kept(cap) == 0,
-          "log_ipc kept a socket path that cannot fit instead of falling "
-          "back");
+          "log_ipc accepted a socket path that cannot fit");
     return 0;
 }
 
@@ -327,7 +318,8 @@ int main(void)
         test_rc_get_reports_a_value_it_cannot_fit);
     run("a missing file is not an absent key",
         test_missing_file_is_not_an_absent_key);
-    run("defaults stand without a file", test_defaults_stand_without_a_file);
+    run("required paths reject a missing file",
+        test_required_paths_reject_a_missing_file);
     run("socket path bounds", test_socket_path_bounds);
     run("sample is usable", test_sample_is_usable);
     /* Last: the only case allowed to call auth_conf_load(). */

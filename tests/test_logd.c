@@ -425,7 +425,7 @@ static int test_room_refusal_outcome(void)
     return 0;
 }
 
-static int test_gameplay_debug_filter(void)
+static int test_gameplay_does_not_log(void)
 {
     pid_t pid = start_logd("log_level = debug\n");
     CHECK(pid > 0, "daemon did not start");
@@ -438,15 +438,13 @@ static int test_gameplay_debug_filter(void)
     tetrisbrain_input(&game, MOVE_HARD_DROP);
     tetrisbrain_input(&game, HOLD);
     tetrisbrain_tick(&game);
-    CHECK(wait_for_count("operation=tetrisbrain_init phase=complete", 1) >= 1,
-          "game initialization record not written");
     log_close();
     CHECK(stop_logd(pid) == 0, "daemon exited non-zero");
 
     char buf[8192];
     CHECK(slurp(LOG_PATH, buf, sizeof(buf)) == 0, "cannot read log");
-    CHECK(strstr(buf, "operation=tetrisbrain_init phase=complete") != NULL,
-          "game lifecycle INFO missing");
+    CHECK(strstr(buf, "operation=tetrisbrain_init") == NULL,
+          "game initialization escaped the brain logging boundary");
     CHECK(strstr(buf, "operation=tetrisbrain_input") == NULL,
           "game input escaped INFO filter");
     CHECK(strstr(buf, "operation=tetrisbrain_tick") == NULL,
@@ -894,7 +892,7 @@ int main(void)
     run("basic delivery", test_basic_delivery);
     run("control boundary outcomes", test_control_boundary_outcomes);
     run("room refusal outcome", test_room_refusal_outcome);
-    run("gameplay debug filter", test_gameplay_debug_filter);
+    run("gameplay does not log", test_gameplay_does_not_log);
     run("rc accessors are silent", test_rc_accessors_are_silent);
     run("level filter", test_level_filter);
     run("malformed + log injection", test_malformed_and_injection);
