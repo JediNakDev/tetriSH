@@ -90,7 +90,7 @@ tetrisdb start
 
 ## Architecture
 
-![tetriSH architecture](architecture.svg)
+![tetriSH architecture](architecture.png)
 
 | Component        | Type    | Role                                                        |
 | ---------------- | ------- | ----------------------------------------------------------- |
