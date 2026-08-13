@@ -53,6 +53,10 @@ start: clean all
 client: dirs rc tetrish $(BIN_DIR)/tetrisu
 
 java:
+	@if [ -n "$$JAVA_HOME" ] && [ ! -x "$$JAVA_HOME/bin/javac" ]; then \
+		echo "ignoring JAVA_HOME without javac: $$JAVA_HOME"; \
+		unset JAVA_HOME; \
+	fi; \
 	ant -f db/build.xml
 
 dirs:
