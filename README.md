@@ -4,15 +4,25 @@ C-based multiplayer terminal Tetris
 
 ---
 
+_Author_
+1009098 Pitchayut Ariyachansil
+1009164 Phatsakorn Ukanchanakitti
+1009195 Popsuk Sumetchoengprachya
+
+---
+
+This is a 3D project, combining 3 SUTD courses:
+50.003 Elements of Software Construction x 50.005 Computer System Engineering x 50.043 Database System
+
+---
+
 ## Run the program
 
-### Installation
+### Required packages
 
 **This programme only supports macOS and Linux.**
 The code is POSIX throughout - `fork`, `execvp`, `setsid`, `AF_UNIX` sockets, `pthreads` - and does not build on Windows.
 Fork the repository and use WSL2 if you need it there.
-
-#### Required packages
 
 | Package          | Needed for                                             |
 | ---------------- | ------------------------------------------------------ |
@@ -22,6 +32,8 @@ Fork the repository and use WSL2 if you need it there.
 | ncurses          | `bin/tetrisu` and `libtetrisui`: board and lobby UI.   |
 | Java 17 JDK      | Compiling and running the database.                    |
 | Apache Ant       | Building the database.                                 |
+
+### Installation
 
 macOS:
 
@@ -36,19 +48,12 @@ Debian or Ubuntu:
 sudo apt install clang make libssl-dev libncurses-dev openjdk-17-jdk ant
 ```
 
-You normally do not need to set `JAVA_HOME`.
-If `make java` cannot find the JDK on macOS, run it with the Homebrew JDK explicitly:
-
-```sh
-JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home" make java
-```
-
 ### Clone and build
 
 ```sh
 git clone https://github.com/JediNakDev/tetriSH.git
 cd tetriSH
-make start
+make start    # complie all c and java file, setup .rc file and initiate ./tetrish in one go
 ```
 
 #### Building
@@ -58,12 +63,8 @@ make all      # libraries, daemons, clients, shell, system programs
 make client   # tetrish and tetrisu, with client-side libraries only
 make test
 make clean
-make start    # make clean, make all, ./tetrish in one go
+make start
 ```
-
-Everything builds under `-Wall -Wextra -O2` with no warnings.
-
----
 
 #### Running
 
@@ -98,10 +99,15 @@ tetrisdb start
 | `tetrisd`        | binary  | Concurrent game server (the body of the system)             |
 | `tetrislogd`     | binary  | Dedicated logger daemon (separate process)                  |
 | `tetrisctl`      | binary  | Admin CLI for the running game daemon                       |
+| `tetrisdb`       | binary  | Inititate java SocketRunner                                 |
 | `tetrisu`        | binary  | Terminal-based game client (the user-facing program)        |
 | `libtetrissh`    | library | Secure session (cert auth, RSA-wrapped AES, framing)        |
 | `libhtttp`       | library | HTTTP protocol parser and serialiser                        |
 | `libtetrisbrain` | library | Tetris game logic (board, pieces, gravity, line clear)      |
+| `libtetrisauth`  | library | Account authentication, registration, and token handling    |
+| `libtetrisdb`    | library | Database schema, JVM checks, and pipe or socket access      |
+| `libtetrisui`    | library | Reusable ncurses menus, forms, dialogs, and status widgets  |
+| `libtetrisutil`  | library | Shared configuration, state, limits, names, and log types   |
 
 ## Binaries
 
@@ -228,6 +234,27 @@ This is the HTTTP protocol library.
 | `htttp_header_get(headers, n, key)`            | Both                | Case-insensitive lookup; `NULL` if absent        |
 | `htttp_header_set(headers, *n, key, value)`    | Both                | Append; `TOOLONG` at 32 headers                  |
 | `htttp_reason(status)`                         | Both                | Status → canonical phrase; `NULL` if unknown     |
+
+| Method        | Path                      | Direction | Body                 | Purpose                                                                   |
+| ------------- | ------------------------- | --------- | -------------------- | ------------------------------------------------------------------------- |
+| `LOGIN`       | `/auth`                   | C→S       | `username\npassword` | Authenticate an existing account; a `200` response carries a token.       |
+| `REGISTER`    | `/auth`                   | C→S       | `username\npassword` | Create an account, then authenticate.                                     |
+| `GUEST`       | `/auth`                   | C→S       | -                    | Play without an account or database access.                               |
+| `JOIN`        | `/room/{id}`              | C→S       | -                    | Join room `id`, or use `id=0` to create a room.                           |
+| `LEAVE`       | `/room/{id}`              | C→S       | -                    | Leave the current room.                                                   |
+| `START`       | `/room/{id}`              | C→S       | -                    | Have the room owner start the round for every member.                     |
+| `MOVE`        | `/room/{id}/player/{pid}` | C→S       | `LEFT` or `RIGHT`    | Shift the active piece.                                                   |
+| `ROTATE`      | `/room/{id}/player/{pid}` | C→S       | `CW` or `CCW`        | Rotate the active piece.                                                  |
+| `DROP`        | `/room/{id}/player/{pid}` | C→S       | `SOFT` or `HARD`     | Drop the active piece; a hard drop also flushes garbage.                  |
+| `STATE`       | `/room/{id}`              | S→C       | `GameState` bytes    | Broadcast the board at 20 Hz.                                             |
+| `UPD_SESSION` | `/session/state`          | S→C       | `SessionState` bytes | Send the room ID, player ID, ownership, roster, and phase.                |
+| `UPD_RESULT`  | `/game/result`            | S→C       | `int32` winner       | Announce that the round is over and identify the winner.                  |
+| `STATUS`      | `/`                       | C→S       | -                    | Report uptime, session count, and room count.                             |
+| `ROOMS`       | `/`                       | C→S       | -                    | Report each room's ID, phase, members, and owner.                         |
+| `PLAYERS`     | `/`                       | C→S       | -                    | Report each player's room, ID, PID, owner status, score, lines, and name. |
+| `KICK`        | `/room/{id}/player/{pid}` | C→S       | -                    | Send `403` to the player, terminate the process, and reap it.             |
+| `SHUTDOWN`    | `/`                       | C→S       | -                    | Reply with `200`, then stop the daemon.                                   |
+| `RELOAD`      | `/`                       | C→S       | -                    | Reserved; responds with `501`.                                            |
 
 ### `libtetrisbrain`
 
