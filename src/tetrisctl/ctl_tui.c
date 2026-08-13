@@ -9,6 +9,8 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/rc.h"
 #include <limits.h>
 #include <ncurses.h>
 #include <stdarg.h>
@@ -16,8 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "libtetrisutil/logmsg.h"
-#include "libtetrisutil/rc.h"
 
 #include "libhtttp/htttp.h"
 #include "libtetrisui/tetrisui.h"
@@ -31,7 +31,7 @@
 #define MIN_COLS 60
 
 /* Width of the right column (recent rounds + log) */
-#define RIGHT_COLS 44
+#define RIGHT_COLS 60
 #define MIN_COLS_WIDE (MIN_COLS + RIGHT_COLS)
 
 #define TICK_MS 1000
@@ -67,7 +67,8 @@ static const char *const action_label[ACT_COUNT] = {
     "Kick a player",    "Reload config",   "Quit",
 };
 
-/* Everything the screen knows between ticks. */
+/*----- Everything the screen knows between ticks. --------------------*/
+
 typedef struct
 {
     const char *sock;
@@ -171,12 +172,16 @@ static void build_dashboard(const console_t *c, Lines *l)
     char up[32];
     l->n = 0;
 
+    /*----- dashboard - print error ---------------*/
+
     if (c->last_err != 0)
     {
         emit(l, "! %s", ctl_strerror(c->last_err));
         emit(l, "  %s - retrying in %ds", c->sock, c->backoff_ms / 1000);
         emit(l, " ");
     }
+
+    /*----- dashboard -- print process status ---------------*/
 
     emit(l, "%-12s %-6s %-7s %s", "PROCESS", "STATE", "PID", "UPTIME");
 
@@ -199,6 +204,8 @@ static void build_dashboard(const console_t *c, Lines *l)
          c->snap.status.rooms, c->snap.stale ? "   (stale)" : "");
     emit(l, " ");
 
+    /*----- dashboard -- print rooms ---------------*/
+
     emit(l, "%-5s %-10s %-8s %s", "ID", "PHASE", "MEMBERS", "OWNER");
     if (c->snap.n_rooms == 0)
         emit(l, "  no rooms");
@@ -213,6 +220,8 @@ static void build_dashboard(const console_t *c, Lines *l)
         emit(l, "%-5d %-10s %-8d %s", r->id, r->phase, r->members, owner);
     }
     emit(l, " ");
+
+    /*----- dashboard -- print player ---------------*/
 
     emit(l, "%-6s %-7s %-8s %-6s %-8s %-6s %s", "ROOM", "PLAYER", "PID",
          "OWNER", "SCORE", "BEST", "NAME");
@@ -259,6 +268,8 @@ static void windows_free(void)
 }
 
 /* Returns 0, or -1 if the terminal is currently too small to draw in. */
+/*----- check if window is wide enough to draw log (w_right) -----*/
+
 static int windows_build(void)
 {
     int rows, cols;
@@ -287,6 +298,8 @@ static int windows_build(void)
     return 0;
 }
 
+/*----- log -- print recent ---------------*/
+
 static void build_recent(const console_t *c, Lines *l)
 {
     l->n = 0;
@@ -309,6 +322,8 @@ static void build_recent(const console_t *c, Lines *l)
              r->user_name[0] ? r->user_name : "(guest)");
     }
 }
+
+/*----- window right -- recent/log page ---------------*/
 
 static void draw_right(const console_t *c)
 {
@@ -347,6 +362,8 @@ static void draw_right(const console_t *c)
         }
     }
 }
+
+/*----- draw the whole ctl -------------------------*/
 
 static void draw(const console_t *c, int sel)
 {
@@ -709,6 +726,8 @@ static int move_sel(const console_t *c, int sel, int delta)
     }
     return sel;
 }
+
+/*----- main() for the ctl tui --------------------*/
 
 int ctl_tui_run(const char *sock)
 {

@@ -24,12 +24,12 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
+#include "libtetrisutil/logmsg.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "libtetrisutil/logmsg.h"
 
 #include "libhtttp/htttp.h"
 #include "tetrisctl/control_plane.h"
@@ -217,15 +217,12 @@ int main(int argc, char **argv)
     const char *args[8];
     int n_args = 0;
 
-    /* Admin actions are one of the five categories the brief requires logged,
-     * and this is where they enter the system - so tetrisctl is a sender,
-     * unlike tetrisu. atexit rather than a close before one return: every exit
-     * below is an early return, and log_close() is what hands over this
-     * process's drop count. */
+    /* ------- log open ----------------------------------------------- */
     (void)log_open_configured();
     atexit(log_close);
     log_send(LOG_DEBUG, "tetrisctl invoked argc=%d", argc);
 
+    /* ------- check args ----------------------------------------------------*/
     for (int i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "--json") == 0)
@@ -260,14 +257,12 @@ int main(int argc, char **argv)
         }
     }
 
+    /* -------- resolve sock path ----------------------------------------- */
+
     if (sock[0] == '\0')
         ctl_socket_path(sock, sizeof sock);
 
-    /*
-     * No command: the console, but only on a terminal. In a pipe this stays a
-     * usage error, because initscr() there produces garbage rather than a UI,
-     * and --json without a verb expresses CLI intent with nothing to run.
-     */
+    /* enter tui */
     if (n_args == 0)
     {
         if (as_json || !isatty(STDOUT_FILENO))
@@ -287,6 +282,9 @@ int main(int argc, char **argv)
         return status;
     }
 
+    /*---- command handler --------------------------------------*/
+
+    /*------ start-stop tetrisd/logd ---------------*/
     const char *cmd = args[0];
     log_send(LOG_DEBUG, "tetrisctl command=%s socket=%s json=%d", cmd, sock,
              as_json);
@@ -311,11 +309,8 @@ int main(int argc, char **argv)
         return status;
     }
 
-    /*
-     * Decide the verb before opening anything: an unknown command should cost
-     * no connection, and a kick with missing arguments should fail here rather
-     * than reach the daemon as a 400.
-     */
+    /*----- other cli method ---------------*/
+
     const char *method;
     char path[HTTTP_MAX_PATH] = "/";
 
@@ -361,6 +356,8 @@ int main(int argc, char **argv)
         return EXIT_USAGE;
     }
 
+    /*----- ctl_request -> connect to tetrisd -> request out -> recv response */
+
     static char body[CTL_BODY_MAX];
     int rc =
         ctl_request(sock, method, path, CTL_TIMEOUT_CLI_MS, body, sizeof body);
@@ -374,6 +371,8 @@ int main(int argc, char **argv)
             EXIT_NOCONN);
         return EXIT_NOCONN;
     }
+
+    /*----- print error ---------------*/
 
     if (rc < 200 || rc >= 300)
     {
@@ -400,6 +399,8 @@ int main(int argc, char **argv)
             EXIT_REFUSED);
         return EXIT_REFUSED;
     }
+
+    /*----- print response ---------------*/
 
     if (as_json)
     {
