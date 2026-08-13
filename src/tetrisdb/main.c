@@ -202,6 +202,12 @@ static int start(void)
     if (provision(&opts) != 0)
         goto fail_locked;
 
+    if (auth_secret_provision(".") != 0)
+    {
+        report(LOG_ERROR, "could not provision the auth secret");
+        goto fail_locked;
+    }
+
     if (mkdir_parent(opts.ipc) != 0)
         goto fail_locked;
 
@@ -373,7 +379,7 @@ int main(int argc, char **argv)
 
     if (db_enable == 0)
     {
-        fprintf(stderr, "tetrisdb: db flag is disable");
+        fprintf(stderr, "tetrisdb: db flag is disabled\n");
         return 2;
     }
 

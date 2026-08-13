@@ -412,7 +412,7 @@ int account_register(const char *name, const acc_t *c, long long *id)
                      (int)st);
             break;
         }
-        status = taken ? 400 : 200;
+        status = taken ? 409 : 200;
         break;
     }
 

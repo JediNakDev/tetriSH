@@ -186,7 +186,7 @@ static int parse_pos_ll(const char *s, size_t len, long long *out)
     size_t i = 0;
     unsigned long long acc = 0;
 
-    if (len == 0 || len > 20)
+    if (len == 0)
         return -1;
     if (s[i] == '0' && len - i > 1)
         return -1;
@@ -196,8 +196,9 @@ static int parse_pos_ll(const char *s, size_t len, long long *out)
         if (s[i] < '0' || s[i] > '9')
             return -1;
         unsigned d = (unsigned)(s[i] - '0');
-        acc *= 10;
-        acc += d;
+        if (acc > ((unsigned long long)LLONG_MAX - d) / 10)
+            return -1;
+        acc = acc * 10 + d;
     }
     *out = (long long)acc;
     return 0;

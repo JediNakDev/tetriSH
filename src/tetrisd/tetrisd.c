@@ -4,6 +4,11 @@
  * Author: Phatsakorn Ukanchanakitti
  */
 
+#include "libtetrisutil/logmsg.h"
+#include "libtetrisutil/rc.h"
+#include "tetrisctl/control_plane.h"
+#include "tetrisd/adminmsg.h"
+#include "tetrisd/room.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h> /* PATH_MAX */
@@ -20,19 +25,24 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include "libtetrisutil/logmsg.h"
 
-#include "libtetrisutil/rc.h"
-#include "tetrisctl/control_plane.h"
-#include "tetrisd/adminmsg.h"
-#include "tetrisd/room.h"
-
-#define DEFAULT_PORT 5555 /* listen_port, when .tetrishrc is silent */
 #define LISTEN_BACKLOG 16
 
-/* The port from .tetrishrc, read once in main() before any thread starts and
- * read-only afterwards. Used by listener_thread(). */
-static int g_port = DEFAULT_PORT;
+/* The port from .tetrishrc, written once in main() before any thread starts
+ * and never written again. Read by listener_thread() at startup. */
+static int g_port;
+
+/*
+ * The port actually bound right now, per reload_config()'s admin-thread-only
+ * bookkeeping - distinct from g_port, which freezes at the startup value.
+ *
+ * Single-owner, not locked: seeded from g_port at the top of admin_thread()
+ * and from then on only ever read or written by reload_config(), which only
+ * ever runs on the admin thread (see the room.c comment this mirrors). It
+ * exists so a SIGHUP with an unchanged listen_port is a no-op instead of an
+ * EADDRINUSE retry against the listener's own still-open socket.
+ */
+static int g_active_port;
 
 /* How long a session gets to exit on its own before it is killed outright. */
 #define REAP_TIMEOUT_MS 500
@@ -92,6 +102,30 @@ static pthread_mutex_t g_stop_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_stop_requested;
 
 /*
+ * SIGHUP / SIGUSR1 self-pipes.
+ *
+ * Same reasoning as on_terminate/g_quit below: the handler is not allowed to
+ * do the real work (rc_reload(), socket(), bind(), the room-table reads a
+ * state dump needs), so it only writes one byte and the admin thread - the
+ * only thread allowed to touch the room tables - does the rest from its
+ * normal poll() loop.
+ */
+static int g_reload[2]; /* SIGHUP  -> admin thread */
+static int g_dump[2];   /* SIGUSR1 -> admin thread */
+
+/*
+ * Admin -> listener hand-off for a SIGHUP relisten.
+ *
+ * The admin thread is the one that reloads .tetrishrc and therefore the one
+ * that discovers a new listen_port, but only the listener thread may close
+ * or replace its own listening fd without racing that fd number's reuse
+ * (same hazard g_quit's comment describes for a cross-thread close()). So
+ * admin binds the *new* socket and hands the fd across; the listener closes
+ * the old one and swaps in the new one from inside its own poll() loop.
+ */
+static int g_relisten[2];
+
+/*
  * The admin thread's poll set.
  *
  * File-scope rather than local to admin_thread() because a kick removes a
@@ -99,7 +133,8 @@ static bool g_stop_requested;
  * single-owner - only the admin thread touches these, exactly like the room
  * tables in room.c.
  */
-#define ADMIN_FIXED_FDS 3 /* g_notify, g_ctl_notify, g_admin_quit */
+#define ADMIN_FIXED_FDS                                                        \
+    5 /* g_notify, g_ctl_notify, g_admin_quit, g_reload, g_dump */
 
 static struct pollfd g_fds[ADMIN_FIXED_FDS + MAX_SESSIONS];
 static pid_t g_pids[ADMIN_FIXED_FDS + MAX_SESSIONS];
@@ -148,6 +183,25 @@ static void on_terminate(int sig)
     const char b = 'x';
     ssize_t n = write(g_quit[1], &b, 1);
     (void)n; /* nothing useful to do about a failure from here */
+}
+
+/* SIGHUP: wake the admin thread to reload .tetrishrc. Same shape as
+ * on_terminate - write one byte, nothing else. */
+static void on_reload(int sig)
+{
+    (void)sig;
+    const char b = 'x';
+    ssize_t n = write(g_reload[1], &b, 1);
+    (void)n;
+}
+
+/* SIGUSR1: wake the admin thread to dump a room/player snapshot to the log. */
+static void on_dump(int sig)
+{
+    (void)sig;
+    const char b = 'x';
+    ssize_t n = write(g_dump[1], &b, 1);
+    (void)n;
 }
 
 static int install(int sig, void (*fn)(int))
@@ -259,18 +313,20 @@ static void *listener_thread(void *arg)
                    "session_bin=%s status=0",
                    g_port, g_session_bin);
 
-    struct pollfd p[2];
+    struct pollfd p[3];
     p[0].fd = g_quit[0];
     p[0].events = POLLIN;
     p[1].fd = lfd;
     p[1].events = POLLIN;
+    p[2].fd = g_relisten[0];
+    p[2].events = POLLIN;
     int status = 0;
 
     while (true)
     {
-        p[0].revents = p[1].revents = 0;
+        p[0].revents = p[1].revents = p[2].revents = 0;
 
-        if (poll(p, 2, -1) < 0)
+        if (poll(p, 3, -1) < 0)
         {
             if (errno == EINTR)
                 continue; /* interrupted by a signal */
@@ -282,8 +338,30 @@ static void *listener_thread(void *arg)
         if (p[0].revents & POLLIN)
             break; /* checked first: quit wins */
 
+        /*
+         * A relisten swap is handled only when there is nothing to accept
+         * this round. g_relisten is a level-triggered pipe - an unread byte
+         * keeps it readable - so deferring it by one poll() iteration when an
+         * accept is also ready costs nothing and means the swap below can
+         * never close lfd out from under a connection already queued on it.
+         */
         if (!(p[1].revents & POLLIN))
+        {
+            if (p[2].revents & POLLIN)
+            {
+                int nfd;
+                if (read(g_relisten[0], &nfd, sizeof nfd) ==
+                    (ssize_t)sizeof nfd)
+                {
+                    close(lfd);
+                    lfd = nfd;
+                    p[1].fd = lfd;
+                    (void)log_send(LOG_INFO, "operation=listener_thread "
+                                             "event=relistened status=0");
+                }
+            }
             continue;
+        }
 
         int cfd = accept(lfd, NULL, NULL);
 
@@ -437,6 +515,101 @@ static void drop_session(int i)
     g_nfds--;
 }
 
+/*
+ * SIGHUP: reread .tetrishrc and, if listen_port changed, hand a freshly
+ * bound socket to the listener thread.
+ *
+ * Only listen_port needs action here. Every other directive tetrisd itself
+ * reads (cert_path, key_path, db_ipc, ...) is read fresh by each session -
+ * a freshly forked and exec'd process, see listener_thread - the instant it
+ * starts, with no help from this thread; rc_reload() below is what makes
+ * that already-live path see the edit too. ctl_ipc is deliberately left
+ * alone: rebinding the control socket on a config edit is exactly the kind
+ * of self-inflicted unavailability Section 6 exists to prevent.
+ */
+static void reload_config(void)
+{
+    rc_reload();
+
+    int new_port = g_active_port;
+    rc_get_int("listen_port", g_active_port, 1, 65535, &new_port);
+
+    if (new_port == g_active_port)
+    {
+        (void)log_send(LOG_INFO,
+                       "operation=reload_config event=sighup_received "
+                       "port=%d status=0",
+                       g_active_port);
+        return; /* nothing to relisten; other directives are already live */
+    }
+
+    int nfd = make_listen_socket(new_port);
+    if (nfd < 0)
+    {
+        /* Bind failed (bad port, already in use, ...): the existing
+         * listener is untouched, exactly what "replace the TCP listener
+         * only after the new port binds successfully" requires. */
+        (void)log_send(LOG_WARN,
+                       "operation=reload_config event=relisten_failed "
+                       "port=%d status=-1",
+                       new_port);
+        return;
+    }
+
+    if (write(g_relisten[1], &nfd, sizeof nfd) != (ssize_t)sizeof nfd)
+    {
+        perror("tetrisd: relisten pipe");
+        close(nfd);
+        (void)log_send(LOG_ERROR,
+                       "operation=reload_config event=relisten_handoff_failed "
+                       "port=%d status=-1",
+                       new_port);
+        return;
+    }
+
+    int old_port = g_active_port;
+    g_active_port = new_port;
+    (void)log_send(LOG_INFO,
+                   "operation=reload_config event=sighup_received "
+                   "old_port=%d port=%d status=0",
+                   old_port, new_port);
+}
+
+/*
+ * SIGUSR1: write one consistent room/player snapshot to the log.
+ *
+ * Only the admin thread may call room_snapshot()/player_snapshot() - see the
+ * comment on those in room.h - which is why this waits for the same self-pipe
+ * dispatch as everything else here rather than running in the signal handler.
+ */
+static void dump_state(void)
+{
+    static RoomInfo rooms[MAX_ROOMS];
+    static PlayerInfo players[MAX_SESSIONS];
+    int nr = room_snapshot(rooms, MAX_ROOMS);
+    int np = player_snapshot(players, MAX_SESSIONS);
+
+    (void)log_send(LOG_INFO,
+                   "operation=dump_state event=sigusr1_received sessions=%d "
+                   "rooms=%d status=0",
+                   client_count(), room_count());
+
+    for (int i = 0; i < nr; i++)
+        (void)log_send(LOG_INFO,
+                       "operation=dump_state room=%d phase=%d members=%d "
+                       "owner_player=%d status=0",
+                       rooms[i].id, rooms[i].phase, rooms[i].members,
+                       rooms[i].owner_player);
+
+    for (int i = 0; i < np; i++)
+        (void)log_send(LOG_INFO,
+                       "operation=dump_state player=%d room=%d pid=%ld "
+                       "owner=%d score=%d lines=%d name=%s status=0",
+                       players[i].player, players[i].room, (long)players[i].pid,
+                       players[i].is_owner, players[i].score, players[i].lines,
+                       players[i].name);
+}
+
 /* One control request: answer it, then carry out whatever it asked for. */
 static void handle_ctl(const CtlReq *req)
 {
@@ -536,7 +709,12 @@ static void *admin_thread(void *arg)
     g_fds[1].events = POLLIN;
     g_fds[2].fd = g_admin_quit[0];
     g_fds[2].events = POLLIN;
+    g_fds[3].fd = g_reload[0];
+    g_fds[3].events = POLLIN;
+    g_fds[4].fd = g_dump[0];
+    g_fds[4].events = POLLIN;
     g_nfds = ADMIN_FIXED_FDS;
+    g_active_port = g_port; /* seed before any SIGHUP can be handled */
 
     for (;;)
     {
@@ -582,6 +760,24 @@ static void *admin_thread(void *arg)
             CtlReq cr;
             while (read(g_ctl_notify[0], &cr, sizeof cr) == (ssize_t)sizeof cr)
                 handle_ctl(&cr);
+        }
+
+        /* (2b) SIGHUP: reload .tetrishrc */
+        if (g_fds[3].revents & POLLIN)
+        {
+            char drain[16];
+            while (read(g_reload[0], drain, sizeof drain) > 0)
+                ; /* coalesce a burst of signals into one reload */
+            reload_config();
+        }
+
+        /* (2c) SIGUSR1: dump room/player state to the log */
+        if (g_fds[4].revents & POLLIN)
+        {
+            char drain[16];
+            while (read(g_dump[0], drain, sizeof drain) > 0)
+                ; /* coalesce a burst of signals into one dump */
+            dump_state();
         }
 
         /* (3) messages / hangups from sessions */
@@ -652,7 +848,21 @@ int main(void)
     /* Writing to a socket whose peer already died must not kill us. */
     signal(SIGPIPE, SIG_IGN);
 
-    rc_get_int("listen_port", DEFAULT_PORT, 1, 65535, &g_port);
+    char key_path[PATH_MAX], cert_path_buf[PATH_MAX], ca_path[PATH_MAX];
+    char log_path[PATH_MAX], log_ipc[PATH_MAX];
+
+    if (rc_get_int("listen_port", 0, 1, 65535, &g_port) != RC_VALUE_FOUND ||
+        rc_get("cert_path", NULL, cert_path_buf, sizeof cert_path_buf) !=
+            RC_VALUE_FOUND ||
+        rc_get("key_path", NULL, key_path, sizeof key_path) != RC_VALUE_FOUND ||
+        rc_get("ca_path", NULL, ca_path, sizeof ca_path) != RC_VALUE_FOUND ||
+        rc_get("log_path", NULL, log_path, sizeof log_path) != RC_VALUE_FOUND ||
+        rc_get("log_ipc", NULL, log_ipc, sizeof log_ipc) != RC_VALUE_FOUND)
+    {
+        fprintf(stderr, "tetrisd: .tetrishrc missing a required directive\n");
+        return 1;
+    }
+
     /* atexit rather than a close at the end of main, so the error returns
      * below still hand over this process's drop count. */
     (void)log_open_configured();
@@ -663,7 +873,8 @@ int main(void)
                    g_port, g_session_bin);
 
     if (pipe(g_notify) < 0 || pipe(g_ctl_notify) < 0 || pipe(g_quit) < 0 ||
-        pipe(g_admin_quit) < 0)
+        pipe(g_admin_quit) < 0 || pipe(g_reload) < 0 || pipe(g_dump) < 0 ||
+        pipe(g_relisten) < 0)
     {
         perror("pipe");
         (void)log_send(LOG_ERROR,
@@ -675,13 +886,42 @@ int main(void)
      * and commands without the final read() blocking. The quit pipes are read
      * only by poll(), never by read(), so their mode does not matter - but the
      * write end of g_quit is set non-blocking so a signal handler firing
-     * repeatedly can never block inside write(). */
+     * repeatedly can never block inside write(). g_reload/g_dump follow the
+     * same rule as g_quit: their write ends are the signal handlers
+     * (on_reload/on_dump), so those are non-blocking too. g_relisten is
+     * written only from admin_thread, a normal thread with nothing better to
+     * do while a handoff of a few bytes completes, so its write end is left
+     * blocking like g_notify's and g_ctl_notify's. */
     fcntl(g_notify[0], F_SETFL, O_NONBLOCK);
     fcntl(g_ctl_notify[0], F_SETFL, O_NONBLOCK);
     fcntl(g_quit[1], F_SETFL, O_NONBLOCK);
+    fcntl(g_reload[0], F_SETFL, O_NONBLOCK);
+    fcntl(g_reload[1], F_SETFL, O_NONBLOCK);
+    fcntl(g_dump[0], F_SETFL, O_NONBLOCK);
+    fcntl(g_dump[1], F_SETFL, O_NONBLOCK);
+    fcntl(g_relisten[0], F_SETFL, O_NONBLOCK);
 
     /* Same teardown for `tetrisctl shutdown`, `kill -TERM` and Ctrl-C. */
     if (install(SIGTERM, on_terminate) < 0 || install(SIGINT, on_terminate) < 0)
+    {
+        (void)log_send(LOG_ERROR,
+                       "operation=main phase=complete program=tetrisd status=1 "
+                       "reason=signal");
+        return 1;
+    }
+
+    /* `tetrisctl reload` raises this same signal (ctl_dispatch, inside this
+     * process) rather than duplicating what it does, so there is exactly one
+     * reload path to reason about. */
+    if (install(SIGHUP, on_reload) < 0)
+    {
+        (void)log_send(LOG_ERROR,
+                       "operation=main phase=complete program=tetrisd status=1 "
+                       "reason=signal");
+        return 1;
+    }
+
+    if (install(SIGUSR1, on_dump) < 0)
     {
         (void)log_send(LOG_ERROR,
                        "operation=main phase=complete program=tetrisd status=1 "

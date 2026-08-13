@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -714,11 +715,20 @@ CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
         return CTL_AFTER_SHUTDOWN;
 
     case CTL_VERB_RELOAD:
+        if (kill(getpid(), SIGHUP) < 0)
+        {
+            (void)log_send(
+                LOG_ERROR,
+                "operation=ctl_dispatch phase=complete verb=%d status=500",
+                req->verb);
+            ctl_reply(req->fd, 500, "{\"error\":\"could not signal self\"}");
+            break;
+        }
         (void)log_send(
-            LOG_ERROR,
-            "operation=ctl_dispatch phase=complete verb=%d status=501",
+            LOG_INFO,
+            "operation=ctl_dispatch phase=complete verb=%d status=200",
             req->verb);
-        ctl_reply(req->fd, 501, "{\"error\":\"reload not implemented\"}");
+        ctl_reply(req->fd, 200, "{\"reload\":true}");
         break;
 
     default:
