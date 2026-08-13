@@ -33,9 +33,8 @@ typedef enum
 typedef struct
 {
     int player_id; /* stable identity; matches SessionState.player_id */
-    char
-        name[MAX_USER_NAME]; /* NUL-terminated; "Player N" until real names */
-    bool is_owner;             /* this row may START the round */
+    char name[MAX_USER_NAME]; /* NUL-terminated; "Player N" until real names */
+    bool is_owner;            /* this row may START the round */
 } RoomMember;
 
 typedef struct
@@ -63,6 +62,7 @@ typedef struct
      */
     RoomMember roster[MAX_STANDINGS];
     int roster_count;
+    int roster_count_real;
 } SessionState;
 
 #endif

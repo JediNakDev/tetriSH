@@ -400,7 +400,8 @@ static void draw_wait(const Client *c, int spin)
      */
     if (c->have_session && c->session.roster_count > 0)
     {
-        mvprintw(9, 4, "Players in this room (%d)", c->session.roster_count);
+        mvprintw(9, 4, "Players in this room (%d)",
+                 c->session.roster_count_real);
 
         for (int i = 0; i < c->session.roster_count; i++)
         {

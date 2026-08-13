@@ -16,8 +16,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "tetrisd/room.h"
 #include "libtetrisutil/logmsg.h"
+#include "tetrisd/room.h"
 
 /* Admin-side record of one connected session. */
 typedef struct
@@ -341,6 +341,7 @@ static void room_push_sessions_ex(Room *r, int creator_fd)
             continue;
         memcpy(c->state.roster, roster, (size_t)n * sizeof roster[0]);
         c->state.roster_count = n;
+        c->state.roster_count_real = r->count;
         send_session_ex(c, c->fd == creator_fd);
     }
 }
