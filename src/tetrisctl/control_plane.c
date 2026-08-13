@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,9 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "libhtttp/htttp.h"
 #include "libtetrisutil/limits.h" /* MAX_SESSIONS / MAX_ROOMS / MAX_USER_NAME */
 #include "libtetrisutil/logmsg.h"
-#include "libhtttp/htttp.h"
 #include "tetrisctl/control_plane.h"
 #include "tetrisd/room.h"
 
@@ -134,20 +135,10 @@ static int json_escape(char *out, size_t cap, const char *src)
 }
 
 /*
- * Write one response and close the connection.
- *
- * libhtttp supplies Content-Length and Date, so the only thing built by hand
- * here is the JSON between the braces.
- *
- * BOTH threads call this: the control thread answers malformed input with a
- * 400 without ever involving the admin thread, and the admin thread answers
- * everything that parsed. So the buffer is _Thread_local, not plain static -
- * one static buffer here was a genuine data race between a client sending
- * garbage and a client sending a valid command at the same moment.
- *
- * Not automatic either: PLAYERS at MAX_SESSIONS is tens of kilobytes, and the
- * admin thread's stack is already carrying the poll set.
+ * Write one response (ctl thread in tetrisd -> tetrisctl)
+ * and close the connection.
  */
+
 static void ctl_reply(int fd, int status, const char *body)
 {
     static _Thread_local uint8_t out[CTL_MAX_FRAME];
@@ -169,15 +160,6 @@ static void ctl_reply(int fd, int status, const char *body)
     int rc = htttp_serialize_response(&res, out, &len);
     int serialize_status = rc;
 
-    /*
-     * A response libhtttp will not emit must not become silence.
-     *
-     * It refuses any status it has no reason phrase for, and a body large
-     * enough to overflow the buffer fails the same way - in both cases the
-     * client would otherwise see a bare EOF and could not tell a refused
-     * command from a crashed daemon. Fall back to a bodyless 500, which is
-     * always emittable, so every request gets an answer.
-     */
     if (rc != HTTTP_OK && status != 500)
     {
         memset(&res, 0, sizeof res);
@@ -375,11 +357,7 @@ static void classify(const htttp_request_t *req, CtlReq *out)
 }
 
 /*
- * One accepted connection: read its frame, parse it, hand it to admin.
- *
- * Malformed input is answered here rather than forwarded. A 400 needs no room
- * state, so sending it from this thread keeps every bad request off the admin
- * thread entirely - the parse failure and its reply never leave this stack.
+ * after accept() from ctl -> read request from ctl then hand to admin
  */
 static void handle_conn(int cfd)
 {
@@ -411,6 +389,9 @@ static void handle_conn(int cfd)
     CtlReq cr;
     memset(&cr, 0, sizeof cr);
     cr.fd = cfd;
+
+    /*----- translate to CtlReq ----------*/
+
     classify(&req, &cr);
     log_send(LOG_DEBUG, "control request parsed method=%s path=%s verb=%d",
              req.method, req.path, cr.verb);
@@ -602,6 +583,8 @@ static int build_players(void)
     return off;
 }
 
+/*----- process ctlreq and call reply --------------------*/
+
 CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
 {
     log_send(LOG_DEBUG,
@@ -732,11 +715,20 @@ CtlAfter ctl_dispatch(const CtlReq *req, int *kick_fd)
         return CTL_AFTER_SHUTDOWN;
 
     case CTL_VERB_RELOAD:
+        if (kill(getpid(), SIGHUP) < 0)
+        {
+            (void)log_send(
+                LOG_ERROR,
+                "operation=ctl_dispatch phase=complete verb=%d status=500",
+                req->verb);
+            ctl_reply(req->fd, 500, "{\"error\":\"could not signal self\"}");
+            break;
+        }
         (void)log_send(
-            LOG_ERROR,
-            "operation=ctl_dispatch phase=complete verb=%d status=501",
+            LOG_INFO,
+            "operation=ctl_dispatch phase=complete verb=%d status=200",
             req->verb);
-        ctl_reply(req->fd, 501, "{\"error\":\"reload not implemented\"}");
+        ctl_reply(req->fd, 200, "{\"reload\":true}");
         break;
 
     default:

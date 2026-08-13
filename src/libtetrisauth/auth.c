@@ -221,13 +221,19 @@ done:
 
 int auth_retry_handler(session_t *sh)
 {
-    for (int i = 0; i < auth_conf()->max_attempts; i++)
+    for (int i = 0; i < auth_conf()->max_attempts;)
     {
         int status = auth_handler(sh);
         if (status == 200)
             return AUTH_OK;
         if (status < 0)
             return AUTH_DROP; /* dead socket, stop spinning */
+        /* A 400 never reached account_login()/account_register(): nothing
+         * was checked, so nothing was attempted. Every other refusal - a
+         * real wrong-password 401, an unknown-user 404, a 500 - reflects an
+         * actual check and spends one. */
+        if (status != 400)
+            i++;
     }
     return AUTH_DROP;
 }

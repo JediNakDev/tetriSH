@@ -22,6 +22,11 @@ enum
 /* Runs the pre-auth exchange to completion. */
 int auth_retry_handler(session_t *sh);
 
+/* Creates auth/jwt_secret under root if nothing is there yet, then validates
+ * it; bin/tetrisdb's only reason to reach into this library. Returns 0 once
+ * a usable secret is on disk, -1 otherwise (see log). */
+int auth_secret_provision(const char *root);
+
 /* a LOGIN, REGISTER or GUEST arriving after auth_retry_handler(). */
 bool auth_offer(const htttp_request_t *req, const SessionState *st);
 

@@ -31,6 +31,23 @@ flowchart TD
 
 # Part A — `libtetrissh`
 
+## A0. The API
+
+| Function | Caller | Usage | Protocol |
+|---|---|---|---|
+| `session_connect(fd, ca_path)` | client | handshake, fills `session_t` or leaves it zeroed | nonce → verify cert + RSA-PSS sig → send RSA-OAEP wrapped key |
+| `session_accept(fd, priv, cert_path)` | server | handshake, proves identity, learns the key | recv nonce → sign + send cert → unwrap key |
+| `session_send(buf, len)` | both | one frame out, partial writes handled inside | `seq‖plaintext` → AES-128-CBC + HMAC → `len‖IV‖ct‖mac` |
+| `session_recv(buf, *len)` | both | one frame in, short reads handled inside | `len‖token` → HMAC check → decrypt → seq check |
+| `session_close()` | both | cleanse key, mark dead — fd stays open | none, local only |
+
+> Every function takes `session_t *s` first. Returns `SESSION_OK` or a negative
+> `session_err_t`. Frame limit 64 KiB, enforced on the wire frame in both
+> directions. The library never opens or closes the fd — `connect()`,
+> `accept()` and `close()` stay the application's.
+
+---
+
 ## A1. The handshake, both sides
 
 Every field on the wire is length-prefixed with `INT_BYTES` (`send_int` /
@@ -271,6 +288,30 @@ stateDiagram-v2
 
 # Part B — `libhtttp`
 
+## B0. The API
+
+| Function | Caller | Usage | Protocol |
+|---|---|---|---|
+| `htttp_parse_request(buf, len, req)` | both | one frame → struct, `body` points into `buf` | `METHOD SP PATH SP HTTTP/1.0 CRLF` |
+| `htttp_parse_response(buf, len, res)` | client, `tetrisctl` | one frame → struct, status range-checked | `HTTTP/1.0 SP STATUS SP REASON CRLF` |
+| `htttp_serialize_request(req, out, *out_len)` | both | struct → bytes, adds `Content-Length` | `METHOD SP PATH SP HTTTP/1.0 CRLF` |
+| `htttp_serialize_response(res, out, *out_len)` | server only | struct → bytes, adds `Content-Length` + `Date` | `HTTTP/1.0 SP STATUS SP REASON CRLF` |
+| `htttp_header_get(headers, n, key)` | both | case-insensitive lookup, `NULL` if absent | `Key: Value CRLF` |
+| `htttp_header_set(headers, *n, key, value)` | both | append, `TOOLONG` at 32 | `Key: Value CRLF` |
+| `htttp_reason(status)` | both | status → canonical phrase, `NULL` if unknown | the REASON field |
+
+> Message = request-line/status-line, then headers, then `CRLF`, then
+> `Content-Length` bytes of body. Buffers in, buffers out — no sockets, no
+> crypto. Returns `HTTTP_OK` or a negative `htttp_err_t`, except the last two,
+> which return a pointer or `NULL`.
+
+**The Caller column is the punchline.** Requests flow *both* directions — the
+client sends `MOVE`/`JOIN`, the server pushes `STATE`/`UPD_SESSION` as requests
+too — so both ends call both parsers. Only `htttp_serialize_response` is
+one-sided: a client never answers.
+
+---
+
 ## B1. `htttp_parse_request`
 
 One frame in, one message out. Framing already guarantees message boundaries,
@@ -500,3 +541,292 @@ flowchart TD
 Each layer's failure is total for that layer and invisible to the next: a bad
 HMAC never reaches the parser, a malformed request line never reaches the
 dispatcher, a bad `CtlReq` never reaches the room tables.
+
+---
+
+# Part D — method reference
+
+Every method the system defines, grouped by plane. `libhtttp` itself allows any
+token as a method — the tables below are what the *applications* agree on.
+
+## D0. Sample exchanges
+
+Literal wire text, as `libhtttp` emits it. **Every line ends `CRLF`**, and a
+blank `CRLF` closes the header block. On the game plane all of this is the
+*plaintext* — it goes through `session_send`, so the socket carries
+`len‖IV‖ciphertext‖HMAC` and none of it is readable in a capture.
+
+Header order is not cosmetic, it is what the serializers do: requests emit
+`Content-Type` (only when there is a body) then `Player-Id`, responses emit
+`Date` first, and `Content-Length` is appended last by `emit_body` in both.
+
+### Guest login
+
+```http
+GUEST /auth HTTTP/1.0
+
+```
+```http
+HTTTP/1.0 200 OK
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+
+```
+
+No `Player-Id` on the auth methods — the exchange is what establishes one. The
+`200` is bodyless, so no `Content-Length` is emitted at all.
+
+### Account login
+
+```http
+LOGIN /auth HTTTP/1.0
+Content-Type: application/tetris-command
+Content-Length: 11
+
+pop
+hunter2
+```
+```http
+HTTTP/1.0 200 OK
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+Content-Length: 141
+
+eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOjQyLCJuYW1lIjoicG9wIiwiaWF0IjoxNzg2Mzk1MDg0LCJleHAiOjE3ODY0ODE0ODR9.9pQ1n0mJmYb0k1qzZq4H8rXk3sQ1yTt7uV2wLpNcAbc
+```
+
+The body is `username\npassword`, split at the **first** LF — which is why the
+password charset is unconstrained and only the username may not contain one.
+The client discards the JWT: nothing in tetriSH ever verifies one.
+
+Wrong password:
+
+```http
+HTTTP/1.0 401 Unauthorized
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+
+```
+
+### Create a room
+
+```http
+JOIN /room/0 HTTTP/1.0
+Player-Id: 0
+```
+```http
+HTTTP/1.0 201 Created
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+
+```
+
+`Player-Id: 0` is the default — before `JOIN` the server checks only that the
+header is *present*, and checks its value afterwards. `201` answers only a
+`JOIN` that created a room; joining an existing one gets no response at all.
+
+Either way the real acknowledgement is the push that follows:
+
+```http
+UPD_SESSION /session/state HTTTP/1.0
+Content-Type: application/tetris-state
+Content-Length: 212
+
+<212 bytes of SessionState — phase, room_id, player_id, is_owner, roster[]>
+```
+
+### One move
+
+```http
+MOVE /room/3/player/7 HTTTP/1.0
+Content-Type: application/tetris-command
+Player-Id: 7
+Content-Length: 5
+
+RIGHT
+```
+```http
+HTTTP/1.0 200 OK
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+
+```
+
+The client ignores that `200`. What it watches for is the next board push,
+which arrives within 50 ms whether or not the move was accepted:
+
+```http
+STATE /room/3 HTTTP/1.0
+Content-Type: application/tetris-state
+Content-Length: 1384
+
+<1384 bytes of GameState — board[26][10], next[5], hold, score, standings[]>
+```
+
+Pushed as a **request**, not a response, because it is unsolicited. That is the
+two-message-shape split `net_service` handles: responses are tried first,
+because a status line is unambiguous.
+
+### A refused command
+
+```http
+START /room/3 HTTTP/1.0
+Player-Id: 9
+```
+```http
+HTTTP/1.0 403 Forbidden
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+
+```
+
+Player 9 is a member but not the owner. A `MOVE` sent while the room is still
+`WAITING` earns `409` instead — right method, wrong moment.
+
+### Round over
+
+```http
+UPD_RESULT /game/result HTTTP/1.0
+Content-Type: application/tetris-state
+Content-Length: 4
+
+<int32 winning player_id>
+```
+
+### Control plane
+
+Same grammar, no crypto, `AF_UNIX` — and one connection per command:
+
+```http
+STATUS / HTTTP/1.0
+
+```
+```http
+HTTTP/1.0 200 OK
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+Content-Type: application/json
+Content-Length: 39
+
+{"uptime":3714,"sessions":12,"rooms":3}
+```
+
+```http
+ROOMS / HTTTP/1.0
+
+```
+```http
+HTTTP/1.0 200 OK
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+Content-Type: application/json
+Content-Length: 99
+
+[{"id":1,"phase":"PLAYING","members":2,"owner":7},{"id":4,"phase":"WAITING","members":1,"owner":9}]
+```
+
+```http
+KICK /room/1/player/7 HTTTP/1.0
+
+```
+```http
+HTTTP/1.0 200 OK
+Date: Sun, 09 Aug 2026 21:38:04 GMT
+Content-Type: application/json
+Content-Length: 15
+
+{"kicked":true}
+```
+
+The victim gets a `403` on its own connection a moment later, then `SIGTERM`.
+The operator is answered *first*: a kick that succeeded but reported failure is
+the worse outcome to debug.
+
+---
+
+## D1. Auth — game plane, pre-authentication gate
+
+| Method | Path | Dir | Body | Purpose |
+|---|---|---|---|---|
+| `LOGIN` | `/auth` | C→S | `username\npassword` | authenticate an existing account, `200` carries a JWT |
+| `REGISTER` | `/auth` | C→S | `username\npassword` | create an account then authenticate |
+| `GUEST` | `/auth` | C→S | — | play with no account, touches no database |
+
+Split at the first LF, so the password charset is unconstrained by construction
+and only the username may not contain one.
+
+## D2. Lobby — after the gate
+
+| Method | Path | Dir | Body | Purpose |
+|---|---|---|---|---|
+| `JOIN` | `/room/{id}` | C→S | — | join room `id`, or `id=0` to create a new one |
+| `LEAVE` | `/room/{id}` | C→S | — | leave the current room |
+| `START` | `/room/{id}` | C→S | — | owner starts the round for every member |
+
+None of the three has a response of its own. `UPD_SESSION` is their
+acknowledgement — see A4/A5 in `docs/SEQUENCES.md`.
+
+## D3. In-round — valid only while `PLAYING`
+
+| Method | Path | Dir | Body | Purpose |
+|---|---|---|---|---|
+| `MOVE` | `/room/{id}/player/{pid}` | C→S | `LEFT` \| `RIGHT` | shift the active piece |
+| `ROTATE` | `/room/{id}/player/{pid}` | C→S | `CW` \| `CCW` | rotate the active piece |
+| `DROP` | `/room/{id}/player/{pid}` | C→S | `SOFT` \| `HARD` | drop, hard drop also flushes garbage |
+| `HOLD` | `/room/{id}/player/{pid}` | C→S | — | swap the active piece into hold |
+
+Bodies are words, not digits. A body outside the listed set is `400`. The `200`
+these earn is ignored by the client — the `STATE` push is the real feedback.
+
+## D4. Server pushes — sent as requests, not responses
+
+| Method | Path | Dir | Body | Purpose |
+|---|---|---|---|---|
+| `STATE` | `/room/{id}` | S→C | `GameState` bytes | the board at 20 Hz |
+| `UPD_SESSION` | `/session/state` | S→C | `SessionState` bytes | room id, player id, ownership, roster, phase |
+| `UPD_RESULT` | `/game/result` | S→C | `int32` winner | round over, who won |
+
+Pushed as requests because they are unsolicited. Responses (`403`, `409`, `429`)
+answer a command the client just sent. That is the two-message-shape split
+`net_service` handles — see B1 in this document and A12 in `docs/SEQUENCES.md`.
+
+## D5. Control plane — AF_UNIX, `tetrisctl` only
+
+| Method | Path | Dir | Body | Purpose |
+|---|---|---|---|---|
+| `STATUS` | `/` | C→S | — | uptime, session count, room count |
+| `ROOMS` | `/` | C→S | — | every room: id, phase, members, owner |
+| `PLAYERS` | `/` | C→S | — | every player: room, id, pid, owner, score, lines, name |
+| `KICK` | `/room/{id}/player/{pid}` | C→S | — | `403` the victim, `SIGTERM`, reap |
+| `SHUTDOWN` | `/` | C→S | — | reply `200`, then tear the daemon down |
+| `RELOAD` | `/` | C→S | — | reserved, answers `501` |
+
+Replies are JSON. The daemon never pushes on this plane — the client always
+speaks first, and one connection carries exactly one command.
+
+## D6. Notes
+
+**`HOLD` is ours**, not in the handout. Everything else in D2/D3 is fixed by the
+spec.
+
+**Content-Type** is `application/tetris-command` on a client request with a
+body, `application/tetris-state` on a server push.
+
+**The auth budget has no status code of its own.** Once the attempts are
+spent the final `401` or `404` has already gone out and the daemon simply
+closes the connection. `429` is fullness, not rate limiting.
+
+**`JOIN` is the only verb whose path room is not validated against the
+session** — a `JOIN` asks for a room, it does not claim to be in one. Every
+other room-shaped path is cross-checked and a mismatch is `403`.
+
+**Path shapes are exact.** `path_ids` checks `%n` against the full string
+length, so `/room/1/player/2/../../etc` does not route as room 1.
+
+## D7. Status codes
+
+| Code | Meaning here |
+|---|---|
+| `200` | accepted |
+| `201` | `JOIN` created a new room |
+| `400` | malformed request, or a command body outside the allowed words |
+| `401` | no `Player-Id` header, or bad credentials |
+| `403` | forged or stale identity, not the room owner, or kicked |
+| `404` | no such account, or no such player to kick |
+| `409` | real method at the wrong moment, already in a room or in none, already authenticated, name taken |
+| `413` | frame over `SESSION_MAX_FRAME` — sent, then the fd closes |
+| `429` | room or session table full (`REJECT_FULL`) |
+| `500` | ours: a build or IPC failure, or a body over `g_body` |
+| `501` | no such method, or `RELOAD` |
