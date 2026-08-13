@@ -40,6 +40,7 @@ enum
     CP_L,
     CP_FRAME,
     CP_BUFFER,
+    CP_GARBAGECOL,
     CP_PALE_I,
     CP_PALE_O,
     CP_PALE_T,
@@ -109,6 +110,7 @@ static void init_colors(void)
      */
     init_pair(CP_FRAME, COLOR_WHITE, -1);
     init_pair(CP_BUFFER, COLOR_WHITE, -1);
+    init_pair(CP_GARBAGECOL, COLOR_RED, -1);
 
     /* Pale twins: same colour, foreground instead of background. Note these
      * mirror the solid pairs above exactly - swap the two arguments and you
@@ -327,7 +329,19 @@ void render_game(const GameState *g)
         mvaddstr(oy + r, ox - 1, "|");
         mvaddstr(oy + r, ox + BOARD_WIDTH * CELL_W, "|");
     }
-    mvhline(oy + BOARD_HEIGHT, ox - 1, '-', BOARD_WIDTH * CELL_W + 2);
+
+    mvhline(oy + BOARD_HEIGHT, ox - 1, '-', 5 * CELL_W + 1 );
+
+    
+    attroff(COLOR_PAIR(CP_FRAME));
+    attron(COLOR_PAIR(CP_GARBAGECOL));
+    mvhline(oy + BOARD_HEIGHT, ox + 5* CELL_W , '-', CELL_W );
+    attroff(COLOR_PAIR(CP_GARBAGECOL));
+
+    attron(COLOR_PAIR(CP_FRAME));
+    //mvhline(oy + BOARD_HEIGHT, ox - 1, '-', BOARD_WIDTH * CELL_W + 2);
+    mvhline(oy + BOARD_HEIGHT, ox + 6* CELL_W , '-', 4 * CELL_W + 1);
+    
     attroff(COLOR_PAIR(CP_FRAME));
 
     /* side panels */
