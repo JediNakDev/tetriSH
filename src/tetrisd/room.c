@@ -675,6 +675,10 @@ static void handle_garbage(Client *c, const AdminMsg *msg)
      * skipped slot. Players who already topped out are not targets. */
     int cand[MAX_ROOM_MEMBERS];
     int n = 0;
+
+    int candidate_real=-1;
+    int score_m=-1;
+
     for (int i = 0; i < r->count; i++)
     {
         if (r->members[i] == c->fd)
@@ -682,7 +686,15 @@ static void handle_garbage(Client *c, const AdminMsg *msg)
         Client *t = client_find(r->members[i]);
         if (!t || t->state.phase != SESSION_PLAYING)
             continue;
+
         cand[n++] = r->members[i];
+
+        if(score_m==-1 || t->score > score_m)
+        {
+            candidate_real=r->members[i];
+            score_m=t->score;
+        }
+
     }
     if (n == 0)
         return; /* nobody left to hit */
@@ -691,7 +703,10 @@ static void handle_garbage(Client *c, const AdminMsg *msg)
     memset(&out, 0, sizeof out);
     out.type = ADMIN_RECV_GARBAGE;
     out.lines = msg->lines;
-    send_msg(cand[gen_seed() % (unsigned)n], &out);
+
+    //send_msg(cand[gen_seed() % (unsigned)n], &out);
+
+    send_msg(candidate_real, &out);
 }
 
 /*
