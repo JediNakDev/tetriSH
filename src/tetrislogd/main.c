@@ -1,9 +1,12 @@
+#include "libtetrisutil/rc.h"
 #include "logger.h"
 
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+logd_opts_t opts;
 
 static void on_terminate(int sig)
 {
@@ -14,6 +17,8 @@ static void on_terminate(int sig)
 static void on_hangup(int sig)
 {
     (void)sig;
+    rc_reload();
+    (void)config(&opts);
     logd_reopen();
 }
 
@@ -43,7 +48,6 @@ int main(int argc, char **argv)
     (void)argc;
     (void)argv;
 
-    logd_opts_t opts;
     memset(&opts, 0, sizeof opts);
     if (config(&opts) < 0)
         return 1;
