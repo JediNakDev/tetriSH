@@ -28,6 +28,9 @@
 
 #define LISTEN_BACKLOG 16
 
+char key_path[PATH_MAX], cert_path_buf[PATH_MAX], ca_path[PATH_MAX];
+char log_path[PATH_MAX], log_ipc[PATH_MAX];
+
 /* The port from .tetrishrc, written once in main() before any thread starts
  * and never written again. Read by listener_thread() at startup. */
 static int g_port;
@@ -140,6 +143,21 @@ static struct pollfd g_fds[ADMIN_FIXED_FDS + MAX_SESSIONS];
 static pid_t g_pids[ADMIN_FIXED_FDS + MAX_SESSIONS];
 static int g_nfds = ADMIN_FIXED_FDS;
 
+static int rc_config()
+{
+    if (rc_get_int("listen_port", 0, 1, 65535, &g_port) != RC_VALUE_FOUND ||
+        rc_get("cert_path", NULL, cert_path_buf, sizeof cert_path_buf) !=
+            RC_VALUE_FOUND ||
+        rc_get("key_path", NULL, key_path, sizeof key_path) != RC_VALUE_FOUND ||
+        rc_get("ca_path", NULL, ca_path, sizeof ca_path) != RC_VALUE_FOUND ||
+        rc_get("log_path", NULL, log_path, sizeof log_path) != RC_VALUE_FOUND ||
+        rc_get("log_ipc", NULL, log_ipc, sizeof log_ipc) != RC_VALUE_FOUND)
+    {
+        return 1;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* shutdown plumbing                                                   */
 /* ------------------------------------------------------------------ */
@@ -193,6 +211,8 @@ static void on_reload(int sig)
     const char b = 'x';
     ssize_t n = write(g_reload[1], &b, 1);
     (void)n;
+    rc_reload();
+    (void)rc_config();
 }
 
 /* SIGUSR1: wake the admin thread to dump a room/player snapshot to the log. */
@@ -848,16 +868,7 @@ int main(void)
     /* Writing to a socket whose peer already died must not kill us. */
     signal(SIGPIPE, SIG_IGN);
 
-    char key_path[PATH_MAX], cert_path_buf[PATH_MAX], ca_path[PATH_MAX];
-    char log_path[PATH_MAX], log_ipc[PATH_MAX];
-
-    if (rc_get_int("listen_port", 0, 1, 65535, &g_port) != RC_VALUE_FOUND ||
-        rc_get("cert_path", NULL, cert_path_buf, sizeof cert_path_buf) !=
-            RC_VALUE_FOUND ||
-        rc_get("key_path", NULL, key_path, sizeof key_path) != RC_VALUE_FOUND ||
-        rc_get("ca_path", NULL, ca_path, sizeof ca_path) != RC_VALUE_FOUND ||
-        rc_get("log_path", NULL, log_path, sizeof log_path) != RC_VALUE_FOUND ||
-        rc_get("log_ipc", NULL, log_ipc, sizeof log_ipc) != RC_VALUE_FOUND)
+    if (rc_config() != 0)
     {
         fprintf(stderr, "tetrisd: .tetrishrc missing a required directive\n");
         return 1;
